@@ -50,6 +50,12 @@ if (!values['skip-runtime']) {
   }
 }
 
+// a workflow passes a secret that isn't set as an empty variable; electron-builder takes an empty CSC_LINK as a
+// certificate to import (and fails), so blank ones go, and so does a Mac certificate the build doesn't sign with
+for (const name of ['CSC_LINK', 'CSC_KEY_PASSWORD', 'WIN_CSC_LINK', 'WIN_CSC_KEY_PASSWORD', 'APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID', 'APPLE_API_KEY', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER']) {
+  if (typeof process.env[name] === 'string' && process.env[name].trim() === '') { delete process.env[name]; }
+}
+if (platform === 'darwin' && !signing.signed) { delete process.env.CSC_LINK; delete process.env.CSC_KEY_PASSWORD; }
 Object.assign(process.env, signing.env);
 const builder = require('electron-builder');
 const base = require('../electron-builder.config.cjs');
