@@ -7,6 +7,7 @@ import { AutoPairStore } from './auto-pair.ts';
 import { SuggestionsStore } from './suggestions.ts';
 import { ClassifierStore } from './classifier.ts';
 import { ZdrStore } from './zdr.ts';
+import { WorkersStore } from './workers.ts';
 import { ImageEmbeddingStore } from './images.ts';
 import { EmbedderStore } from './embedders.ts';
 import { LocalSearchStore } from './local-search.ts';
@@ -91,6 +92,8 @@ export class AdminStore {
   /** The model a chat in auto mode asks about calls that write or delete. */
   readonly classifier: ClassifierStore;
   readonly zdr: ZdrStore;
+  /** The hub's workers and how responsive it is. */
+  readonly workers: WorkersStore;
   /** Where the index embeds pictures. */
   readonly images: ImageEmbeddingStore;
   /** The index's embedders: the pair, the spaces and the pools. */
@@ -132,6 +135,7 @@ export class AdminStore {
     this.suggestions = new SuggestionsStore(api);
     this.classifier = new ClassifierStore(api);
     this.zdr = new ZdrStore(api);
+    this.workers = new WorkersStore(api);
     this.images = new ImageEmbeddingStore(api);
     this.embedder = new EmbedderStore(api);
     this.localSearch = new LocalSearchStore(api);

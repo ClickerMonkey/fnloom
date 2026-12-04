@@ -249,6 +249,7 @@ through each other's implementation files. Each module's handlers are installed 
 | `models/` (build 2) | `ModelRoles`, `ModelGateway`; `RemoteProvider` (build 4): an aeye `Provider` for each provider a connected system declares, registered as `<system>/<name>` | `@aeye/ai` and its providers, `@aeye/aws` |
 | `access/` (build 4) | `AccessService` (`StoreAccessService`), `AccessScope` (`ActorScope`): who may see and use each system, fn, context item, resource root and connection; serves `accessSlice` and the system link's `shareFn` and `usableFns` | core `access.ts` |
 | `connections/` (build 4) | `ConnectionService` (`StoreConnectionService`): per-person connections to `connect` systems, their credentials as secrets the person owns, the OAuth redirect `GET /connect/callback`; serves `connectionsSlice` and the system link's `connectionUpdate` | core `connections.ts` |
+| `workers/` (2026-12) | `HubTasks` (`tasks.run()`: the hub's heavy work as worker tasks on `@ayepi/work`'s `worker.cpu` queue, falling back to the hub), `WorkerBroker` (the local pool's channel), the tasks themselves (`tasks.ts`), `worker-main.ts` (a worker process), `zips.ts`; `metrics/loop.ts` (`LoopWatch`, `during`); serves `workersSlice` from `api/web/workers.ts` | `@ayepi/work`, `node:net` |
 | `fns/` (build 5) | `FnSearch` (`StoreFnSearch`: text and semantic fn and context search in the hub database, filtered by kind, system, instance, visibility, types, mode and name), `FnExamples` (the `fnExamples` table, embedded, paged, picked for the prompt), `FnFactsService` (mode, types read and written, freedom, cost estimates by `CostEstimator`, run times; tables `fnFacts`, `fnTypes`, `fnUses`), `FnModeGate` and `AutoModeClassifier` (chat mode), `ClientLogs`; serves the link's `searchFns`, `fnExamples` and (build 6) `examples` (a system's runtime examples); `KindCostEstimator` asks a kind's system (`estimate`); saved fns keep their earlier versions in `fnVersions` | `@aeye/core` (classifier prompt), the store's vector and text indexes |
 
 Build 2's modules are wired into `HubServices` (`contextor`, `resources`, `mcp`, `metrics`, `models`) and built by
@@ -287,6 +288,46 @@ The `link/` module also owns installed systems and fleets: `system.json` is chec
 are the `instances` table while `systems` keeps the per-system ones (`migrateLegacyInstances` moved build 1's rows on
 first start), and `FleetRouter` answers which instance runs a call. The CLI (`packages/cli`) drives all of it over the
 web API, and its `hub-client.ts` is what scripts and tests sign in with.
+
+### Workers: heavy work off the hub's loop
+
+The hub's event loop does only quick work. What can hold it for longer (converting a file people add, the pictures of a
+scanned PDF's pages, packing and unpacking system zips) is a **worker task** (`workers/tasks.ts`): a pure function from
+a little JSON and some bytes to a little JSON and some bytes, run by `HubTasks.run()`.
+
+- **Where it runs.** The launcher (`fnloom start`, `npm run dev`, the desktop app's runner; `scripts/stack.ts`) keeps
+  `FNLOOM_WORKERS_LOCAL` worker processes beside the hub (default 2, 1 on a machine with 4 cores or fewer): the hub's
+  own entry started with `worker` (`main.ts worker`, `workers/worker-main.ts`), which loads the task code and nothing
+  of the web server or store. The launcher owns them, not the hub, so a hub restart doesn't end them: they reconnect.
+  `FNLOOM_WORKERS=off` starts none; an admin's switch (Admin › Workers, the `workers` hub option) turns their use off.
+  Either way, work runs in the hub as it always did.
+- **Leasing through the hub.** Workers never open the database. A task is queued on the job queue's ports
+  (`worker.cpu`, a named queue in the same store), with the run queue's priority rank and tags (`type:worker`,
+  `task:`, `kind:cpu`, `pool:local`, and the caller's `run:` tag); a hub leases it and hands it to an idle worker over
+  the local channel (`workers/broker.ts`: a named pipe or Unix socket per data folder and port, `workers/paths.ts`;
+  the worker proves itself with a token file in the data folder), with only the bytes it names. Inputs are content by
+  hash (any hub on the data can run the task) or bytes in memory (only the hub that has them; another defers it while
+  that hub lives). A result reaches its caller in memory on the same hub, or through the content store, where it is
+  also kept by the task's key, so the next asker gets it at once.
+- **Falling back.** Work under `FNLOOM_WORKER_MIN_BYTES`, with workers off, or with no worker connected runs in the
+  hub. A person waiting gives a busy pool `FNLOOM_WORKER_INLINE_AFTER` before the hub runs it itself; background work
+  waits for a worker.
+- **Leases, retries, cancelling.** Each task on a worker is under a lease. The hub ends it when the task is cancelled,
+  runs past `FNLOOM_WORKER_TASK_TIMEOUT`, or its worker goes away; a result that comes on an ended lease is refused
+  (counted, logged, told to the worker). A worker that goes away mid-task means the task is tried again; a task that
+  ends its worker twice is poison and isn't tried a third time. A task that can't be done (a damaged zip) answers with
+  why at once (`TaskRefused`, its error's name kept). A cancelled run cancels its tasks by its `run:` tag on every hub
+  and its running ones on this hub; a worker that can't stop within `FNLOOM_WORKER_CANCEL_GRACE` is ended, and the
+  launcher starts another. A worker replaces itself after `FNLOOM_WORKER_RECYCLE` tasks.
+- **Handover.** A held hub (a stop, an update's handover, `standby`) leases no tasks, as it leases no runs; tasks it
+  had leased go back to the queue when it stops or its lease lapses, and run again on the hub that takes over.
+- **Vector search** on a SQLite database file runs on a read-only connection in a thread of its own
+  (`store/vector-thread.ts`, `FNLOOM_VECTOR_THREAD`), not as a task: it needs the database and answers in
+  milliseconds. Inside a transaction it stays on the hub's connection.
+- **Measuring.** `LoopWatch` (`metrics/loop.ts`) keeps the event loop's delay per minute and hour
+  (`monitorEventLoopDelay`) and logs every stretch over `FNLOOM_LOOP_HELD` that held the loop as `hub.loop.held`, with
+  what was running (code that may hold the loop names itself with `during(label, work)`). Admin › Workers shows both,
+  the workers, and the queue. `npm run bench:heavy` measures each kind of heavy work in the hub and on a worker.
 
 ### Several hubs on one data folder (update foundations)
 

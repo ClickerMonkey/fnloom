@@ -9,7 +9,8 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { LINK_PROTOCOLS, PACKAGE_MANIFEST_FILE, type InstallSource, type InstalledSystem, type ProtocolRange, type SystemPackageManifest } from '@fnloom/core';
 import { PackageError, checkManifest } from './package/format.ts';
-import { readPackage, unzip, writeTree } from './package/index.ts';
+import { readPackage, writeTree } from './package/index.ts';
+import { INLINE_ZIPS, type ZipWork } from './packages.ts';
 
 /** How to run a system's process. */
 export type SystemCommand = InstalledSystem['command'];
@@ -52,13 +53,18 @@ export class NodeInstaller implements Installer {
   readonly #git: string;
   readonly #zips: ZipSource | undefined;
   readonly #maxBytes: number;
+  readonly #unzipper: (() => ZipWork) | undefined;
 
-  /** `npm` and `maxBytes` are the packaging settings (`FNLOOM_NPM`, `FNLOOM_PACKAGE_MAX`). */
-  constructor(options: { npm: string; maxBytes: number; git?: string; zips?: ZipSource }) {
+  /**
+   * `npm` and `maxBytes` are the packaging settings (`FNLOOM_NPM`, `FNLOOM_PACKAGE_MAX`); `unzipper` unpacks package
+   * zips (worker tasks), in this process when absent.
+   */
+  constructor(options: { npm: string; maxBytes: number; git?: string; zips?: ZipSource; unzipper?: () => ZipWork }) {
     this.#npm = options.npm;
     this.#git = options.git ?? 'git';
     this.#zips = options.zips;
     this.#maxBytes = options.maxBytes;
+    this.#unzipper = options.unzipper;
   }
 
   async fetch(source: InstallSource, dir: string): Promise<SystemPackage> {
@@ -81,7 +87,7 @@ export class NodeInstaller implements Installer {
   /** Unpack a checked package zip into `dir` and install the npm packages its bundle left out. */
   async #unpack(hash: string, dir: string): Promise<SystemPackage> {
     if (this.#zips === undefined) { throw new PackageError(['this hub was not given a place to read package zips from']); }
-    const entries = unzip(await this.#zips.bytes(hash), this.#maxBytes);
+    const entries = await (this.#unzipper?.() ?? INLINE_ZIPS).unzip({ bytes: await this.#zips.bytes(hash), hash }, this.#maxBytes);
     const checked = readPackage(entries);
     await writeTree(entries, dir);
     // a built server is an ES module (`server/main.js`): say so, or Node under the tsx loader reads it as CommonJS

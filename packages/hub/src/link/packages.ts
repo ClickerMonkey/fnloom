@@ -38,7 +38,24 @@ export interface PackagesOptions {
   readonly clock: () => number;
   /** The most bytes a zip may unpack to. */
   readonly maxBytes: number;
+  /** Where zips are packed and unpacked (looked up when used); in the hub when absent. */
+  readonly zips?: () => ZipWork;
 }
+
+/**
+ * How zips are packed and unpacked: as worker tasks (`workers/zips.ts`), off the hub's loop, or here (`INLINE_ZIPS`).
+ * An unzip names the stored zip's hash when it has one, so any hub can run it.
+ */
+export interface ZipWork {
+  zip(entries: readonly ZipEntry[]): Promise<Uint8Array>;
+  unzip(stored: { readonly bytes: Uint8Array; readonly hash?: string }, maxBytes: number): Promise<ZipEntry[]>;
+}
+
+/** Zips packed and unpacked in the hub. */
+export const INLINE_ZIPS: ZipWork = {
+  zip: (entries) => Promise.resolve(zip(entries)),
+  unzip: (stored, maxBytes) => Promise.resolve(unzip(stored.bytes, maxBytes)),
+};
 
 /** The mime type of package zips and data exports. */
 export const ZIP_MIME = 'application/zip';
@@ -83,7 +100,7 @@ export class HubPackages implements Packages {
 
   async installZip(input: { zip: ContentRef; instance?: InstanceName; config?: Json; data?: ContentRef; autoStart?: boolean; store?: StorePlacementInput; by: ActorId }): Promise<InstanceRef> {
     const { supervisor, instances, log } = this.#options;
-    const { manifest } = this.#checked(await this.#bytes(input.zip.hash), (entries) => readPackage(entries));
+    const { manifest } = await this.#checked(input.zip.hash, (entries) => readPackage(entries));
     const ref: InstanceRef = { system: manifest.name, instance: input.instance ?? MAIN_INSTANCE };
     const source = { zip: input.zip.hash, file: packageFileName(manifest.name, manifest.version) };
     // an uninstalled instance has no `installed` entry, so this is an instance the hub runs now
@@ -99,7 +116,7 @@ export class HubPackages implements Packages {
       await supervisor.upgradeTo(ref.system, source);
       return ref;
     }
-    const restore = input.data === undefined ? undefined : this.#checked(await this.#bytes(input.data.hash), (entries) => readExport(entries));
+    const restore = input.data === undefined ? undefined : await this.#checked(input.data.hash, (entries) => readExport(entries));
     if (restore !== undefined && restore.info.system !== manifest.name) {
       throw refuse(422, 'WRONG_EXPORT', `the data export is of ${restore.info.system}, not ${manifest.name}`);
     }
@@ -135,7 +152,7 @@ export class HubPackages implements Packages {
       ...(config === undefined ? {} : { config }),
       data,
     };
-    const ref = await content().put(zip(sealExport(exported)), ZIP_MIME);
+    const ref = await content().put(await this.#zips().zip(sealExport(exported)), ZIP_MIME);
     log.info('packages.exported', { system: record.system, instance: record.instance, files: data.length, withSecrets: exported.info.withSecrets, by: input.by });
     return ref;
   }
@@ -180,10 +197,16 @@ export class HubPackages implements Packages {
     return contentBytes(this.#options.content(), hash);
   }
 
-  /** Unzip and check, turning format problems into a 422 that lists them. */
-  #checked<T>(bytes: Uint8Array, read: (entries: ReturnType<typeof unzip>) => T): T {
+  /** Where zips are packed and unpacked. */
+  #zips(): ZipWork {
+    return this.#options.zips?.() ?? INLINE_ZIPS;
+  }
+
+  /** Unzip stored content and check it, turning format problems into a 422 that lists them. */
+  async #checked<T>(hash: string, read: (entries: ZipEntry[]) => T): Promise<T> {
+    const bytes = await this.#bytes(hash);
     try {
-      return read(unzip(bytes, this.#options.maxBytes));
+      return read(await this.#zips().unzip({ bytes, hash }, this.#options.maxBytes));
     } catch (error) {
       if (error instanceof PackageError) { throw refuse(422, 'BAD_PACKAGE', error.message); }
       if (error instanceof ZipError) { throw refuse(422, 'BAD_ZIP', error.message); }

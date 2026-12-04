@@ -64,6 +64,7 @@ export interface Fakes {
   access?: Partial<HubServices['access']>;
   data?: Partial<HubServices['data']>;
   vault?: Partial<HubServices['vault']>;
+  workers?: Partial<HubServices['workers']>;
   connections?: Partial<HubServices['connections']>;
   metrics?: { [K in keyof HubServices['metrics']]?: Partial<HubServices['metrics'][K]> };
   models?: { [K in keyof HubServices['models']]?: Partial<HubServices['models'][K]> };
@@ -273,6 +274,8 @@ export function fakeServices(fakes: Fakes = {}): Pick<HubServices, ModuleKey> {
     vault: fake<HubServices['vault']>('vault', {
       guard: new VaultGuard(), unavailable: () => Promise.resolve(undefined), callProblem: () => Promise.resolve(undefined), ...fakes.vault,
     }),
+    // a stopping hub holds its worker tasks too: the fake takes none anyway
+    workers: fake<HubServices['workers']>('workers', { intake: { hold: () => undefined, resume: () => undefined, held: () => false }, ...fakes.workers }),
   };
 }
 
@@ -296,6 +299,7 @@ export function fakeModules(fakes: Fakes = {}): HubModules {
     fns: () => ({ services: services.fns }),
     data: () => ({ services: services.data }),
     vault: () => ({ services: services.vault }),
+    workers: () => ({ services: services.workers }),
   };
 }
 

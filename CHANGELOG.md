@@ -25,6 +25,16 @@ Chats stay quick when there is a lot of background work, and deleting a chat cle
 - **Batch-only model variants no longer appear in model pickers.** Some providers list a cheaper copy of a model that
   only works in bulk batches (OpenRouter's `:batch` models). They are left out of every model list and picker, are
   never picked automatically for a job or a chat, and a chat that names one is refused with the model to use instead.
+- **Big files don't hold everyone up.** Converting a large spreadsheet, PDF or Word file, reading the pages of a
+  scanned PDF, and packing or unpacking a system now happen in worker processes beside the hub, so chats and pages
+  keep answering meanwhile (a 50,000-row spreadsheet used to hold the hub for about two seconds). `fnloom start` and
+  `npm run dev` keep two workers (one on a machine with 4 cores or fewer, `FNLOOM_WORKERS_LOCAL`); they keep running
+  when the hub restarts. If no worker answers, the hub does the work itself, as before. Turn them off under
+  Admin › Workers, or start with `FNLOOM_WORKERS=off`.
+- **Searches by meaning run beside the hub.** On the built-in database, a search over many vectors runs on a thread of
+  its own (`FNLOOM_VECTOR_THREAD`).
+- **Admin › Workers** shows the workers, the work waiting, and how responsive the hub has been, with what held it up
+  when something did. The hub also logs each time something held it for more than 100 ms (`FNLOOM_LOOP_HELD`).
 - A data folder from 0.9.0 is brought up to date on the first start; nothing to do. Built on `@ayepi` 0.8 and
   `@aeye` 0.14.
 

@@ -45,6 +45,7 @@ import { compactionPlugin } from './compaction.ts';
 import { httpsPlugin } from './https.ts';
 import { updatesPlugin } from '../../updates/api.ts';
 import type { UpdateService } from '../../updates/service.ts';
+import { workersPlugin } from './workers.ts';
 import { llmFnsPlugin } from './llm-fns.ts';
 import { vaultPlugin } from './vault.ts';
 import { versionsPlugin } from './versions.ts';
@@ -146,6 +147,7 @@ export function webPlugins(hub: HubServices, options: WebPluginOptions): readonl
     extensionsPlugin(hub, auth, options.extensions ?? (() => [])),
     httpsPlugin(hub, systems),
     updatesPlugin(options.updates ?? (() => { throw reject(503, 'NO_UPDATES', 'Updates are not available on this hub.'); }), systems),
+    workersPlugin(hub, systems),
     versionsPlugin(auth, reads),
     llmFnsPlugin(hub, auth),
     vaultPlugin(hub, auth),

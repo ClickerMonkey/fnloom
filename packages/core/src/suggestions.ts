@@ -14,6 +14,7 @@ import { OUTSIDE_IMAGES_OPTION, OutsideImages } from './urls.ts';
 import { HTTPS_OPTION } from './https.ts';
 import { NEW_CONTEXT_STATUS_OPTION, NewContextStatus } from './context-questions.ts';
 import { ZDR_OPTION, ZdrSetting } from './zdr.ts';
+import { WORKERS_OPTION, WorkersSetting } from './workers.ts';
 import { COMPACTION_OPTION, CompactionSettings } from './records/compaction.ts';
 import { ActorId, ModelCallId, QualifiedName, Timestamp } from './primitives.ts';
 
@@ -238,6 +239,8 @@ export const HubOption = z.discriminatedUnion('key', [
   z.object({ key: z.literal(NEW_CONTEXT_STATUS_OPTION), value: NewContextStatus, setBy: ActorId, updatedAt: Timestamp }),
   /** Whether every model call must keep no data at its provider (`zdr.ts`). */
   z.object({ key: z.literal(ZDR_OPTION), value: ZdrSetting, setBy: ActorId, updatedAt: Timestamp }),
+  /** Whether the hub hands its heavy work to workers (`workers.ts`). */
+  z.object({ key: z.literal(WORKERS_OPTION), value: WorkersSetting, setBy: ActorId, updatedAt: Timestamp }),
   /** The admin's chat compaction defaults (`records/compaction.ts`); a person's and a chat's own win over them. */
   z.object({ key: z.literal(COMPACTION_OPTION), value: CompactionSettings, setBy: ActorId, updatedAt: Timestamp }),
 ]);

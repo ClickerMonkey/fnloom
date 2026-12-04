@@ -9,6 +9,7 @@ import { HUB_PORT } from '@fnloom/core';
 import { HUB_INFO } from '../packages/hub/src/boot/info.ts';
 import { z } from 'zod';
 import { COMPONENTS, devEnv } from './dev-env.ts';
+import { workersEnv } from '../packages/hub/src/workers/env.ts';
 import { fsConfig, ROOT, rootNameOf, startStack, type ComponentName, type Stack, type StackOptions } from './stack.ts';
 
 /** What the stack needs of the hub's settings; the admin account is required here, since the script signs in as it. */
@@ -20,7 +21,7 @@ const stackEnv = env({
 });
 
 /** Every setting the scripts read: the stack's and the dev tunables. */
-const scriptEnv = mergeEnvs(stackEnv, devEnv);
+const scriptEnv = mergeEnvs(stackEnv, devEnv, workersEnv);
 
 /** The parsed settings. */
 export type StackSettings = ReturnType<typeof scriptEnv.parse>;
@@ -37,7 +38,7 @@ const DEV_DATABASE = {
   audience: { visibility: 'private', with: [] },
 } as const satisfies NonNullable<StackOptions['systems']['databases']>[string];
 
-const COLOURS = { web: 36, hub: 35, fs: 33, embedder: 32, 'web-system': 34, input: 94, widgets: 92, artifacts: 32, images: 95, code: 93, api: 90, calendar: 95, database: 96, claude: 91, ollama: 97, schedule: 37 } as const satisfies Record<ComponentName, number>;
+const COLOURS = { web: 36, hub: 35, worker: 90, fs: 33, embedder: 32, 'web-system': 34, input: 94, widgets: 92, artifacts: 32, images: 95, code: 93, api: 90, calendar: 95, database: 96, claude: 91, ollama: 97, schedule: 37 } as const satisfies Record<ComponentName, number>;
 const isComponent = (name: string): name is ComponentName => COMPONENTS.some((c) => c === name);
 
 /**
@@ -79,6 +80,8 @@ export async function runStack(mode: RunMode, settings: StackSettings = stackSet
     // fnloom start runs the hub so an update can replace it in place
     ...(mode.name === 'start' ? { updates: { version: HUB_INFO.version } } : {}),
     restart: { delay: settings.FNLOOM_DEV_RESTART_DELAY, every: settings.FNLOOM_DEV_CHECK_EVERY, misses: settings.FNLOOM_DEV_CHECK_MISSES },
+    // the hub's local pool: on by default (2 workers, 1 on a machine with 4 cores or fewer); FNLOOM_WORKERS=off runs none
+    workers: { count: settings.FNLOOM_WORKERS === 'off' ? 0 : settings.FNLOOM_WORKERS_LOCAL, memoryMb: settings.FNLOOM_WORKER_MEMORY, recycle: settings.FNLOOM_WORKER_RECYCLE },
     systems: {
       // a folder given (`fnloom start` always gives one) names its root; this repository's stays `harness`
       // indexing a person's folder is opt-in (FNLOOM_DEV_INDEX); this repository in development is indexed whole

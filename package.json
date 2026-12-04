@@ -99,6 +99,7 @@
     "brand:mark": "tsx scripts/brand-mark.ts",
     "mock:serve": "tsx scripts/mock-serve.ts",
     "test:stack": "tsx scripts/test-stack.ts",
+    "bench:heavy": "tsx scripts/bench-heavy.ts",
     "release:pack": "npm run build && tsx scripts/release/pack.ts --skip-build",
     "release:version": "tsx scripts/release/version.ts",
     "release:flags": "tsx scripts/release/manifest.ts --check",

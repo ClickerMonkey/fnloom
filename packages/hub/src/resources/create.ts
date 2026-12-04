@@ -41,7 +41,7 @@ export const resourcesModule: ModuleFactory<'resources'> = ({ hub, hubActor }) =
     source: (uri) => linkSource(hub.link.resources, hub.link.connections, uri), stat: (uri) => hub.link.resources.stat(uri), content, maxChunk: hub.settings.linkEnv.FNLOOM_MAX_CHUNK,
   });
   const forms = new StoreFormService({
-    store, content, raw, converters, models, log, clock, settings,
+    store, content, raw, converters, models, log, clock, settings, tasks: () => hub.workers.tasks,
     onForms: (record) => { bus.publish('resource.forms', { uri: record.uri, forms: badges(record) }); },
   });
   const reader = new FormReader({
@@ -123,8 +123,8 @@ export const resourcesModule: ModuleFactory<'resources'> = ({ hub, hubActor }) =
     services: {
       library, forms, reader, context, questions, owners, sweep, folders: new ContextFolders({ store, owners: () => owners, clock }),
       // a model that can't see reads an image as a block it can ask about while the describe role has a model
-      content: new FormMessageContent({ forms, reader, content, log, answersImages: async () => (await models.model('description')) !== undefined }),
-      images: new HubImageQuestions({ forms, content, models }),
+      content: new FormMessageContent({ forms, reader, content, log, answersImages: async () => (await models.model('description')) !== undefined, tasks: () => hub.workers.tasks }),
+      images: new HubImageQuestions({ forms, content, models, tasks: () => hub.workers.tasks }),
     },
     hooks: {
       work: {

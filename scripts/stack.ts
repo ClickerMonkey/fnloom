@@ -22,7 +22,7 @@ import type { fs } from '../systems/fs/shared/index.ts';
 import type { CalendarContract } from '../systems/google-calendar/shared/index.ts';
 import type { OllamaConfigInput } from '../systems/ollama/shared/index.ts';
 import type { WebContract } from '../systems/web/shared/index.ts';
-import { Supervisor, type SuperviseOptions } from './supervise.ts';
+import { logCrash, Supervisor, type SuperviseOptions } from './supervise.ts';
 import { signIn, waitFor, type Credentials, type SignedIn } from './hub-client.ts';
 import { LauncherControl, type HubSlot } from './launcher/control.ts';
 import { isVerified, readCurrent, runtimeLaunch, type RuntimeLaunch } from '../packages/hub/src/updates/stage.ts';
@@ -52,8 +52,8 @@ export interface StackSystems {
 /** The process each system runs as: its own name, but `web-system` for the web system (`web` is the app's build). */
 export const SYSTEM_COMPONENTS = { fs: 'fs', embedder: 'embedder', web: 'web-system', input: 'input', widgets: 'widgets', artifacts: 'artifacts', images: 'images', code: 'code', api: 'api', calendar: 'calendar', database: 'database', claude: 'claude', ollama: 'ollama', schedule: 'schedule' } as const satisfies Record<Exclude<keyof StackSystems, 'databases'> | 'input' | 'widgets' | 'artifacts' | 'images' | 'code' | 'api' | 'database' | 'claude' | 'schedule', string>;
 
-/** A process the stack runs. */
-export type ComponentName = 'web' | 'hub' | (typeof SYSTEM_COMPONENTS)[keyof typeof SYSTEM_COMPONENTS];
+/** A process the stack runs (`worker`: each of the hub's local workers). */
+export type ComponentName = 'web' | 'hub' | 'worker' | (typeof SYSTEM_COMPONENTS)[keyof typeof SYSTEM_COMPONENTS];
 
 /** How to boot the stack. */
 export interface StackOptions {
@@ -92,6 +92,12 @@ export interface StackOptions {
    * runtime `runtimes/current.json` names when it is verified, else from this package.
    */
   readonly updates?: { readonly version: string };
+  /**
+   * The hub's local workers (`FNLOOM_WORKERS_LOCAL`; none when absent or 0): processes the stack keeps beside the hub,
+   * not the hub's children, so a hub restart doesn't end them. Each is started again when it exits (at once after it
+   * replaced itself after its share of tasks, else after a short delay, logged as a crash).
+   */
+  readonly workers?: { readonly count: number; readonly memoryMb?: number; readonly recycle?: number };
 }
 
 /** A running stack. */
@@ -152,6 +158,45 @@ export async function halt(child: Child, grace: number): Promise<void> {
   const timer = setTimeout(() => { child.process.kill('SIGKILL'); }, grace);
   await child.exited;
   clearTimeout(timer);
+}
+
+/** The exit code of a worker that replaced itself after its share of tasks (`packages/hub/src/workers/worker-main.ts`). */
+export const WORKER_RECYCLE_EXIT = 75;
+
+/**
+ * Keep one local worker running: started again whenever it exits until `stop()`. A worker that replaced itself
+ * (`WORKER_RECYCLE_EXIT`) starts again at once; any other exit is a crash, logged with its last lines, and waits `delay`.
+ * `restart()` starts a fresh one at once and stops the old one (after an update put the hub on another version, so the
+ * workers run the same version as the hub).
+ */
+export function keepWorker(start: () => Child, options: { readonly delay: number; readonly crashLog: string; readonly recent: () => readonly string[] }): { stop(): Promise<void>; restart(): Promise<void>; readonly child: () => Child } {
+  let stopped = false;
+  const isStopped = (): boolean => stopped;
+  let child = start();
+  const watch = (current: Child): void => {
+    void current.exited.then(async (code) => {
+      if (stopped || current !== child) return;
+      if (code !== WORKER_RECYCLE_EXIT) {
+        logCrash(options.crashLog, current.name, `it exited with code ${String(code)}`, options.recent());
+        await new Promise((done) => setTimeout(done, options.delay));
+      }
+      if (isStopped()) return;
+      child = start();
+      watch(child);
+    });
+  };
+  watch(child);
+  return {
+    child: () => child,
+    stop: async () => { stopped = true; await halt(child, 10_000); },
+    restart: async () => {
+      if (stopped) return;
+      const old = child;
+      child = start();
+      watch(child);
+      await halt(old, 10_000);
+    },
+  };
 }
 
 /** Whether an error is the hub shedding load (503), which passes once its startup work (indexing catch-up) settles. */
@@ -243,6 +288,9 @@ export async function startStack(options: StackOptions): Promise<Stack> {
   mkdirSync(data, { recursive: true });
   const children: Array<{ stop(): Promise<void> }> = [];
   let launcher: { control: LauncherControl; slot: HubSlot } | undefined;
+  const pool: Array<ReturnType<typeof keepWorker>> = [];
+  // the runtime the hub runs when an update installed one (with `updates`); the workers run the same
+  let hubRuntime: RuntimeLaunch | undefined;
   const stop = async (): Promise<void> => {
     // systems first, so they don't see the hub go away and start reconnecting
     for (const child of [...children].reverse()) { await child.stop(); }
@@ -282,6 +330,30 @@ export async function startStack(options: StackOptions): Promise<Stack> {
 
     const url = `http://127.0.0.1:${options.port}`;
     const lanUrls = lanAddresses().map((address) => `http://${address}:${options.port}`);
+    // the hub's local workers, started first so they are stopped last: they belong to the stack, not to the hub, and
+    // reach it again by themselves after it restarts. With `updates` they run the runtime the hub runs (an installed
+    // update's, once there is one), and are started again on it when an update swaps the hub's version.
+    const workers = options.only.has('hub') ? options.workers?.count ?? 0 : 0;
+    for (let i = 1; i <= workers; i += 1) {
+      const entry = join(ROOT, 'packages', 'hub', 'src', 'main.ts');
+      const own = options.pinned !== undefined ? [options.pinned.hub, 'worker'] : options.watch ? [TSX, 'watch', entry, 'worker'] : [TSX, entry, 'worker'];
+      const memory = options.workers?.memoryMb;
+      const env = {
+        FNLOOM_DATA: data, FNLOOM_PORT: String(options.port), FNLOOM_WORKER_ID: `local-${i}`,
+        ...(options.workers?.recycle === undefined ? {} : { FNLOOM_WORKER_RECYCLE: String(options.workers.recycle) }),
+        ...(memory === undefined ? {} : { NODE_OPTIONS: `${process.env['NODE_OPTIONS'] ?? ''} --max-old-space-size=${memory}`.trim() }),
+      };
+      const worker = keepWorker(() => {
+        const runtime = hubRuntime;
+        return runtime === undefined
+          ? runComponent('worker', own, { cwd: options.hubCwd ?? ROOT, env, output })
+          : runComponent('worker', [...runtime.args, 'worker'], { cwd: options.hubCwd ?? ROOT, env: { ...runtime.env, ...env }, output, node: runtime.node });
+      }, {
+        delay: options.restart?.delay ?? 1_000, crashLog, recent: () => recent.get('worker') ?? [],
+      });
+      pool.push(worker);
+      children.push(worker);
+    }
     // a system is ready once it has connected to the hub this stack starts: a connection seen from now on
     const since = options.only.has('hub') ? Date.now() : undefined;
     if (options.only.has('hub')) {
@@ -298,7 +370,12 @@ export async function startStack(options: StackOptions): Promise<Stack> {
       if (options.updates === undefined) {
         launch('hub', args, hubEnv, async () => (await fetch(`${url}/readyz`)).ok, options.hubCwd);
       } else {
-        launcher = await updatableHub({ data, url, own: { version: options.updates.version, args }, env: hubEnv, cwd: options.hubCwd ?? ROOT, output, log: (event, fields) => { options.output('hub', `${event} ${JSON.stringify(fields ?? {})}`, 'out'); } });
+        launcher = await updatableHub({
+          data, url, own: { version: options.updates.version, args }, env: hubEnv, cwd: options.hubCwd ?? ROOT, output,
+          log: (event, fields) => { options.output('hub', `${event} ${JSON.stringify(fields ?? {})}`, 'out'); },
+          // the workers follow the hub onto the version it now runs (they were started before it, on this package)
+          swapped: (runtime) => { hubRuntime = runtime; for (const worker of pool) { void worker.restart(); } },
+        });
         children.push({ stop: async () => { await launcher?.control.stop(); await launcher?.slot.stop(); } });
       }
     }
@@ -409,6 +486,8 @@ export function rootNameOf(folder: string): string {
 async function updatableHub(options: {
   readonly data: string; readonly url: string; readonly own: { readonly version: string; readonly args: readonly string[] }; readonly env: Readonly<Record<string, string>>;
   readonly cwd: string; readonly output: StackOptions['output']; readonly log: (event: string, fields?: Record<string, unknown>) => void;
+  /** Called when the slot starts a hub on another runtime than the one before (an update, or a rollback). */
+  readonly swapped?: (launch: RuntimeLaunch | undefined) => void;
 }): Promise<{ control: LauncherControl; slot: HubSlot }> {
   const address = LauncherControl.address(options.data);
   let child: Child | undefined;
@@ -422,7 +501,9 @@ async function updatableHub(options: {
       controlPath = controlAddress(options.data, 'hub');
       const env = { ...options.env, ...(launch?.env ?? {}), ...(launch?.web === undefined ? {} : { FNLOOM_WEB_DIST: launch.web }), FNLOOM_CONTROL_PATH: controlPath, FNLOOM_LAUNCHER_CONTROL: address };
       child = runComponent('hub', launch === undefined ? options.own.args : launch.args, { cwd: options.cwd, env, output: options.output, ...(launch === undefined ? {} : { node: launch.node }) });
+      const before = current;
       current = { version, launch };
+      if (before.version !== version || before.launch?.args.join('\0') !== launch?.args.join('\0')) { options.swapped?.(launch); }
       return Promise.resolve();
     },
     ready: async (timeout) => {
