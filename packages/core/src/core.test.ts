@@ -6,7 +6,7 @@ import {
   ProviderConfig, ProviderInput, ProviderKind, RunControl, RunControlAction, SessionControlAction, SessionId, isIdKind,
   isHeardSystemStatus, mintId, qualify, runsSlice, settingsSlice, splitName, systemLinkSpec, systemsSlice,
   contextReviewSlice, contextOwnersSlice, contextPlanSlice, contextSlice, contextorSlice, mcpsSlice, metricsSlice, modelsSlice, packagingSlice, resourcesSlice, querySlice, suggestionsSlice, autoPairSlice,
-  accessSlice, connectionsSlice, pickerSlice, approvalsSlice, registriesSlice, fnsSlice, explorerSlice, reviewSlice, graphSlice, injectionsSlice, identitySlice, versionsSlice, dataSlice, rowActionsSlice, exportSlice, imageEmbeddingSlice, embedderSlice, outsideImagesSlice, httpsSlice, llmFnsSlice, vaultSlice, compactionSlice, extensionsSlice,
+  accessSlice, connectionsSlice, pickerSlice, approvalsSlice, registriesSlice, fnsSlice, explorerSlice, reviewSlice, graphSlice, injectionsSlice, identitySlice, versionsSlice, dataSlice, rowActionsSlice, exportSlice, imageEmbeddingSlice, embedderSlice, outsideImagesSlice, httpsSlice, llmFnsSlice, vaultSlice, compactionSlice, extensionsSlice, updatesSlice,
 } from './index.ts';
 
 describe('ids', () => {
@@ -155,7 +155,7 @@ describe('specs', () => {
       resourcesSlice, contextSlice, contextReviewSlice, contextOwnersSlice, contextPlanSlice, contextorSlice, modelsSlice, metricsSlice, mcpsSlice, packagingSlice, querySlice, suggestionsSlice, autoPairSlice,
       accessSlice, connectionsSlice, pickerSlice, approvalsSlice, registriesSlice, fnsSlice, explorerSlice, reviewSlice, graphSlice, injectionsSlice,
       identitySlice, versionsSlice, dataSlice, rowActionsSlice, exportSlice, imageEmbeddingSlice, embedderSlice, outsideImagesSlice, httpsSlice,
-      llmFnsSlice, vaultSlice, compactionSlice, extensionsSlice,
+      llmFnsSlice, vaultSlice, compactionSlice, extensionsSlice, updatesSlice,
     ];
     const fromSlices = slices.flatMap((slice) => Object.entries(slice.endpoints));
     expect(Object.keys(hubWebSpec.endpoints)).toHaveLength(fromSlices.length);

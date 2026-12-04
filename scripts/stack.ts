@@ -24,6 +24,9 @@ import type { OllamaConfigInput } from '../systems/ollama/shared/index.ts';
 import type { WebContract } from '../systems/web/shared/index.ts';
 import { Supervisor, type SuperviseOptions } from './supervise.ts';
 import { signIn, waitFor, type Credentials, type SignedIn } from './hub-client.ts';
+import { LauncherControl, type HubSlot } from './launcher/control.ts';
+import { isVerified, readCurrent, runtimeLaunch, type RuntimeLaunch } from '../packages/hub/src/updates/stage.ts';
+import { controlAddress } from '../packages/hub/src/updates/wire.ts';
 
 /** The repository root. */
 export const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -83,6 +86,12 @@ export interface StackOptions {
   readonly timeout?: number;
   /** Supervise each process (dev): restart it when it crashes or stops answering, logging why to `<data>/logs/crashes.log`. */
   readonly restart?: Omit<SuperviseOptions, 'log'>;
+  /**
+   * Run the hub so it can be updated in place (`fnloom start`): the launcher serves its control channel, runs an
+   * update's installer, and stops one hub and starts another (`scripts/launcher/control.ts`). The hub starts from the
+   * runtime `runtimes/current.json` names when it is verified, else from this package.
+   */
+  readonly updates?: { readonly version: string };
 }
 
 /** A running stack. */
@@ -93,6 +102,10 @@ export interface Stack {
   readonly lanUrls: readonly string[];
   /** Signed in as the admin. */
   readonly admin: SignedIn;
+  /** The launcher's control (with `updates`). */
+  readonly launcher?: LauncherControl;
+  /** The hub process (with `updates`). */
+  readonly hub?: HubSlot;
   stop(): Promise<void>;
 }
 
@@ -112,8 +125,8 @@ export interface Child {
 }
 
 /** Spawn a Node script, routing its output line by line. */
-export function runComponent(name: ComponentName, args: readonly string[], options: { cwd: string; env: Readonly<Record<string, string>>; output: StackOptions['output'] }): Child {
-  const child = spawn(process.execPath, [...args], { cwd: options.cwd, env: { ...process.env, ...options.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+export function runComponent(name: ComponentName, args: readonly string[], options: { cwd: string; env: Readonly<Record<string, string>>; output: StackOptions['output']; node?: string }): Child {
+  const child = spawn(options.node ?? process.execPath, [...args], { cwd: options.cwd, env: { ...process.env, ...options.env }, stdio: ['ignore', 'pipe', 'pipe'] });
   const lines = (stream: 'out' | 'err') => (chunk: Buffer) => {
     for (const line of chunk.toString().split(/\r?\n/)) { if (line !== '') { options.output(name, line, stream); } }
   };
@@ -229,6 +242,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
   const data = resolve(ROOT, options.data);
   mkdirSync(data, { recursive: true });
   const children: Array<{ stop(): Promise<void> }> = [];
+  let launcher: { control: LauncherControl; slot: HubSlot } | undefined;
   const stop = async (): Promise<void> => {
     // systems first, so they don't see the hub go away and start reconnecting
     for (const child of [...children].reverse()) { await child.stop(); }
@@ -276,11 +290,17 @@ export async function startStack(options: StackOptions): Promise<Stack> {
       // every address unless FNLOOM_HOST says otherwise (the desktop app keeps its hub to this computer when asked to)
       const host = process.env['FNLOOM_HOST'] ?? '0.0.0.0';
       const thisComputerOnly = host === '127.0.0.1' || host === 'localhost' || host === '::1';
-      launch('hub', args, {
+      const hubEnv = {
         ...(options.pinned === undefined ? {} : { FNLOOM_WEB_DIST: options.pinned.web }),
         FNLOOM_PORT: String(options.port), FNLOOM_HOST: host, FNLOOM_DATA: data, FNLOOM_URL: thisComputerOnly ? url : lanUrls[0] ?? url,
         FNLOOM_ADMIN_EMAIL: options.admin.email, FNLOOM_ADMIN_PASSWORD: options.admin.password, ...options.hubEnv,
-      }, async () => (await fetch(`${url}/readyz`)).ok, options.hubCwd);
+      };
+      if (options.updates === undefined) {
+        launch('hub', args, hubEnv, async () => (await fetch(`${url}/readyz`)).ok, options.hubCwd);
+      } else {
+        launcher = await updatableHub({ data, url, own: { version: options.updates.version, args }, env: hubEnv, cwd: options.hubCwd ?? ROOT, output, log: (event, fields) => { options.output('hub', `${event} ${JSON.stringify(fields ?? {})}`, 'out'); } });
+        children.push({ stop: async () => { await launcher?.control.stop(); await launcher?.slot.stop(); } });
+      }
     }
     await waitFor('the hub to be ready', async () => ((await fetch(`${url}/readyz`)).ok ? true : undefined), { timeout });
     const admin = await signIn(url, options.admin);
@@ -355,7 +375,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
         await waitFor(`${label} to be configured`, async () => ((await instanceOf(listed, name, instance))?.status === 'connected' ? true : undefined), { timeout });
       }
     }
-    return { url, lanUrls, admin, stop: async () => { admin.close(); await stop(); } };
+    return { url, lanUrls, admin, ...(launcher === undefined ? {} : { launcher: launcher.control, hub: launcher.slot }), stop: async () => { admin.close(); await stop(); } };
   } catch (error) {
     await stop();
     throw error;
@@ -379,4 +399,51 @@ export function fsConfig(folder: string, name = 'harness', index: 'all' | 'on-re
 export function rootNameOf(folder: string): string {
   const named = basename(resolve(folder)).replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^-+|-+$/g, '');
   return named === '' || named === '.' || named === '..' ? 'files' : named;
+}
+
+/**
+ * The hub as `fnloom start` runs it when it can be updated in place: one hub process at a time in a slot the launcher
+ * can empty and fill from another runtime, each start with a new control address, and the launcher's own control
+ * channel named to the hub. It starts from the runtime `runtimes/current.json` names, else from this package.
+ */
+async function updatableHub(options: {
+  readonly data: string; readonly url: string; readonly own: { readonly version: string; readonly args: readonly string[] }; readonly env: Readonly<Record<string, string>>;
+  readonly cwd: string; readonly output: StackOptions['output']; readonly log: (event: string, fields?: Record<string, unknown>) => void;
+}): Promise<{ control: LauncherControl; slot: HubSlot }> {
+  const address = LauncherControl.address(options.data);
+  let child: Child | undefined;
+  let controlPath = '';
+  let current: HubSlot['current'] = { version: options.own.version, launch: undefined };
+  const slot: HubSlot = {
+    get current() { return current; },
+    get controlPath() { return controlPath; },
+    stop: async () => { if (child !== undefined) { await halt(child, 30_000); child = undefined; } },
+    start: (launch: RuntimeLaunch | undefined, version: string) => {
+      controlPath = controlAddress(options.data, 'hub');
+      const env = { ...options.env, ...(launch?.env ?? {}), ...(launch?.web === undefined ? {} : { FNLOOM_WEB_DIST: launch.web }), FNLOOM_CONTROL_PATH: controlPath, FNLOOM_LAUNCHER_CONTROL: address };
+      child = runComponent('hub', launch === undefined ? options.own.args : launch.args, { cwd: options.cwd, env, output: options.output, ...(launch === undefined ? {} : { node: launch.node }) });
+      current = { version, launch };
+      return Promise.resolve();
+    },
+    ready: async (timeout) => {
+      const until = Date.now() + timeout;
+      const running = child;
+      while (Date.now() < until) {
+        if (running === undefined || running.process.exitCode !== null) return false;
+        try { if ((await fetch(`${options.url}/readyz`)).ok) return true; } catch { /* not listening yet */ }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      return false;
+    },
+  };
+  const control = new LauncherControl({ data: options.data, slot, log: options.log });
+  await control.start(address);
+  // the runtime an update installed, when it is there and verified; else this package's own hub
+  const installed = readCurrent(options.data);
+  let launch: RuntimeLaunch | undefined;
+  if (installed !== undefined && installed.path !== '' && isVerified(installed.path, installed.manifestSha256)) {
+    try { launch = runtimeLaunch(installed.path); } catch (error) { options.log('launcher.runtime.unusable', { path: installed.path, error: String(error) }); }
+  }
+  await slot.start(launch, launch?.version ?? options.own.version);
+  return { control, slot };
 }

@@ -27,6 +27,7 @@ import { ItemSwitch, RefusalRecord, SystemReviewRecord } from '../lifecycle.ts';
 import { FnExampleRecord, FnFactsRecord, FnLink, FnSignatureType, FnTypeUse, FnUse, FnVersionRecord, TypeVersionRecord } from '../fn-facts.ts';
 import { DataRecord, RecordVersion } from '../data.ts';
 import { ExtensionRow } from '../extension-rows.ts';
+import { UpdateActionRecord, UpdateAsk, UpdateCommandRecord, UpdateRecord } from '../update-control.ts';
 import { ItemVersionRecord } from '../versions.ts';
 import { ResourceUri } from '../resources.ts';
 import { ExternalIdentity } from '../sign-in.ts';
@@ -168,6 +169,11 @@ export const HUB_TABLES = {
   compactions: byField(Compaction, 'id'),
   // what extensions keep in the hub's database (`extension-rows.ts`): rows by extension, collection and id
   extensionRows: byFields(ExtensionRow, 'extension', 'collection', 'id'),
+  // updates: each attempt, every control command it sent (the audit), its questions to people, and required actions
+  updates: byField(UpdateRecord, 'id'),
+  updateCommands: byField(UpdateCommandRecord, 'id'),
+  updateAsks: byField(UpdateAsk, 'id'),
+  updateActions: byField(UpdateActionRecord, 'id'),
 } as const;
 
 /** The table names. */

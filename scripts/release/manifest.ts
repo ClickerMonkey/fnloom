@@ -85,6 +85,15 @@ export function buildManifest(out: string, date: string = new Date().toISOString
       ...hashes(file),
     };
   });
+  // the installer and the checker (scripts/release/updater.ts), served by fnloom.com from the release's files
+  for (const [id, name] of [['updater', 'updater.mjs'], ['checker', 'check.mjs']] as const) {
+    const file = join(out, name);
+    if (!existsSync(file)) continue;
+    artifacts.push({
+      id, name, url: `https://fnloom.com/updates/v1/releases/${version}/${name}`,
+      mirrors: [`${config.release.repository}/releases/download/v${version}/${name}`], ...hashes(file),
+    });
+  }
   const manifest = ReleaseManifest.parse({
     format: 1, product: 'fnloom', version, channel: version.includes('-') ? 'beta' : 'stable', date, keyId: RELEASE_KEY_ID,
     notes: readNotes(version, existsSync(notesFile) ? readFileSync(notesFile, 'utf8') : undefined),

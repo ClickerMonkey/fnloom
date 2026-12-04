@@ -1,0 +1,112 @@
+/**
+ * The update control channel's transport: one JSON line per request and per answer over a local socket (a Unix socket
+ * the owner alone may open, mode 0600) or a Windows named pipe (its name is random per process; the token is what
+ * guards it). Never on the web port.
+ */
+import { randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { createConnection, createServer, type Server, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ControlRequest, ControlResponse, type ControlRequestInput, type Json } from '@fnloom/core';
+
+/** A new control address for a process on this data: a named pipe on Windows, a socket in `<data>/run` elsewhere. */
+export function controlAddress(data: string, name: string, platform: NodeJS.Platform = process.platform): string {
+  const id = `${name}-${randomBytes(6).toString('hex')}`;
+  if (platform === 'win32') return `\\\\.\\pipe\\fnloom-${id}`;
+  const dir = join(data, 'run');
+  const path = join(dir, `${id}.sock`);
+  // socket paths are short (104 bytes on macOS): a long data path uses the temp folder
+  return path.length < 100 ? path : join(tmpdir(), `fnloom-${id}.sock`);
+}
+
+/** Answers one request. */
+export type ControlHandler = (request: ControlRequest) => Promise<ControlResponse>;
+
+/** Serve the control channel at an address; resolves once it listens. */
+export async function serveControl(address: string, handle: ControlHandler): Promise<{ readonly address: string; close(): Promise<void> }> {
+  const unix = !address.startsWith('\\\\');
+  if (unix) {
+    mkdirSync(join(address, '..'), { recursive: true });
+    if (existsSync(address)) rmSync(address, { force: true });
+  }
+  const sockets = new Set<Socket>();
+  const server: Server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => undefined);
+    let buffer = '';
+    socket.on('data', (chunk: Buffer) => {
+      buffer += chunk.toString('utf8');
+      if (buffer.length > 4_000_000) { socket.destroy(); return; }
+      let at = buffer.indexOf('\n');
+      while (at >= 0) {
+        const line = buffer.slice(0, at);
+        buffer = buffer.slice(at + 1);
+        at = buffer.indexOf('\n');
+        if (line.trim() === '') continue;
+        void answer(line).then((response) => { if (!socket.destroyed) socket.write(`${JSON.stringify(response)}\n`); });
+      }
+    });
+  });
+  const answer = async (line: string): Promise<ControlResponse> => {
+    let raw: unknown;
+    try { raw = JSON.parse(line); } catch { return { id: '', ok: false, error: { code: 'BAD_REQUEST', message: 'not JSON' } }; }
+    const parsed = ControlRequest.safeParse(raw);
+    const id = typeof raw === 'object' && raw !== null && 'id' in raw && typeof raw.id === 'string' ? raw.id : '';
+    if (!parsed.success) return { id, ok: false, error: { code: 'BAD_REQUEST', message: parsed.error.issues.map((i) => i.message).join('; ') } };
+    try {
+      return await handle(parsed.data);
+    } catch (error) {
+      return { id, ok: false, error: { code: 'FAILED', message: error instanceof Error ? error.message : String(error) } };
+    }
+  };
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(address, () => { server.off('error', reject); resolve(); });
+  });
+  if (unix) chmodSync(address, 0o600);
+  return {
+    address,
+    close: () => new Promise<void>((resolve) => {
+      for (const socket of sockets) socket.destroy();
+      server.close(() => { resolve(); });
+      if (unix) rmSync(address, { force: true });
+    }),
+  };
+}
+
+/** Thrown when an endpoint refuses or fails a command. */
+export class ControlError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** Send one request and wait for its answer. */
+export function callControl(address: string, request: ControlRequestInput, timeout = 60_000): Promise<Json> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(address);
+    let buffer = '';
+    const timer = setTimeout(() => { socket.destroy(); reject(new ControlError('TIMEOUT', `no answer to ${request.command}`)); }, timeout);
+    const done = (error: Error | undefined, value?: Json): void => {
+      clearTimeout(timer);
+      socket.end();
+      if (error === undefined) resolve(value ?? null); else reject(error);
+    };
+    socket.on('connect', () => { socket.write(`${JSON.stringify(request)}\n`); });
+    socket.on('error', (error) => { done(new ControlError('UNREACHABLE', error.message)); });
+    socket.on('data', (chunk: Buffer) => {
+      buffer += chunk.toString('utf8');
+      const at = buffer.indexOf('\n');
+      if (at < 0) return;
+      const parsed = ControlResponse.safeParse(JSON.parse(buffer.slice(0, at)));
+      if (!parsed.success) { done(new ControlError('BAD_ANSWER', 'the endpoint answered something else')); return; }
+      if (parsed.data.ok) done(undefined, parsed.data.result);
+      else done(new ControlError(parsed.data.error.code, parsed.data.error.message));
+    });
+  });
+}

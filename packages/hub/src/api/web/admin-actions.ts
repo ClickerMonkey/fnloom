@@ -7,8 +7,8 @@
 
 /** The verbs that start a changing endpoint's name. */
 export const CHANGE_VERBS = [
-  'add', 'approve', 'clear', 'configure', 'create', 'decide', 'delete', 'enable', 'go', 'install', 'reextract', 'reimport', 'reject', 'remove', 'restart',
-  'revoke', 'rotate', 'set', 'start', 'stop', 'switch', 'test', 'update', 'upgrade',
+  'add', 'answer', 'approve', 'check', 'clear', 'configure', 'create', 'decide', 'delete', 'enable', 'go', 'install', 'reextract', 'reimport', 'reject', 'remove', 'restart',
+  'revoke', 'rollback', 'rotate', 'set', 'start', 'stop', 'switch', 'test', 'update', 'upgrade',
 ] as const;
 
 /** Changing endpoints whose names don't start with a verb. */

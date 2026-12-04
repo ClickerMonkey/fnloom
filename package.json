@@ -46,6 +46,7 @@
     "packages/hub",
     "packages/cli",
     "packages/build",
+    "packages/updater",
     "packages/web",
     "systems/fs",
     "systems/embedder",

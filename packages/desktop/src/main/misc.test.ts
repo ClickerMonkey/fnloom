@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { deepLinkInArgs, parseDeepLink } from './deep-link.ts';
 import { autostartEntry, autostartFile, setLinuxAutostart } from './login-item.ts';
 import { FIRST_PORT, isReserved, pickPort, portFree } from './ports.ts';
-import { dataFolder, resolveRuntime, rootFolder } from './runtime.ts';
+import { dataFolder, resolveRuntime, rootFolder, stagedRuntime } from './runtime.ts';
 import { localSignIn, type Fetch } from './sign-in.ts';
 
 describe('ports', () => {
@@ -137,5 +137,21 @@ describe('signing in to the local hub', () => {
     expect(await localSignIn('http://127.0.0.1:1', { email: 'a@b.c', password: 'x' }, refused)).toBeUndefined();
     expect(await localSignIn('http://127.0.0.1:1', { email: 'a@b.c', password: 'x' }, down)).toBeUndefined();
     expect(await localSignIn('http://127.0.0.1:1', { email: 'a@b.c', password: 'x' }, odd)).toBeUndefined();
+  });
+});
+
+describe('a runtime an update installed', () => {
+  const files = (map: Record<string, string>) => ({ read: (path: string) => { const found = map[path]; if (found === undefined) throw new Error('missing'); return found; }, exists: (path: string) => path in map || path.endsWith('node.exe') || path.endsWith('harness.mjs') });
+  const at = join('/d', 'runtimes', '1.1.0');
+  const current = JSON.stringify({ version: '1.1.0', path: at, manifestSha256: 'm', since: 1 });
+  it('is preferred when it is checked', () => {
+    const { read, exists } = files({ [join('/d', 'runtimes', 'current.json')]: current, [join(at, '.verified')]: JSON.stringify({ manifestSha256: 'm' }) });
+    expect(stagedRuntime('/d', 'win32', read, exists)).toEqual({ node: join(at, 'node', 'node.exe'), cli: join(at, 'fnloom', 'packages', 'cli', 'bin', 'harness.mjs'), path: [join(at, 'node')] });
+  });
+  it('is left alone when it is not checked, missing, or the installed package itself', () => {
+    expect(stagedRuntime('/d', 'win32', files({ [join('/d', 'runtimes', 'current.json')]: current, [join(at, '.verified')]: JSON.stringify({ manifestSha256: 'other' }) }).read)).toBeUndefined();
+    expect(stagedRuntime('/d', 'linux', files({}).read)).toBeUndefined();
+    expect(stagedRuntime('/d', 'linux', files({ [join('/d', 'runtimes', 'current.json')]: JSON.stringify({ path: '' }) }).read)).toBeUndefined();
+    expect(resolveRuntime({ packaged: false, resources: '', repository: '/src/fnloom', platform: 'linux', env: {}, data: '/nowhere' }).node).toBe('node');
   });
 });

@@ -8,6 +8,13 @@ export const updatesEnv = env({
   FNLOOM_BACKUP_DAYS: z.number().int().min(0).default(14).describe('Copies younger than this many days are kept even beyond FNLOOM_BACKUP_KEEP.'),
   FNLOOM_HANDOVER: z.enum(['active', 'standby']).default('active').describe('`standby` starts this hub beside another on the same data (an update): it serves, but takes no work and recovers no runs until its parent activates it, once the other hub has drained and stopped.'),
   FNLOOM_HUB_LEASE: z.number().int().min(3_000).default(30_000).describe('How long a hub counts as running after it last said so. Its runs are taken over by another hub on the same data only once it has been silent this long.'),
+  FNLOOM_UPDATES_URL: z.string().default('https://fnloom.com/updates/v1').describe('Where the hub looks for new versions: fnloom.com, or a mirror with the same layout (an internal web server, or a folder as file:///…). Every file is checked against the release keys the hub trusts.'),
+  FNLOOM_UPDATES_KEYS: z.string().default('').describe('A JSON file of more release keys to trust (`[{ "keyId", "publicKey" }]`), for a mirror that signs its own copies after its own review.'),
+  FNLOOM_UPDATE_CHECK_EVERY: z.number().int().min(60_000).default(21_600_000).describe('How often the hub checks for a new version (when Settings › Updates allows it): every 6 hours, the first check 2 minutes after it starts.'),
+  FNLOOM_UPDATE_DRAIN: z.number().int().min(0).default(3_600_000).describe('How long an update lets the old version finish what it is running before it stops it anyway (runs it was running come back on the new version).'),
+  FNLOOM_UPDATE_HOLD: z.number().int().min(5_000).default(60_000).describe('How long a hold an installer makes on taking new work lasts unless it is renewed; an installer that stops answering lets the hub carry on after this.'),
+  FNLOOM_CONTROL_PATH: z.string().default('').describe('Where this hub serves the update control channel (a socket or named pipe); the launcher sets it. Empty: a new one in `<FNLOOM_DATA>/run`.'),
+  FNLOOM_LAUNCHER_CONTROL: z.string().default('').describe('The control channel of the launcher (`fnloom start` sets it); without one this hub can check for updates but not install them.'),
 });
 
 /** The parsed update tunables. */

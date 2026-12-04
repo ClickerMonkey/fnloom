@@ -43,6 +43,8 @@ import { embedderPlugin } from './embedders.ts';
 import { outsideImagesPlugin } from './outside-images.ts';
 import { compactionPlugin } from './compaction.ts';
 import { httpsPlugin } from './https.ts';
+import { updatesPlugin } from '../../updates/api.ts';
+import type { UpdateService } from '../../updates/service.ts';
 import { llmFnsPlugin } from './llm-fns.ts';
 import { vaultPlugin } from './vault.ts';
 import { versionsPlugin } from './versions.ts';
@@ -56,6 +58,8 @@ export interface WebPluginOptions extends AuthPluginOptions {
   readonly sockets: WebSockets;
   /** The extensions the hub loaded, as the app sees them (`GET /api/extensions`); none when absent. */
   readonly extensions?: () => readonly ExtensionView[];
+  /** Updates on this hub (`updates/service.ts`); absent (tests), its calls answer that updates aren't available here. */
+  readonly updates?: () => UpdateService;
 }
 
 /** The subscription a guard looks at, refused when it isn't a socket's. */
@@ -141,6 +145,7 @@ export function webPlugins(hub: HubServices, options: WebPluginOptions): readonl
     compactionPlugin(hub, systems),
     extensionsPlugin(hub, auth, options.extensions ?? (() => [])),
     httpsPlugin(hub, systems),
+    updatesPlugin(options.updates ?? (() => { throw reject(503, 'NO_UPDATES', 'Updates are not available on this hub.'); }), systems),
     versionsPlugin(auth, reads),
     llmFnsPlugin(hub, auth),
     vaultPlugin(hub, auth),

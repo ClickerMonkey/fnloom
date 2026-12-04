@@ -398,7 +398,20 @@ To have them back, install fnloom Enterprise with its license: they sign in agai
 
 ## Updating and removing
 
-- Update: stop it (Ctrl+C), `npm install -g fnloom@latest`, start it again. Your data folder stays as it is.
+- Update from the app: **Settings › Updates** (admins; the owner on a personal hub). fnloom checks fnloom.com for new
+  versions every few hours (it sends nothing about your hub; switch it off there) and tells you in your inbox when one
+  is ready. The page shows what's new and what the update needs: a short stop, changes to your data, things to do.
+  **Check compatibility** runs the new version's own check against your data, systems and computer (read-only, a few
+  seconds). **Install now** downloads it, checks it against fnloom's signature and its checksums (nothing runs from a
+  file that fails), makes a copy of your data, lets what is running finish (up to an hour; the page lists it, and you
+  can stop any of it), then stops fnloom, starts the new version and comes back by itself. If the new version doesn't
+  start, the old one starts again and nothing is lost. If an update asks you something, the question waits on the page
+  and in your inbox. **Go back** returns to the version before. Installing from the app needs the hub to run under
+  `fnloom start` or the desktop app; `fnloom update [status|check|install|rollback]` does the same from a terminal.
+  The new version is kept in `runtimes` in your data folder, and `fnloom start` runs it from then on.
+- Check a system you made against a release before it comes out: `fnloom system check --against <version> [folder]`
+  (`--json` for CI; exit code 1 when it wouldn't work, 2 for warnings with `--strict`).
+- Update by hand: stop it (Ctrl+C), `npm install -g fnloom@latest`, start it again. Your data folder stays as it is.
 - Backups: the first time a new version starts, fnloom copies its database into `backups` in your data folder
   (`hub-<old version>-to-<new version>-<time>.sqlite`) before it changes anything. It keeps the newest 3 copies, and any
   from the last 14 days (`FNLOOM_BACKUP_KEEP`, `FNLOOM_BACKUP_DAYS`; `FNLOOM_BACKUPS=false` turns it off). To go back,

@@ -14,6 +14,9 @@
       "path": "packages/build"
     },
     {
+      "path": "packages/updater"
+    },
+    {
       "path": "packages/cli"
     },
     {

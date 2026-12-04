@@ -7,7 +7,7 @@
  * In development (`npm run desktop:dev`) the hub runs from this repository (`packages/cli/bin/harness.mjs`) on the
  * Node.js on PATH (`FNLOOM_DESKTOP_NODE` names another, `FNLOOM_DESKTOP_CLI` another CLI).
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Runtime } from './local-hub.ts';
@@ -20,10 +20,41 @@ export interface RuntimeContext {
   readonly repository: string;
   readonly platform: NodeJS.Platform;
   readonly env: Readonly<Record<string, string | undefined>>;
+  /** The hub's data folder: a runtime an update installed there (`runtimes/current.json`) is preferred. */
+  readonly data?: string;
+}
+
+/** A field of a parsed JSON object, or undefined. */
+function field(value: unknown, key: string): unknown {
+  return typeof value === 'object' && value !== null && key in value ? Reflect.get(value, key) : undefined;
+}
+
+/**
+ * The runtime an update installed in the data folder (`runtimes/current.json`), when it is there and checked (its
+ * `.verified` note names the same manifest): its own Node.js and CLI. Hub updates need no app update, signed or not.
+ */
+export function stagedRuntime(data: string, platform: NodeJS.Platform, read: (path: string) => string = (path) => readFileSync(path, 'utf8'), exists: (path: string) => boolean = existsSync): Runtime | undefined {
+  try {
+    const current: unknown = JSON.parse(read(join(data, 'runtimes', 'current.json')));
+    const path = field(current, 'path');
+    if (typeof path !== 'string' || path === '') return undefined;
+    const verified: unknown = JSON.parse(read(join(path, '.verified')));
+    if (field(verified, 'manifestSha256') !== field(current, 'manifestSha256')) return undefined;
+    const nodeHome = join(path, 'node');
+    const windows = platform === 'win32';
+    const node = windows ? join(nodeHome, 'node.exe') : join(nodeHome, 'bin', 'node');
+    const cli = join(path, 'fnloom', 'packages', 'cli', 'bin', 'harness.mjs');
+    if (!exists(node) || !exists(cli)) return undefined;
+    return { node, cli, path: [windows ? nodeHome : join(nodeHome, 'bin')] };
+  } catch {
+    return undefined;
+  }
 }
 
 /** The Node.js and CLI the local hub runs with. */
 export function resolveRuntime(context: RuntimeContext): Runtime {
+  const staged = context.data === undefined ? undefined : stagedRuntime(context.data, context.platform);
+  if (staged !== undefined) return staged;
   if (!context.packaged) {
     return {
       node: context.env['FNLOOM_DESKTOP_NODE'] ?? 'node',

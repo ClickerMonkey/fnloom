@@ -6,6 +6,7 @@
 import { env, mergeEnvs } from '@ayepi/env';
 import { loadEnv } from '@ayepi/env/load';
 import { HUB_PORT } from '@fnloom/core';
+import { HUB_INFO } from '../packages/hub/src/boot/info.ts';
 import { z } from 'zod';
 import { COMPONENTS, devEnv } from './dev-env.ts';
 import { fsConfig, ROOT, rootNameOf, startStack, type ComponentName, type Stack, type StackOptions } from './stack.ts';
@@ -75,6 +76,8 @@ export async function runStack(mode: RunMode, settings: StackSettings = stackSet
     ...(mode.pinned === undefined ? {} : { pinned: mode.pinned }),
     only,
     timeout: settings.FNLOOM_DEV_START_TIMEOUT,
+    // fnloom start runs the hub so an update can replace it in place
+    ...(mode.name === 'start' ? { updates: { version: HUB_INFO.version } } : {}),
     restart: { delay: settings.FNLOOM_DEV_RESTART_DELAY, every: settings.FNLOOM_DEV_CHECK_EVERY, misses: settings.FNLOOM_DEV_CHECK_MISSES },
     systems: {
       // a folder given (`fnloom start` always gives one) names its root; this repository's stays `harness`
