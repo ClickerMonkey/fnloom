@@ -323,3 +323,21 @@ describe('sharing a session', () => {
     expect(w.bus.of('session.deleted').at(-1)?.participants).toEqual([w.admin.id, bo.id]);
   });
 });
+
+describe('only answering when addressed', () => {
+  it('is the owner\'s switch, off unless set, and kept in the list\'s summary', async () => {
+    const w = await chatWorld();
+    const bo = await w.user('Bo');
+    expect(w.session.addressedOnly).toBeUndefined();
+    await w.chat.sessions.share(w.session.id, bo.id, 'send', w.admin.id);
+    await expect(w.chat.sessions.update(w.session.id, { addressedOnly: true }, bo.id)).rejects.toMatchObject({ code: 'forbidden' });
+    const on = await w.chat.sessions.update(w.session.id, { addressedOnly: true }, w.admin.id);
+    expect(on.addressedOnly).toBe(true);
+    expect((await w.chat.sessions.list(bo.id, {})).items[0]?.addressedOnly).toBe(true);
+    const quiet = await w.chat.turns.send({ session: w.session.id, author: bo.id, parts: [{ type: 'text', text: 'Lunch?' }], client: CLIENT });
+    expect(quiet.message.answerers).toEqual([]);
+    const asked = await w.chat.turns.send({ session: w.session.id, author: bo.id, parts: [{ type: 'text', text: '@chat what is 2+2?' }], client: CLIENT });
+    expect(asked.message.answerers).toEqual([agentActorId('hub/chat')]);
+    expect((await w.chat.sessions.update(w.session.id, { addressedOnly: false }, w.admin.id)).addressedOnly).toBe(false);
+  });
+});

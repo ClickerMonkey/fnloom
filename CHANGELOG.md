@@ -19,8 +19,13 @@ Chats stay quick when there is a lot of background work, and deleting a chat cle
   panel with another person, who may send in it or only read it. Both see it live, each message says who wrote it, and
   the agent answers each person (told who is asking). Removing someone takes the chat from their list and their open
   window at once. The agent now answers every person's message in a chat with several people (it used to stay quiet
-  unless replied to); a reply to another person's message still wakes no agent. New: `shareSession`, `sessionPeople`,
-  the participant role `viewer`, the `sessionShares` table, the `permission.changed` kind `chat`.
+  unless replied to); a reply to another person's message still wakes no agent. A chat's owner can switch on **Only
+  answer when someone addresses it** (the agent then answers only a reply to it, Reply all, or `@agent` / `@chat`).
+  When two people send at once the newer message still takes over, and its answer covers every message left
+  unanswered: the agent is asked to answer each person by name, and the chat shows which messages the answer covers.
+  People a chat is shared with don't see its owner's settings. New: `shareSession`, `sessionPeople`,
+  the participant role `viewer`, `Session.addressedOnly`, `ChatMessage.covers`, the `sessionShares` table, the
+  `permission.changed` kind `chat`.
 - A data folder from 0.9.0 is brought up to date on the first start; nothing to do. Built on `@ayepi` 0.8.
 
 ## 0.9.0

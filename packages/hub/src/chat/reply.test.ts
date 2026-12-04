@@ -85,3 +85,23 @@ describe('the reply rule', () => {
     expect(rule.answerers({ session: session([ada], []), message: message() })).toEqual([]);
   });
 });
+
+describe('the reply rule with "Only answer when someone addresses it"', () => {
+  const quiet = (people: readonly Participant['actor'][]): Session => ({ ...session(people), addressedOnly: true });
+  const text = (words: string): ChatMessage['parts'] => [{ type: 'text', text: words }];
+
+  it('wakes no agent for a message that doesn\'t address it, with one person or several', () => {
+    expect(rule.answerers({ session: quiet([ada]), message: message({ parts: text('note to self') }) })).toEqual([]);
+    expect(rule.answerers({ session: quiet([ada, bo]), message: message({ parts: text('Lunch, Bo?') }) })).toEqual([]);
+  });
+
+  it('answers a message that names it with @ (its name or @agent, any case), a reply to it, or reply-all', () => {
+    expect(rule.answerers({ session: quiet([ada, bo]), message: message({ parts: text('@chat what is 2+2?') }) })).toEqual([chat]);
+    expect(rule.answerers({ session: quiet([ada, bo]), message: message({ parts: text('ok @Agent, go') }) })).toEqual([chat]);
+    expect(rule.answerers({ session: quiet([ada, bo]), message: message({ parts: text('mail me at bo@chat.example') }) })).toEqual([]);
+    expect(rule.answerers({ session: quiet([ada, bo]), message: message({ parts: text('@chatty') }) })).toEqual([]);
+    const repliedTo = message({ id: IDS.message.parse('msg_old'), author: coach, role: 'assistant' });
+    expect(rule.answerers({ session: quiet([ada, bo]), message: message(), repliedTo })).toEqual([coach]);
+    expect(rule.answerers({ session: quiet([ada, bo]), message: message({ replyAll: true }) })).toEqual([chat, coach]);
+  });
+});

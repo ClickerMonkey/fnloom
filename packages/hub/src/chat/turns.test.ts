@@ -1,6 +1,6 @@
-import { IDS, InstanceName, SystemName, type OutgoingPart, type Participant } from '@fnloom/core';
+import { IDS, InstanceName, SystemName, type ChatMessage, type OutgoingPart, type Participant } from '@fnloom/core';
 import { describe, expect, it } from 'vitest';
-import { agentActorId } from './support.ts';
+import { agentActorId, INTERRUPTED } from './support.ts';
 import { CLIENT, LIMITS, chatWorld, gin, makeRun, settle } from './testing.ts';
 import { plainText } from './turns.ts';
 
@@ -528,5 +528,32 @@ describe('continuing a turn', () => {
     await expect(w.chat.turns.continueTurn(w.turn, w.admin.id)).rejects.toMatchObject({ code: 'conflict', message: 'The run is no longer stopped.' });
     expect(await w.store.table('turns').get(w.turn)).toEqual(before);
     expect((await w.store.table('sessions').get(w.session.id))?.status).toBe('idle');
+  });
+});
+
+describe('a message that takes over', () => {
+  /** An agent's settled answer to `from`. */
+  const answer = (from: ChatMessage, id: string, text: string): ChatMessage => {
+    const { covers: _covers, ...rest } = from;
+    return { ...rest, id: IDS.message.parse(id), role: 'assistant', author: chatAgent, parts: [{ type: 'text', text }], answerers: [], createdAt: from.createdAt + 1 };
+  };
+
+  it('covers every earlier message still unanswered, oldest first, until an answer that settled', async () => {
+    const w = await chatWorld();
+    const bo = await addPerson(w, 'Bo');
+    const say = (author: typeof bo.id, text: string) => w.chat.turns.send({ session: w.session.id, author, client: CLIENT, parts: [{ type: 'text', text }] });
+    const one = await say(w.admin.id, 'one');
+    expect(one.message.covers).toBeUndefined();
+    const two = await say(bo.id, 'two');
+    expect(two.message.covers).toEqual([one.message.id]);
+    const three = await say(w.admin.id, 'three');
+    expect(three.message.covers).toEqual([one.message.id, two.message.id]);
+    // an answer that settled ends what is unanswered; one a newer message took over doesn't
+    await w.store.table('messages').insert(answer(three.message, 'msg_answer', 'Answered all three.'));
+    const four = await say(bo.id, 'four');
+    expect(four.message.covers).toBeUndefined();
+    await w.store.table('messages').insert(answer(four.message, 'msg_took', INTERRUPTED));
+    const five = await say(w.admin.id, 'five');
+    expect(five.message.covers).toEqual([four.message.id]);
   });
 });

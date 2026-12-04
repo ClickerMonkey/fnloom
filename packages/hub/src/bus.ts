@@ -120,7 +120,11 @@ export type PermissionChange =
   /** A context group (its managers, members and rules) was added, changed or removed. */
   | { readonly kind: 'context-group'; readonly group: string; readonly action: 'added' | 'updated' | 'removed' }
   /** A chat was shared with a person (to read it, or to send in it too), or no longer is (`none`). */
-  | { readonly kind: 'chat'; readonly session: SessionId; readonly owner: ActorId; readonly user: ActorId; readonly access: ChatAccess | 'none' };
+  | {
+    readonly kind: 'chat'; readonly session: SessionId; readonly owner: ActorId; readonly user: ActorId; readonly access: ChatAccess | 'none';
+    /** The chat's title and the person's name and email when it changed, so a record reads without looking them up. */
+    readonly title: string; readonly name?: string | undefined; readonly email?: string | undefined;
+  };
 
 /** Someone decided about context (`context.decision`): proposals accepted or rejected, or items' status set. */
 export interface ContextDecision {

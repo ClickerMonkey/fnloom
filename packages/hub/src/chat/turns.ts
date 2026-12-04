@@ -24,7 +24,7 @@ import type { People } from './people.ts';
 import { continuableTurn, UNTITLED, type StoreSessionService } from './sessions.ts';
 import type { StoreCompareService } from './compare.ts';
 import type { StreamBuffer, StreamedText } from './streams.ts';
-import { allowsSystem, clip, participantOf, peopleOf, refuseViewer, unmark } from './support.ts';
+import { allowsSystem, clip, participantOf, peopleOf, refuseViewer, unansweredMessages, unmark } from './support.ts';
 import { allRows } from '../store/rows.ts';
 import { timeInfo } from '../execution/time.ts';
 
@@ -119,7 +119,9 @@ export class StoreTurnService implements TurnService {
       ...(variants === undefined ? {} : { compared: true as const }),
     };
     const answerers = variants === undefined ? this.#parts.reply.answerers({ session, message: draft, ...(repliedTo === undefined ? {} : { repliedTo }) }) : [];
-    const message: ChatMessage = { ...draft, answerers: [...answerers] };
+    // the messages still unanswered: this one takes over from them, and its answer covers each, by name
+    const covers = answerers.length > 0 ? (await unansweredMessages(this.#deps.store, session.id)).map((earlier) => earlier.id) : [];
+    const message: ChatMessage = { ...draft, answerers: [...answerers], ...(covers.length === 0 ? {} : { covers }) };
     const record = this.#turn({ id: turn, session, message: message.id, user, actor: asker.actor, client: input.client, limits, running: answerers.length > 0 || variants !== undefined });
     await this.#deps.store.tx(async (store) => {
       await store.table('turns').insert(record);

@@ -3,10 +3,11 @@
  * Who is in a chat: each person and agent with their avatar, name and part. Its owner, while the hub shares with named
  * people (`sharing.people`), shares it here: pick a person, choose whether they may send or only read, Add; then
  * change what each may do, or Remove them. Someone it is shared with sees who else is in it, and what they may do.
+ * The owner's switch "Only answer when someone addresses it" (off unless set) is here too; others see how it is set.
  */
 import { ActorId, type ChatAccess, type Session, type SessionPerson } from '@fnloom/core';
 import { computed, ref } from 'vue';
-import { UiAvatar, UiButton, UiPicker, UiSelect, type SelectOption } from '../../ui/index.ts';
+import { UiAvatar, UiButton, UiPicker, UiSelect, UiSwitch, type SelectOption } from '../../ui/index.ts';
 import { usePickerSources } from '../../components/pickers/sources.ts';
 import { useCapabilities } from '../../extensions/inject.ts';
 
@@ -20,7 +21,11 @@ const props = withDefaults(defineProps<{
   owner?: boolean;
   /** Share the chat with a person, change what they may do, or take them out; resolves once the hub answered. */
   share?: ((user: ActorId, access: ChatAccess | 'none') => Promise<boolean>) | undefined;
-}>(), { people: () => [], owner: false, share: undefined });
+  /** The chat's "Only answer when someone addresses it" (`Session.addressedOnly`). */
+  addressedOnly?: boolean;
+  /** Change it (its owner); resolves once the hub answered. */
+  setAddressedOnly?: ((on: boolean) => Promise<boolean>) | undefined;
+}>(), { people: () => [], owner: false, share: undefined, addressedOnly: false, setAddressedOnly: undefined });
 
 const PART: Record<Session['participants'][number]['role'], string> = { owner: 'Owner', member: 'Can send', viewer: 'Can read', agent: 'Agent' };
 const ACCESS_OPTIONS: readonly SelectOption<ChatAccess>[] = [{ value: 'send', label: 'Can send' }, { value: 'view', label: 'Can read' }];
@@ -34,6 +39,13 @@ const editable = computed(() => props.owner && sharing.value && props.share !== 
 const picked = ref<readonly string[]>([]);
 const access = ref<ChatAccess>('send');
 const busy = ref(false);
+
+/** What 'addresses it' means, said where the switch is. */
+const ADDRESSED_HINT = 'When on, the agent answers only a message that replies to one of its messages, is sent with Reply all, or names it with @ (@agent, or its name such as @chat). Off: it answers everyone.';
+const quiet = computed({
+  get: () => props.addressedOnly,
+  set: (on: boolean) => { if (props.setAddressedOnly !== undefined && props.owner) { void props.setAddressedOnly(on); } },
+});
 
 const emailOf = (actor: string): string | undefined => props.people.find((p) => p.actor === actor)?.email;
 const accessOf = (role: string): ChatAccess => (role === 'viewer' ? 'view' : 'send');
@@ -81,6 +93,10 @@ function remove(user: string): void {
         <span v-else class="role">{{ PART[p.role] }}</span>
       </li>
     </ul>
+    <UiSwitch
+      v-model="quiet" label="Only answer when someone addresses it" :description="ADDRESSED_HINT" :disabled="!owner || setAddressedOnly === undefined"
+      data-testid="addressed-only"
+    />
     <form v-if="editable" class="share" data-testid="share-form" @submit.prevent="add">
       <p class="lead">Share this chat with someone: they see it, live, and may send in it or only read it.</p>
       <UiPicker v-model="picked" :source="personSource" :max="1" label="Person" placeholder="Find a person" :code="false" testid="share-person" />

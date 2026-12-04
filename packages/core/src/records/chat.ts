@@ -110,14 +110,29 @@ export const Session = z.object({
   compacted: SessionCompacted.optional(),
   /** This chat's own compaction settings (each left out comes from the person, the admin, then the hub). */
   compactionSettings: CompactionSettings.optional(),
+  /**
+   * "Only answer when someone addresses it" (its owner's switch, off unless set): the agent answers only a message that
+   * replies to one of its messages, is sent with Reply all, or names it with `@` (`addressesAgent`).
+   */
+  addressedOnly: z.boolean().optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp,
   archived: z.boolean(),
 });
 export type Session = z.infer<typeof Session>;
 
+/**
+ * Whether a message's text names a chat's agent with `@`: `@agent`, or `@` and the agent fn's own name with its words
+ * joined by spaces, `_` or `-` (`hub/chat` → `@chat`, `crm/deal_coach` → `@deal coach` or `@deal_coach`), in any case.
+ */
+export function addressesAgent(text: string, agent: string): boolean {
+  const words = agent.slice(agent.indexOf('/') + 1).split(/[_.\s-]+/).filter((word) => word !== '').map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const name = words.length === 0 ? 'agent' : `(?:agent|${words.join('[\\s_-]+')})`;
+  return new RegExp(`(?:^|[^\\w@])@${name}(?!\\w)`, 'i').test(text);
+}
+
 /** The parts of a session a list shows, with its participants: a chat shared with others says so, and stays live. */
-export const SessionSummary = Session.pick({ id: true, title: true, owner: true, agent: true, participants: true, status: true, createdAt: true, updatedAt: true, archived: true });
+export const SessionSummary = Session.pick({ id: true, title: true, owner: true, agent: true, participants: true, addressedOnly: true, status: true, createdAt: true, updatedAt: true, archived: true });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
 /** What the hub adds to a message by itself. */
@@ -249,6 +264,11 @@ export const ChatMessage = z.object({
    * chat says). Parsed once when the message settles; the text keeps a marker in each cite's place (`citeMarker`).
    */
   citations: z.array(Citation).optional(),
+  /**
+   * User messages whose answer takes over from earlier ones: the earlier messages still unanswered when it was sent
+   * (oldest first). The agent is told to answer each of them too, by name; the chat shows them on the answer.
+   */
+  covers: z.array(MessageId).optional(),
   createdAt: Timestamp,
 });
 export type ChatMessage = z.infer<typeof ChatMessage>;

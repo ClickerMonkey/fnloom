@@ -23,7 +23,7 @@ import { HUB_SYSTEM } from '../catalog/availability.ts';
 import type { FnSignature } from '../catalog/index.ts';
 import { bindable, isObjectBound, jsonSchemaOf } from '../catalog/signature.ts';
 import type { MessageEnricher } from '../chat/index.ts';
-import { ensureAgentActor, escapeAttribute } from '../chat/support.ts';
+import { ensureAgentActor, escapeAttribute, escapeBody, INTERRUPTED } from '../chat/support.ts';
 import { citationsNotice, withCiteId } from '../chat/cite-rule.ts';
 import { pictureParts, SEND_FN, shownMessage, type ConversationMedia } from '../chat/shown.ts';
 import type { Asking } from '../resources/index.ts';
@@ -107,8 +107,11 @@ export const AgentState = z.object({
 });
 export type AgentState = z.infer<typeof AgentState>;
 
-/** What an agent's earlier run says when a new message takes over. */
-export const INTERRUPTED = 'A new message came in; carrying on there.';
+/** What an agent's earlier run says when a new message takes over (`chat/support.ts`, where chat reads it too). */
+export { INTERRUPTED } from '../chat/support.ts';
+
+/** What the model is told about messages a newer one took over from (`ChatMessage.covers`). */
+export const UNANSWERED_NOTE = 'These messages came in before the one after this block and were not answered: a newer message took over. Answer each of them as well as the newer one, and address each person by name.';
 
 /** The code of a saved llm fn's run whose answer never fit its result type. */
 export const OUTPUT_INVALID = 'output-invalid';
@@ -820,8 +823,24 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
     const written = asks.length === 0 ? [] : await this.#deps.planner.writeArgs(prompt, asks);
     const rendered = this.#deps.enrich.render(row, new Map(asks.map((ask, index) => [ask.fn, written[index] ?? JSON.stringify(ask.args)])));
     // a chat shared with other people: the model reads who wrote each message, so it answers the right person
-    const text = `${await this.#from(session, row.author)}${rendered}`;
+    const text = `${await this.#covered(row.covers ?? [])}${await this.#from(session, row.author)}${rendered}`;
     await conversation.append([{ role: 'user', content: cites.notice === undefined ? text : `${cites.notice}\n\n${text}` }]);
+  }
+
+  /**
+   * The messages this one took over from, still unanswered (`ChatMessage.covers`): each with who wrote it, and the ask
+   * to answer every one of them, each person by name, with this message. Nothing when it covers none.
+   */
+  async #covered(covers: readonly MessageId[]): Promise<string> {
+    const messages = (await Promise.all(covers.map((id) => this.#deps.store.table('messages').get(id)))).filter((one) => one !== undefined);
+    if (messages.length === 0) return '';
+    const lines = await Promise.all(messages.map(async (message) => {
+      const actor = await this.#deps.store.table('actors').get(message.author);
+      const who = actor?.kind === 'user' ? ` from="${escapeAttribute(actor.name)}" email="${escapeAttribute(actor.email)}"` : '';
+      const words = message.parts.flatMap((part) => (part.type === 'text' ? [part.text] : part.type === 'mention' ? [part.label] : [])).join(' ');
+      return `<message${who}>${escapeBody(words)}</message>`;
+    }));
+    return `<unanswered note="${UNANSWERED_NOTE}">\n${lines.join('\n')}\n</unanswered>\n`;
   }
 
   /** `<from name="Bo" email="…" />` and a line break when the chat has more than one person in it; nothing otherwise. */

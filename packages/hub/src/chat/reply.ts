@@ -1,13 +1,22 @@
 /** The reply rule: which agents answer a message. */
-import type { ActorId, ChatMessage, Session } from '@fnloom/core';
+import { addressesAgent, type ActorId, type ChatMessage, type Session } from '@fnloom/core';
 import type { ReplyRule } from './index.ts';
 import { agentActorId } from './support.ts';
+
+/** A message's own words, for finding an `@` that names the agent. */
+function wordsOf(message: Pick<ChatMessage, 'parts'>): string {
+  return message.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n');
+}
 
 /**
  * The session's agent answers every person's message, whether one person is in the chat or several (a chat shared
  * with others: each person's message is theirs to ask, and the agent answers it as theirs). A reply to an agent's
  * message is answered by that agent, and every agent answers a reply-all. A reply to another person's message is
  * between people: no agent answers it, unless it is a reply-all. Only user messages are answered.
+ *
+ * With the chat's "Only answer when someone addresses it" on (`Session.addressedOnly`, Phil 2026-12-04: "Answer every
+ * person's message by default, with a per-chat switch"), the agent answers only a message that addresses it: a reply
+ * to one of its messages, a reply-all, or one that names it with `@` (`@agent`, `@chat`: `addressesAgent`).
  */
 export class SessionReplyRule implements ReplyRule {
   answerers(input: { session: Session; message: ChatMessage; repliedTo?: ChatMessage }): readonly ActorId[] {
@@ -17,8 +26,10 @@ export class SessionReplyRule implements ReplyRule {
     if (message.replyAll) { return agents; }
     const addressed = repliedTo === undefined ? undefined : agents.find((agent) => agent === repliedTo.author);
     if (addressed !== undefined) { return [addressed]; }
-    if (repliedTo !== undefined && repliedTo.role === 'user' && repliedTo.author !== message.author) { return []; }
     const own = agentActorId(session.agent);
-    return agents.includes(own) ? [own] : agents.slice(0, 1);
+    const sessionAgent = agents.includes(own) ? [own] : agents.slice(0, 1);
+    if (session.addressedOnly === true) { return addressesAgent(wordsOf(message), session.agent) ? sessionAgent : []; }
+    if (repliedTo !== undefined && repliedTo.role === 'user' && repliedTo.author !== message.author) { return []; }
+    return sessionAgent;
   }
 }

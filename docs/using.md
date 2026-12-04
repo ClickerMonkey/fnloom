@@ -115,10 +115,17 @@ happens, each message with who wrote it.
   another person's message is between people and wakes no agent (use **Reply all** to ask the agent too).
 - **Can read:** they read it live but can't send, stop, undo or change it.
 - **Remove** takes them out at once: it leaves their list and their open window.
-- Only the owner shares, renames, archives, deletes or changes the chat's settings. When two people send close
-  together, the newer message takes over: the answer still being written stops ("A new message came in; carrying on
-  there.") and the agent answers the newer message, reading both.
-- Each change of who may use a chat is the auditable event `permission.changed` (kind `chat`).
+- Only the owner shares, renames, archives, deletes or changes the chat's settings (the model, agent, fn mode and
+  systems): people it is shared with don't see those controls.
+- **Only answer when someone addresses it** (the owner's switch in the People panel, off unless set): the agent then
+  answers only a message that replies to one of its messages, is sent with **Reply all**, or names it with `@`
+  (`@agent`, or `@` and its name such as `@chat`). The composer says whether the agent will answer.
+- **Two people sending at once:** the newer message takes over: the answer still being written stops ("A new message
+  came in; carrying on there."), and the answer to the newer message covers every message still unanswered: the agent
+  is given each with who wrote it and asked to answer each person by name, and the chat shows "Also answers Bo: …" on
+  that answer.
+- Each change of who may use a chat is the auditable event `permission.changed` (kind `chat`, with the chat's title and
+  the person's name and email).
 
 ## Give it more to work with
 

@@ -339,6 +339,8 @@ export const SessionPatch = Session.pick({ title: true, systems: true, agent: tr
   citations: Session.shape.citations,
   /** This chat's own compaction settings; `null` goes back to the person's, the admin's or the hub's. */
   compactionSettings: CompactionSettings.nullable().optional(),
+  /** "Only answer when someone addresses it" (`Session.addressedOnly`); its owner's. */
+  addressedOnly: z.boolean().optional(),
 });
 export type SessionPatch = z.infer<typeof SessionPatch>;
 

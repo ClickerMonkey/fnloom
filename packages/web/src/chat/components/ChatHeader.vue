@@ -3,6 +3,7 @@
  * The bar over the thread: the chats button (phones), the editable title, what the chat is doing, the people and
  * agents in it, whether it is still catching up after a reconnect, and its tools: the last turn's run tree, Undo, settings and an overflow menu (rename, archive,
  * shortcuts). On a phone it stays one row: the less-used tools move into the overflow menu instead of shrinking.
+ * Someone a chat is shared with (`owner` false) gets no rename, settings, compact, archive or delete: those are its owner's.
  */
 import type { SessionStatus } from '@fnloom/core';
 import { computed, ref } from 'vue';
@@ -28,12 +29,14 @@ const props = withDefaults(defineProps<{
   debug?: boolean;
   /** Compact now can run (the chat has something to compact and isn't answering). */
   canCompact?: boolean;
-}>(), { waiting: 0, nav: false, stale: false, debug: false, canCompact: false });
+  /** The person owns the chat (false: it is shared with them). */
+  owner?: boolean;
+}>(), { waiting: 0, nav: false, stale: false, debug: false, canCompact: false, owner: true });
 
 const emit = defineEmits<{ sessions: []; nav: []; rename: [title: string]; action: [action: HeaderAction] }>();
 const titleBox = ref<TitleHandle | null>(null);
 
-const overflow = computed<MenuItem<HeaderAction>[]>(() => [
+const overflow = computed<MenuItem<HeaderAction>[]>(() => (props.owner ? [
   { value: 'rename', label: 'Rename', icon: 'edit' },
   ...(props.compact ? [
     { value: 'tree' as const, label: 'Last turn’s run tree', icon: 'tree' as const, disabled: !props.hasTurn },
@@ -47,7 +50,15 @@ const overflow = computed<MenuItem<HeaderAction>[]>(() => [
   { value: 'debug', label: props.debug ? 'Leave debug mode' : 'Debug: show hidden messages', icon: 'code' },
   { value: 'archive', label: props.archived ? 'Restore' : 'Archive', icon: 'archive' },
   { value: 'delete', label: 'Delete chat…', icon: 'trash', danger: true },
-]);
+] : [
+  ...(props.compact ? [
+    { value: 'tree' as const, label: 'Last turn’s run tree', icon: 'tree' as const, disabled: !props.hasTurn },
+    { value: 'undo' as const, label: 'Undo last turn', icon: 'undo' as const, disabled: !props.canUndo },
+    { value: 'people' as const, label: 'People', icon: 'users' as const },
+  ] : []),
+  { value: 'shortcuts', label: 'Keyboard shortcuts', icon: 'keyboard', hint: '?' },
+  { value: 'debug', label: props.debug ? 'Leave debug mode' : 'Debug: show hidden messages', icon: 'code' },
+]));
 
 function choose(action: HeaderAction): void {
   if (action === 'rename') { void titleBox.value?.start(); return; }
@@ -60,7 +71,8 @@ function choose(action: HeaderAction): void {
     <UiIconButton v-if="nav" icon="menu" label="Open navigation" data-testid="open-nav" @click="emit('nav')" />
     <UiIconButton v-if="compact" icon="sidebar" label="Chats" data-testid="open-sessions" @click="emit('sessions')" />
     <div class="title-wrap">
-      <EditableTitle ref="titleBox" :value="title" @save="emit('rename', $event)" />
+      <EditableTitle v-if="owner" ref="titleBox" :value="title" @save="emit('rename', $event)" />
+      <h1 v-else class="shared-title" data-testid="shared-title">{{ title }}</h1>
       <UiBadge v-if="status === 'running'" tone="accent" live data-testid="session-status">Working</UiBadge>
       <UiBadge v-else-if="status === 'paused'" tone="warn" data-testid="session-status">Paused</UiBadge>
       <UiBadge v-if="waiting > 0" tone="warn" data-testid="needs-you">{{ waiting }} waiting</UiBadge>
@@ -75,7 +87,7 @@ function choose(action: HeaderAction): void {
       <template v-if="!compact">
         <UiIconButton icon="tree" label="Last turn’s run tree" :disabled="!hasTurn" data-testid="open-tree" @click="emit('action', 'tree')" />
         <UiIconButton icon="undo" label="Undo last turn" :disabled="!canUndo" data-testid="undo-last" @click="emit('action', 'undo')" />
-        <UiIconButton icon="settings" label="Chat settings" data-testid="open-settings" @click="emit('action', 'settings')" />
+        <UiIconButton v-if="owner" icon="settings" label="Chat settings" data-testid="open-settings" @click="emit('action', 'settings')" />
       </template>
       <UiMenu :items="overflow" label="Chat actions" @select="choose">
         <template #trigger="{ toggle, attrs }">
@@ -92,6 +104,7 @@ function choose(action: HeaderAction): void {
   border-bottom: 1px solid var(--border); background: color-mix(in oklch, var(--bg) 88%, transparent); backdrop-filter: blur(8px);
 }
 .compact { padding: var(--space-1) var(--space-2); }
+.shared-title { margin: 0; overflow: hidden; font-size: var(--text-md); font-weight: var(--weight-strong); padding: 0 var(--space-2); text-overflow: ellipsis; white-space: nowrap; }
 .title-wrap { display: flex; align-items: center; gap: var(--space-2); flex: 1; min-width: 0; }
 .tools { display: flex; align-items: center; gap: 2px; flex: none; }
 .people { display: flex; align-items: center; height: 36px; padding: 0 var(--space-2); margin-right: var(--space-1); border: 0; border-radius: var(--radius-full); background: transparent; }

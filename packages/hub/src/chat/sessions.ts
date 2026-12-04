@@ -141,7 +141,8 @@ export class StoreSessionService implements SessionService {
     });
     this.changed(updated);
     bus.publish('session.shared', { session: SessionSummary.parse(updated), user, access, by });
-    bus.publish('permission.changed', { by, change: { kind: 'chat', session: id, owner: session.owner, user, access } });
+    const named = person?.kind === 'user' ? { name: person.name, email: person.email } : {};
+    bus.publish('permission.changed', { by, change: { kind: 'chat', session: id, owner: session.owner, user, access, title: updated.title, ...named } });
     log.info('chat.session.shared', { session: id, user, access, by, before: was?.role ?? 'none' });
     return updated;
   }
@@ -169,6 +170,8 @@ export class StoreSessionService implements SessionService {
       ...(owned.systems === undefined ? {} : { systems: owned.systems }),
       ...(owned.agent === undefined ? {} : { agent: owned.agent }),
       ...(owned.archived === undefined ? {} : { archived: owned.archived }),
+      // "Only answer when someone addresses it" (`chat/reply.ts`)
+      ...(owned.addressedOnly === undefined ? {} : { addressedOnly: owned.addressedOnly }),
       ...(model === undefined || model === null ? {} : { model }),
       ...(mode === undefined || mode === null ? {} : { mode }),
       ...(contextor === undefined || contextor === null ? {} : { contextor }),

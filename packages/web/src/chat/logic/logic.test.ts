@@ -305,6 +305,12 @@ describe('session facts', () => {
     expect(whoAnswers(group, message({ author: 'act_bea', role: 'user' }), false, 'act_me')).toMatchObject({ agents: [], usual: false });
     expect(whoAnswers(group, message({ author: 'act_agent' }), false).agents).toEqual(['act_agent']);
     expect(whoAnswers(group, undefined, true).agents).toEqual(['act_agent']);
+    // "Only answer when someone addresses it": @ the agent, a reply to it or Reply all; nothing else
+    const quiet = { ...group, addressedOnly: true };
+    expect(whoAnswers(quiet, undefined, false, 'act_me', 'Lunch?')).toMatchObject({ agents: [], usual: false });
+    expect(whoAnswers(quiet, undefined, false, 'act_me', '@chat lunch?').agents).toEqual(['act_agent']);
+    expect(whoAnswers({ ...solo, addressedOnly: true }, undefined, false, 'act_me', 'note to self').agents).toEqual([]);
+    expect(whoAnswers(quiet, undefined, true).agents).toEqual(['act_agent']);
   });
 
   it('shows the tightest budget, amber near it and red at it', () => {

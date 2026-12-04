@@ -242,6 +242,16 @@ const nameOf = (p: { actor: string; role: string }): string => (p.actor === auth
 /** The open chat is the person's own, so they may share it. */
 const owned = computed(() => record.value !== undefined && record.value.owner === auth.user.value?.id);
 
+/** Turn the open chat's "Only answer when someone addresses it" on or off (its owner, from the People panel). */
+async function setAddressedOnly(on: boolean): Promise<boolean> {
+  const current = thread.value;
+  if (current === undefined) { return false; }
+  const done = await current.update({ addressedOnly: on });
+  if (!done) { toasts.error("Couldn't change when the agent answers", current.problem.value); return false; }
+  toasts.ok(on ? 'The agent answers only when someone addresses it' : 'The agent answers every message');
+  return true;
+}
+
 /** Share the open chat with a person, change what they may do, or take them out (its people panel). */
 async function share(user: ActorId, access: ChatAccess | 'none'): Promise<boolean> {
   const current = thread.value;
@@ -424,6 +434,7 @@ onBeforeUnmount(() => {
         <SessionPeople
           v-else-if="url.top.value === 'panel' && url.panel.value === 'people' && record" :participants="record.participants" :name-of="nameOf"
           :people="thread?.people.value ?? []" :owner="owned" :share="share"
+          :addressed-only="record.addressedOnly === true" :set-addressed-only="setAddressedOnly"
         />
         <ModelPicker
           v-else-if="url.top.value === 'panel' && url.panel.value === 'model' && record && thread" :models="chat.capabilities.value.value?.models ?? []"

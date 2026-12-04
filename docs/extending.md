@@ -340,7 +340,7 @@ cluster shares (Postgres); keep to your extension's name in `extension`. Example
 | `auth.signed-in` | a person signed in (a password, a provider, or making the first admin) | `user`, `method` (`password`, `external`), `device`, `from` (the client's address, when known) |
 | `auth.sign-in-refused` | a sign-in was refused | `method`, `reason`, `from` |
 | `admin.action` | an admin-only web API call succeeded, in any slice | `by`, `endpoint`, `read` (it only read; `api/web/admin-actions.ts`), `from` |
-| `permission.changed` | who may see or do what changed | `by`, `change`: `sharing` (`target`, `owner`, `visibility`, `with`), `role` (`user`, `role`, `disabled`), `membership` (`group`, `user`, `member`), `context-group` (`group`, `action`) or `chat` (`session`, `owner`, `user`, `access`: `view`, `send` or `none`) |
+| `permission.changed` | who may see or do what changed | `by`, `change`: `sharing` (`target`, `owner`, `visibility`, `with`), `role` (`user`, `role`, `disabled`), `membership` (`group`, `user`, `member`), `context-group` (`group`, `action`) or `chat` (`session`, `owner`, `user`, `access`: `view`, `send` or `none`; `title`, and the person's `name` and `email`) |
 | `vault.used` | a Vault entry was used, refused, revealed or changed | `use` (its audit row, no value) |
 | `model.call` | a model call ended, or a hook refused it | `call` (absent when refused before its records), `modality`, `provider`, `model`, `status` (`done`, `failed`, `aborted`, `refused`), `cost`, `tokens`, `run`, `purpose`, `refused` |
 | `mcp.call` | an MCP client called a fn | `mcp`, `fn`, `actor`, `run` or `refused` |
