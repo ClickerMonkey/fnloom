@@ -7,7 +7,7 @@ summary: "Signatures and options for packaging: system.json, build, pack, instal
 question: "What are the exact signatures and options in the API of packaging: system.json, build, pack, install?"
 when: "When writing code for packaging: system.json, build, pack, install and an exact signature, field or option is needed."
 askedBy: "system"
-lastModified: "2026-11-28"
+lastModified: "2026-12-04"
 parent: "fs/authoring.packaging"
 suggest: "none"
 tags: ["authoring", "reference"]
@@ -98,8 +98,9 @@ class PackageManifestError extends Error {
 
 function · `import { builtPackageManifest } from '@fnloom/sdk/server'`
 
-The built copy of a manifest (`dist/system.json`): the source's facts with the built entries. Any file hashes are
-dropped; `pack` writes them for the files it packs.
+The built copy of a manifest (`dist/system.json`): the source's facts with the built entries, and the hub versions
+it is for (`hub`, from this SDK's version, when the source doesn't say). Any file hashes are dropped; `pack` writes
+them for the files it packs.
 
 ```ts
 function builtPackageManifest(manifest: SystemPackageManifest, entries: BuiltEntries): SystemPackageManifest;
@@ -208,4 +209,26 @@ interface AuthoredText {
   readonly where: string;
   readonly text: string;
 }
+```
+
+#### `SDK_VERSION`
+
+const · `import { SDK_VERSION } from '@fnloom/sdk'`
+
+The version of `@fnloom/sdk`: the release's version, which `npm run release:version` writes here (a test checks it
+matches the repository's). A system sends it in its hello, and `harness system build` derives the hub versions a
+system is built for from it, so the hub and its update check know which SDK built each system.
+
+```ts
+const SDK_VERSION: "0.8.2";
+```
+
+#### `hubRangeFor`
+
+function · `import { hubRangeFor } from '@fnloom/sdk'`
+
+The hub versions a system built with this SDK is for: this SDK's minor version up to the next major (`>=0.8.0 <1.0.0`).
+
+```ts
+function hubRangeFor(sdk?: string): string;
 ```

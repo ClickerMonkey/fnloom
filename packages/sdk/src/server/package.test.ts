@@ -12,6 +12,7 @@ import {
   PackageManifestError, parsePackageManifest, readPackageManifest,
 } from './package.ts';
 import { FakeHub } from './testing.ts';
+import { hubRangeFor, SDK_VERSION } from '../sdk-version.ts';
 
 const source = SystemPackageManifest.parse({
   format: PACKAGE_FORMAT,
@@ -94,10 +95,13 @@ describe('checking it against the contract', () => {
 });
 
 describe('building and packing', () => {
-  it('writes the built entries and drops hashes from the built copy', () => {
+  it('writes the built entries and the hub versions it is for, and drops hashes from the built copy', () => {
     const built = builtPackageManifest({ ...source, files: { 'server/main.js': 'a'.repeat(64) } }, { server: 'server/main.js', client: 'client/index.js' });
-    expect(built).toEqual({ ...source, server: { ...source.server, entry: 'server/main.js' }, client: { entry: 'client/index.js' } });
+    expect(built).toEqual({ ...source, hub: hubRangeFor(SDK_VERSION), server: { ...source.server, entry: 'server/main.js' }, client: { entry: 'client/index.js' } });
     expect(builtPackageManifest(source, { server: 'server/main.js' })).not.toHaveProperty('client');
+    // a range the author wrote is kept
+    expect(builtPackageManifest({ ...source, hub: '>=0.9.0 <0.10.0' }, { server: 'server/main.js' }).hub).toBe('>=0.9.0 <0.10.0');
+    expect(hubRangeFor('1.4.2-beta.1')).toBe('>=1.4.0 <2.0.0');
   });
 
   it('records each packed file\'s hash, and finds a missing, changed or extra file', () => {
@@ -120,5 +124,13 @@ describe('building and packing', () => {
 
   it('writes system.json as two-space JSON with a final newline', () => {
     expect(packageManifestText(source)).toBe(`${JSON.stringify(source, null, 2)}\n`);
+  });
+});
+
+describe('the SDK version', () => {
+  it('is the release version (npm run release:version writes both)', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const root = SystemPackageManifest.pick({ version: true }).parse(JSON.parse(await readFile(new URL('../../../../package.json', import.meta.url), 'utf8')));
+    expect(SDK_VERSION).toBe(root.version);
   });
 });

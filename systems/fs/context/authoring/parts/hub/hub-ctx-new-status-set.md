@@ -7,7 +7,7 @@ summary: "The hub contract: hub/ctx_new_status_set, hub/system_store_move, hub/s
 question: "What do the hub fns hub/ctx_new_status_set, hub/system_store_move, hub/system_store_move_answer, hub/system_store_backup_delete, hub/budgets_list, hub/policies_list and 16 more do, and what do they take?"
 when: "When a system or its agents call the hub fns hub/ctx_new_status_set, hub/system_store_move, hub/system_store_move_answer, hub/system_store_backup_delete, hub/budgets_list, hub/policies_list and 16 more."
 askedBy: "system"
-lastModified: "2026-12-03"
+lastModified: "2026-12-04"
 parent: "fs/authoring.hub"
 next: "fs/authoring.hub.kinds-of-hub"
 fns: ["fs/read", "fs/write", "fs/edit", "fs/bash"]
@@ -162,7 +162,7 @@ niche: "developer"
 - `hub/instances_list`: One system's instances, with their status, version, config (secrets masked) and host. Tags: `admin`, `read`.
 
   ```text
-  (obj{system: text}) => list<obj{ system, instance, description, status, keyFingerprint, version, manifestHash, config?, installed?, host?, dirs?, pairedAt?, pairedBy?, lastSeenAt?, address?, connect?, store? … }>
+  (obj{system: text}) => list<obj{ system, instance, description, status, keyFingerprint, version, manifestHash, sdk?, protocol?, config?, installed?, host?, dirs?, pairedAt?, pairedBy?, lastSeenAt?, address?, connect?, store? … }>
   ```
 - `hub/suggest_decision_get`: The suggestions setting: who picks what each message is offered (a decision model, an LLM, or none: the best by similarity over the threshold), and its limits. Tags: `admin`, `read`.
 

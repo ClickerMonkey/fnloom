@@ -4,15 +4,32 @@
  * build has two entries: the app (`index.html`) and its service worker (`sw/sw.ts`, written to `/sw.js`).
  */
 import vue from '@vitejs/plugin-vue';
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+import { z } from 'zod';
 import { webEnv } from './env.ts';
+
+/** The version this build is (the repository's), and a new id for each build: the version handshake with the hub. */
+const version = z.object({ version: z.string() }).parse(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))).version;
+const build = `${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
+
+/** Write `build.json` beside `index.html`, so the hub knows which build it serves (`updates/version.ts`). */
+const buildFile: Plugin = {
+  name: 'fnloom-build-file',
+  apply: 'build',
+  generateBundle() {
+    this.emitFile({ type: 'asset', fileName: 'build.json', source: `${JSON.stringify({ build, version })}\n` });
+  },
+};
 
 const { FNLOOM_PORT: hubPort, FNLOOM_WEB_PORT: webPort } = webEnv.parse();
 const hub = `http://127.0.0.1:${hubPort}`;
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), buildFile],
+  define: { __FNLOOM_VERSION__: JSON.stringify(version), __FNLOOM_BUILD__: JSON.stringify(build) },
   resolve: { dedupe: ['vue', 'zod'] },
   server: {
     host: '0.0.0.0',

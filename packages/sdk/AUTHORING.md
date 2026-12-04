@@ -7111,7 +7111,7 @@ This is the hub contract as the SDK declares it now:
 - `hub/run_get`: One run: its fn, args, status, result or error, cost and timings. Tags: `read`.
 
   ```text
-  (obj{/* run id */ run: text}) => obj{ id, fn, fnVersion, kind, system, instance?, parent?, root, turn, session?, key, actor, caller, connection?, llmCall?, toolCallId?, args, repairs?, vaultMasked?, test?, status, awaitingSystem?, text?, outcome?, progress?, allowed, cost, totalCost, priority, background, attempt, errors, undo?, resume?, stateChanges, tokens?, createdAt, approvedAt?, startedAt?, endedAt?, resultRevision?, resultUpdatedAt?, resultUpdatedBy? … }
+  (obj{/* run id */ run: text}) => obj{ id, fn, fnVersion, kind, system, instance?, parent?, root, turn, session?, key, actor, caller, connection?, llmCall?, toolCallId?, args, repairs?, vaultMasked?, test?, status, host?, awaitingSystem?, text?, outcome?, progress?, allowed, cost, totalCost, priority, background, attempt, errors, undo?, resume?, stateChanges, tokens?, createdAt, approvedAt?, startedAt?, endedAt?, resultRevision?, resultUpdatedAt?, resultUpdatedBy? … }
   ```
 - `hub/run_tree`: The tree of runs a turn made: each run with the runs it called. Tags: `read`.
 
@@ -8270,7 +8270,7 @@ This is the hub contract as the SDK declares it now:
 - `hub/instances_list`: One system's instances, with their status, version, config (secrets masked) and host. Tags: `admin`, `read`.
 
   ```text
-  (obj{system: text}) => list<obj{ system, instance, description, status, keyFingerprint, version, manifestHash, config?, installed?, host?, dirs?, pairedAt?, pairedBy?, lastSeenAt?, address?, connect?, store? … }>
+  (obj{system: text}) => list<obj{ system, instance, description, status, keyFingerprint, version, manifestHash, sdk?, protocol?, config?, installed?, host?, dirs?, pairedAt?, pairedBy?, lastSeenAt?, address?, connect?, store? … }>
   ```
 - `hub/suggest_decision_get`: The suggestions setting: who picks what each message is offered (a decision model, an LLM, or none: the best by similarity over the threshold), and its limits. Tags: `admin`, `read`.
 
@@ -14522,6 +14522,9 @@ must equal `name`. Its schema (`SystemPackageManifest` in `@fnloom/core`, as JSO
       "minimum": 1,
       "maximum": 9007199254740991
     },
+    "hub": {
+      "type": "string"
+    },
     "server": {
       "type": "object",
       "properties": {
@@ -14602,7 +14605,10 @@ must equal `name`. Its schema (`SystemPackageManifest` in `@fnloom/core`, as JSO
 ```
 
 - `format`: the package format, `1`. `protocol`: the link protocol it speaks, `1`; the hub refuses a package it can't
-  talk to.
+  talk to (a hub speaks a range, so a system built with an older SDK keeps connecting for at least one release after
+  the protocol changes). A running system also tells the hub which `@fnloom/sdk` built it (`SDK_VERSION`).
+- `hub`: the hub versions it is built for, a range such as `>=0.8.0 <1.0.0`; `harness system build` fills it from the
+  SDK's version when you leave it out. Update checks read it; a hub outside the range still runs the system.
 - `server.entry`: `server/main.ts` in source (`server/main.js` once built); `server.external`: npm packages left out of
   the bundle (native addons), by version range, which the installer installs; `server.node`: the Node versions it runs on.
 - `client.entry`: `client/index.ts`, when it has renderers.
@@ -14759,8 +14765,9 @@ class PackageManifestError extends Error {
 
 function · `import { builtPackageManifest } from '@fnloom/sdk/server'`
 
-The built copy of a manifest (`dist/system.json`): the source's facts with the built entries. Any file hashes are
-dropped; `pack` writes them for the files it packs.
+The built copy of a manifest (`dist/system.json`): the source's facts with the built entries, and the hub versions
+it is for (`hub`, from this SDK's version, when the source doesn't say). Any file hashes are dropped; `pack` writes
+them for the files it packs.
 
 ```ts
 function builtPackageManifest(manifest: SystemPackageManifest, entries: BuiltEntries): SystemPackageManifest;
@@ -14869,6 +14876,28 @@ interface AuthoredText {
   readonly where: string;
   readonly text: string;
 }
+```
+
+#### `SDK_VERSION`
+
+const · `import { SDK_VERSION } from '@fnloom/sdk'`
+
+The version of `@fnloom/sdk`: the release's version, which `npm run release:version` writes here (a test checks it
+matches the repository's). A system sends it in its hello, and `harness system build` derives the hub versions a
+system is built for from it, so the hub and its update check know which SDK built each system.
+
+```ts
+const SDK_VERSION: "0.8.2";
+```
+
+#### `hubRangeFor`
+
+function · `import { hubRangeFor } from '@fnloom/sdk'`
+
+The hub versions a system built with this SDK is for: this SDK's minor version up to the next major (`>=0.8.0 <1.0.0`).
+
+```ts
+function hubRangeFor(sdk?: string): string;
 ```
 
 ## 30. Testing
@@ -22842,13 +22871,18 @@ The first call from a system. A new name starts pairing; a known name gets a cha
 
 ```ts
 type Hello = {
-  protocol: 1;
+  protocol: number;
   name: SystemName;
   version: string;
   instance: InstanceName;
   boot: string;
   publicKey: string;
   manifestHash: string;
+  protocols?: {
+    min: number;
+    max: number;
+  } | undefined;
+  sdk?: string | undefined;
   instances?: "one" | "many" | undefined;
   contractHash?: string | undefined;
   pairingToken?: string | undefined;
@@ -25633,6 +25667,7 @@ type SystemPackageManifest = {
     node?: string | undefined;
   };
   instances: "one" | "many";
+  hub?: string | undefined;
   client?: {
     entry: string;
   } | undefined;

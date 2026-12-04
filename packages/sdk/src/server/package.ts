@@ -6,7 +6,8 @@
  */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { LINK_PROTOCOL, MAIN_INSTANCE, PACKAGE_MANIFEST_FILE, PackagePath, SystemPackageManifest, messageOf, type InstanceName } from '@fnloom/core';
+import { LINK_PROTOCOL, LINK_PROTOCOL_MIN, LINK_PROTOCOLS, MAIN_INSTANCE, protocolText, PACKAGE_MANIFEST_FILE, PackagePath, SystemPackageManifest, messageOf, type InstanceName } from '@fnloom/core';
+import { hubRangeFor } from '../sdk-version.ts';
 import type { AnyContract } from '../system.ts';
 import { contentHash } from './content.ts';
 
@@ -83,8 +84,8 @@ export function packageProblems(contract: AnyContract, manifest: SystemPackageMa
   if (contract.name !== manifest.name) {
     problems.push(`the contract is named ${contract.name} but ${PACKAGE_MANIFEST_FILE} names ${manifest.name}`);
   }
-  if (manifest.protocol !== LINK_PROTOCOL) {
-    problems.push(`${PACKAGE_MANIFEST_FILE} speaks link protocol ${manifest.protocol}; this SDK speaks ${LINK_PROTOCOL}`);
+  if (manifest.protocol < LINK_PROTOCOL_MIN || manifest.protocol > LINK_PROTOCOL) {
+    problems.push(`${PACKAGE_MANIFEST_FILE} speaks link protocol ${String(manifest.protocol)}; this SDK speaks ${protocolText(LINK_PROTOCOLS)}`);
   }
   // a store's SQLite drivers carry native code, so an installed system gets them from its externals, never its bundle
   const missing = contract.defs.store === undefined ? [] : SQLITE_DRIVERS.filter((name) => !Object.hasOwn(manifest.server.external, name));
@@ -107,13 +108,15 @@ export interface BuiltEntries {
 }
 
 /**
- * The built copy of a manifest (`dist/system.json`): the source's facts with the built entries. Any file hashes are
- * dropped; `pack` writes them for the files it packs.
+ * The built copy of a manifest (`dist/system.json`): the source's facts with the built entries, and the hub versions
+ * it is for (`hub`, from this SDK's version, when the source doesn't say). Any file hashes are dropped; `pack` writes
+ * them for the files it packs.
  */
 export function builtPackageManifest(manifest: SystemPackageManifest, entries: BuiltEntries): SystemPackageManifest {
   const { files: _files, client: _client, ...rest } = manifest;
   return SystemPackageManifest.parse({
     ...rest,
+    hub: manifest.hub ?? hubRangeFor(),
     server: { ...manifest.server, entry: PackagePath.parse(entries.server) },
     ...(entries.client === undefined ? {} : { client: { entry: PackagePath.parse(entries.client) } }),
   });

@@ -18,7 +18,7 @@ import { ApiError } from '@ayepi/core';
 import { updown, type UpDown } from '@ayepi/updown';
 import type { Logger } from '@ayepi/log';
 import {
-  LINK_PROTOCOL, LinkLimits, SYSTEM_EVENT_TYPES, qualify, splitName,
+  LINK_PROTOCOL, LINK_PROTOCOLS, LinkLimits, SYSTEM_EVENT_TYPES, qualify, splitName,
   type ImportReport, type InstanceName, type LogLine, type PairingId, type ProviderModelDecl, type QualifiedName, type StopReason, type TypeDecl, type Welcome,
   type FleetInstance, type FnExamplesPage, type FnExamplesQuery, type FnSearchPage, type FnSearchQuery, FnExamplesPatch, HostRefusal, InstanceConnect, PairingGrantRequest, type PairingGrant,
 } from '@fnloom/core';
@@ -57,6 +57,7 @@ import { Deferred, messageOf, withTimeout } from './wire.ts';
 import { StoreKeeper } from './store/keeper.ts';
 import { StoreMover } from './store/move.ts';
 import { StartGate } from './start-gate.ts';
+import { SDK_VERSION } from '../sdk-version.ts';
 import type { StoreConnection } from './store/engines.ts';
 
 /** The system stopped; nothing more goes to the hub. */
@@ -510,6 +511,8 @@ class LinkedSystem<N extends string, C extends ContractShape> implements Running
       }
       const reply = await hub.call('hello', {
         protocol: LINK_PROTOCOL,
+        protocols: LINK_PROTOCOLS,
+        sdk: SDK_VERSION,
         name: this.#contract.name,
         version: this.#version,
         instance: this.#instance,

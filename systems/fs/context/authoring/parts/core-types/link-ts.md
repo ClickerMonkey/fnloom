@@ -51,13 +51,18 @@ The first call from a system. A new name starts pairing; a known name gets a cha
 
 ```ts
 type Hello = {
-  protocol: 1;
+  protocol: number;
   name: SystemName;
   version: string;
   instance: InstanceName;
   boot: string;
   publicKey: string;
   manifestHash: string;
+  protocols?: {
+    min: number;
+    max: number;
+  } | undefined;
+  sdk?: string | undefined;
   instances?: "one" | "many" | undefined;
   contractHash?: string | undefined;
   pairingToken?: string | undefined;

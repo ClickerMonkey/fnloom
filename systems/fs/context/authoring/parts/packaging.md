@@ -52,6 +52,9 @@ must equal `name`. Its schema (`SystemPackageManifest` in `@fnloom/core`, as JSO
       "minimum": 1,
       "maximum": 9007199254740991
     },
+    "hub": {
+      "type": "string"
+    },
     "server": {
       "type": "object",
       "properties": {
@@ -132,7 +135,10 @@ must equal `name`. Its schema (`SystemPackageManifest` in `@fnloom/core`, as JSO
 ```
 
 - `format`: the package format, `1`. `protocol`: the link protocol it speaks, `1`; the hub refuses a package it can't
-  talk to.
+  talk to (a hub speaks a range, so a system built with an older SDK keeps connecting for at least one release after
+  the protocol changes). A running system also tells the hub which `@fnloom/sdk` built it (`SDK_VERSION`).
+- `hub`: the hub versions it is built for, a range such as `>=0.8.0 <1.0.0`; `harness system build` fills it from the
+  SDK's version when you leave it out. Update checks read it; a hub outside the range still runs the system.
 - `server.entry`: `server/main.ts` in source (`server/main.js` once built); `server.external`: npm packages left out of
   the bundle (native addons), by version range, which the installer installs; `server.node`: the Node versions it runs on.
 - `client.entry`: `client/index.ts`, when it has renderers.

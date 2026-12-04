@@ -5,7 +5,8 @@
  */
 import { client, wsTransport, type ApiClient, type WsTransport } from '@ayepi/core/client';
 import type { CallArgs, CallReturn, Caller } from '@ayepi/core';
-import type { HubWebSpec } from '@fnloom/core';
+import { UI_VERSION_HEADER, type HubWebSpec } from '@fnloom/core';
+import { UI_HEADER_VALUE } from './ui-version.ts';
 import { manifest } from './manifest.gen.ts';
 
 /** The typed web API client: the hub's web API (`hubWebSpec`). */
@@ -50,7 +51,9 @@ export async function recoverAndReconnect(recover: () => Promise<boolean>, socke
 export function createHub(options: HubOptions): { hub: Hub; socket: WsTransport } {
   const socket = wsTransport(() => {
     const token = options.token();
-    return `${options.origin.replace(/^http/, 'ws')}/ws${token === '' ? '' : `?access_token=${encodeURIComponent(token)}`}`;
+    // the version handshake rides the socket's address (a browser can't set a socket's headers)
+    const ui = `ui=${encodeURIComponent(UI_HEADER_VALUE)}`;
+    return `${options.origin.replace(/^http/, 'ws')}/ws?${token === '' ? ui : `access_token=${encodeURIComponent(token)}&${ui}`}`;
   }, SOCKET);
   const refused = options.unauthorized;
   const hub = client<HubWebSpec>({
@@ -58,7 +61,8 @@ export function createHub(options: HubOptions): { hub: Hub; socket: WsTransport 
     manifest,
     headers: () => {
       const token = options.token();
-      return token === '' ? {} : { authorization: `Bearer ${token}` };
+      const ui = { [UI_VERSION_HEADER]: UI_HEADER_VALUE };
+      return token === '' ? ui : { ...ui, authorization: `Bearer ${token}` };
     },
     ws: socket,
     prefer: 'ws',
