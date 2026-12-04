@@ -11,6 +11,7 @@ export const resourcesEnv = env({
   FNLOOM_CONTENT_AT: z.string().regex(/^[a-z][a-z0-9-]*$/).default('files').describe('Where raw content and forms are kept: `files` (under the data folder) or `database` (the hub\'s database); an extension can add another files store (for example S3-compatible storage).'),
   FNLOOM_IMPORT_MAX: z.number().int().min(1).default(200 * 1024 * 1024).describe('The largest raw content the hub accepts, in bytes.'),
   FNLOOM_SNAPSHOT_MAX: z.number().int().min(0).default(2 * 1024 * 1024 * 1024).describe('Bytes of system resources\' raw snapshots kept before the oldest are dropped (their forms are kept).'),
+  FNLOOM_DRAFT_HOURS: z.number().int().min(0).max(8_760).default(24).describe('How many hours a draft picture (one a model showed while it worked) is kept once its run has ended; then the hub removes it in the background, without asking. Finished pictures are never removed. 0 keeps drafts.'),
   FNLOOM_TABLE_ROWS: z.number().int().min(10).default(5_000).describe('Rows kept per table in a `table` form; the real count is kept beside it.'),
   FNLOOM_DESCRIBE_ON_INDEX: z.boolean().default(false).describe('Describe and read text in images while indexing (else only when someone reads them).'),
   FNLOOM_READ_CHARS: z.number().int().min(100).max(200_000).default(20_000).describe('How many characters `hub/resource_read` gives when the caller doesn\'t say.'),

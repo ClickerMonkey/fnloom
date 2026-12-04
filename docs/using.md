@@ -119,7 +119,9 @@ model fails, the chat is left as it was and the line says why.
   Admin › Models › Roles first). Ask for a picture, or click any picture in the app for its actions: open it large, add
   it to a chat, mark it up (circle, point, write a note, or brush over the part to change), edit it, make variations,
   take the background off, or save it to your **Images** page, where each change is kept as a version you can go back
-  to. A picture call that would cost more than the admin's limit ($0.25 by default) asks you first.
+  to. A picture call that would cost more than the admin's limit ($0.25 by default) asks you first. The drafts you see
+  while a picture is being made are cleaned up in the background a day after it is done (`FNLOOM_DRAFT_HOURS`; 0
+  keeps them); the finished pictures stay.
 - **Documents, diagrams, sheets, decks and pages:** `fnloom system install artifacts` adds the artifacts system: ask
   for a report, plan, letter, diagram, budget or tracker spreadsheet, slide deck, or a small web page or tool to keep,
   and it lands in your **Artifacts** page. There you edit the source beside a live preview (a deck as slides, a web

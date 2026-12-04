@@ -22,6 +22,7 @@ import { FormMessageContent } from './content.ts';
 import { RegistryConverters } from './converters.ts';
 import { LibraryFetcher, WEB, WebSystemFetcher } from './fetch.ts';
 import { NO_CONTENT, StoreFormService } from './forms.ts';
+import { DraftSweeper } from './drafts.ts';
 import { HubResourceLibrary } from './library.ts';
 import { HubImageQuestions } from './images.ts';
 import { HubFormModels } from './models.ts';
@@ -52,6 +53,8 @@ export const resourcesModule: ModuleFactory<'resources'> = ({ hub, hubActor }) =
     fallback: new LibraryFetcher({ converters, settings }),
   });
   const library = new HubResourceLibrary({ store, content, forms: () => forms, fetcher, converters, indexer: () => hub.index.indexer, bus, log, clock, settings, hubActor });
+  // draft pictures a model showed while it worked: removed in the background once their run has ended
+  const drafts = new DraftSweeper({ store, library: () => library, log, clock, hubActor, hours: settings.FNLOOM_DRAFT_HOURS });
   const onContext = (name: QualifiedName): void => { bus.publish('context.changed', { name }); };
   // context owners and groups: where items live, who may see and change them, proposals and history
   const owners = new ContextOwnership({
@@ -115,6 +118,7 @@ export const resourcesModule: ModuleFactory<'resources'> = ({ hub, hubActor }) =
   let stop: (() => void) | undefined;
   let stopQuestions: (() => void) | undefined;
   let stopSweep: (() => void) | undefined;
+  let stopDrafts: (() => void) | undefined;
   return {
     services: {
       library, forms, reader, context, questions, owners, sweep, folders: new ContextFolders({ store, owners: () => owners, clock }),
@@ -124,8 +128,8 @@ export const resourcesModule: ModuleFactory<'resources'> = ({ hub, hubActor }) =
     },
     hooks: {
       work: {
-        up: () => { stop = hub.index.indexer.readWith(indexReader); stopQuestions = questions.worker.start(); stopSweep = sweep.start(); return Promise.resolve(); },
-        pre: () => { stop?.(); stopQuestions?.(); stopSweep?.(); return Promise.resolve(); },
+        up: () => { stop = hub.index.indexer.readWith(indexReader); stopQuestions = questions.worker.start(); stopSweep = sweep.start(); stopDrafts = drafts.start(); return Promise.resolve(); },
+        pre: () => { stop?.(); stopQuestions?.(); stopSweep?.(); stopDrafts?.(); return Promise.resolve(); },
       },
     },
   };

@@ -356,7 +356,8 @@ export function createImagesImpl(deps: ImagesDeps): SystemImpl<ImagesContract['d
     }
     const drafts = input.drafts ?? 0;
     // each draft is kept as a hub resource beside the image's versions (the app draws hub resources, not content refs)
-    // and its uri reported as progress, in order; they stay, as small files in the image's folder (see `draftName`)
+    // and its uri reported as progress, in order; they stay as small files in the image's folder until the hub removes
+    // them in the background, some hours after the run has ended (see `draftName`)
     let kept: Promise<void> = Promise.resolve();
     const onDraft = (draft: ContentRef, index: number): void => {
       kept = kept.then(async () => {

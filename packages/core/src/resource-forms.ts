@@ -84,6 +84,26 @@ export type RenderMode = z.infer<typeof RenderMode>;
 /** The root every hub resource lives under. */
 export const HUB_RESOURCE_ROOT = 'hub://resources/';
 
+// ─── Drafts: pictures a model shows while it works ───────────────────────────
+
+/**
+ * A draft's hub resource name: `draft-<run>-<n>.<ext>`, `n` counting from 1. A system that keeps a run's in-progress
+ * pictures (the images system's drafts) names them so; the hub removes them in the background some hours after their
+ * run has ended (`FNLOOM_DRAFT_HOURS`), without asking. A finished picture must never be named so.
+ */
+export function draftResourceName(run: string, index: number, extension = 'png'): string {
+  return `draft-${run}-${String(index + 1)}.${extension}`;
+}
+
+/** A draft among the hub's resources (never under `uploads/`, where people's files are), with the run that made it. */
+const DRAFT_URI = /^hub:\/\/resources\/(?!uploads\/)(?:[^/]+\/)*draft-(run_[A-Za-z0-9_]+)-\d+(?:-[0-9a-f]{8})?\.[A-Za-z0-9]+$/;
+
+/** The run a draft resource was made by, when the uri is a draft's (`draftResourceName`); undefined for anything else. */
+export function draftRunOf(uri: string): RunId | undefined {
+  const run = DRAFT_URI.exec(uri)?.[1];
+  return run === undefined ? undefined : RunId.parse(run);
+}
+
 // ─── Families: how resources are grouped, shown and converted ────────────────
 
 /** What sort of thing a resource is, for grouping, icons and choosing a viewer. */

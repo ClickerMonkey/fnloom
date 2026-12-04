@@ -5,8 +5,10 @@
  *   the document is drawn or exported, so it stays current with the image.
  * - A draft (a partial picture a model streams while it works) is kept as a hub resource beside the image's versions
  *   (`images/<folder>/draft-<run>-<n>.png`) and reported as the run's progress message `Draft 1 of 2 [<its uri>]`: the
- *   words for people, the bracket for the run's renderer to draw it.
+ *   words for people, the bracket for the run's renderer to draw it. The hub removes drafts in the background a while
+ *   after their run has ended (`FNLOOM_DRAFT_HOURS`, without asking); finished pictures are never drafts.
  */
+import { draftResourceName } from '@fnloom/core';
 
 /** A library image's link in Markdown: `images:<record id>`. */
 export const IMAGE_LINK = /^images:(rec_[A-Za-z0-9]+)$/;
@@ -45,9 +47,12 @@ export function draftPath(folder: string): string {
   return `images/${folder}`;
 }
 
-/** A draft's file name: the run and its number. */
+/**
+ * A draft's file name: the run and its number (the hub's draft name, `draftResourceName`), so the hub removes it in
+ * the background once the run has ended and the draft is older than `FNLOOM_DRAFT_HOURS`.
+ */
 export function draftName(run: string, index: number): string {
-  return `draft-${run}-${String(index + 1)}.png`;
+  return draftResourceName(run, index);
 }
 
 /** The progress message for a draft: words for people, then the draft's hub resource in brackets. */
