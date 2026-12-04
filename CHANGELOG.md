@@ -3,20 +3,50 @@
 Every package (`fnloom`, `@fnloom/core`, `@fnloom/sdk`, `@fnloom/hub`, `@fnloom/web`) is released together with the
 same version.
 
-## Unreleased
+## 0.9.0
+
+The groundwork for safe updates, more for extensions, and key sign-ins.
+
+### Safer updates (the groundwork)
+
+- **A backup before every update.** Before a new version changes your hub's database, the hub copies it into
+  `<data>/backups` first, and keeps the last few (`FNLOOM_BACKUPS`, `FNLOOM_BACKUP_KEEP`, `FNLOOM_BACKUP_DAYS`). A
+  Postgres database is backed up by your deployment instead.
+- **Nothing runs twice.** Two hubs can share one data folder (a new version starting beside the old one during an
+  update): every run belongs to one hub, and a hub's runs are taken over only after it has stopped answering for a
+  while (`FNLOOM_HUB_LEASE`). A hub started with `FNLOOM_HANDOVER=standby` serves but takes no work until it is
+  switched on.
+- **Scheduled jobs run once.** The hub's jobs run on schedules every hub on the data shares, so each firing runs on one
+  hub; a job cut short by a stop is handed back instead of being counted as done.
+- **Live updates from any hub.** Chat text and run updates reach your open windows whichever hub on the data made them.
+  A hub alone on its data writes and polls nothing extra (`FNLOOM_PUBSUB_POLL`).
+- **Versions check each other.** Systems say which SDK and protocol versions they speak, and the hub picks the newest
+  both know (a system with none in common is refused with a clear reason); a built system's `system.json` names the
+  hub versions it is for; and a window open on an older version of the web app is offered a reload.
+- Each release now comes with a signed manifest that says how to move to it, worked out from what changed, ready for
+  the updater to come.
 
 ### Extensions
 
 - **Default models per person** (`HubExtension.modelDefaults`): when a person's chat or run has no model chosen, an
-  extension can name one for them (a group's default model) before the `chat` role decides.
+  extension can name one for them (a group's default model) before the `chat` role decides; a default can be pinned to
+  its provider.
 - **Rows in the hub's database** (`extensionRows`): one table extensions share for their own records, keyed by
-  extension, collection and id, indexed by time, its fields as JSON that list reads filter and search.
-- **Key sign-ins** (`HubExtension.keySignIns`): long-lived keys with their own prefix, checked by the extension and
-  limited to the endpoints their scopes name, so automation can call the web API without a person's sign-in.
+  extension, collection and id, indexed by time, its fields as JSON that list reads filter and search. They live in the
+  hub's database, so they're in its transactions and backups.
 - The auditable events `auth.signed-in`, `auth.sign-in-refused` and `admin.action` carry the client's address
   (`from`) when it is known.
-- `@fnloom/sdk` compiles from `node_modules` without js-yaml's types (its declaration is referenced from the file
-  that uses it).
+
+### Key sign-ins
+
+- **Key sign-ins** (`HubExtension.keySignIns`): long-lived keys with their own prefix, checked by an extension and
+  limited to the endpoints their scopes name, so automation can call the web API without a person's sign-in. A key
+  never reaches the sign-in endpoints, the account behind it is checked again on every call, and a key's prefix can't start
+  with `ey` (every sign-in token does).
+
+### Fixes
+
+- `@fnloom/sdk` compiles from `node_modules` without js-yaml's types (an extension's typecheck no longer fails).
 
 ## 0.8.0 (first public release)
 
