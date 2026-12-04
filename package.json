@@ -5,11 +5,11 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ClickerMonkey/fnloom.git"
+    "url": "git+https://github.com/fnloom/fnloom.git"
   },
   "homepage": "https://fnloom.com",
   "bugs": {
-    "url": "https://github.com/ClickerMonkey/fnloom/issues"
+    "url": "https://github.com/fnloom/fnloom/issues"
   },
   "type": "module",
   "description": "fnloom, the self-building agent harness: one hub that owns every model call, and systems that connect over WebSocket to add fns, types and resources.",
@@ -30,7 +30,7 @@
       "fns",
       "self-hosted"
     ],
-    "repository": "https://github.com/ClickerMonkey/fnloom",
+    "repository": "https://github.com/fnloom/fnloom",
     "homepage": "https://fnloom.com",
     "packages": [
       "packages/core",

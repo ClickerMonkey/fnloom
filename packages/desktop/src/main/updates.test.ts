@@ -3,8 +3,8 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { UpdateChecker, updatePolicy, type UpdateContext, type Updater } from './updates.ts';
 
-const signed = { signed: true, releases: 'ClickerMonkey/fnloom' };
-const unsigned = { signed: false, releases: 'ClickerMonkey/fnloom' };
+const signed = { signed: true, releases: 'fnloom/fnloom' };
+const unsigned = { signed: false, releases: 'fnloom/fnloom' };
 const context = (over: Partial<UpdateContext>): UpdateContext => ({ packaged: true, build: signed, platform: 'win32', env: {}, ...over });
 
 describe('updatePolicy', () => {

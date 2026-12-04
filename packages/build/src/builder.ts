@@ -10,7 +10,7 @@
  * read from the module cache of an earlier one.
  */
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { builtinModules, createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -167,7 +167,9 @@ export class ViteBuilder implements SystemBuilder {
   async manifests(module: string, options: ManifestsOptions): Promise<Manifest[]> {
     // the SDK the contract is made with (else the builder's own), so the reader's `isSystemContract` knows its contracts
     const sdk = sdkFor(module);
-    const dir = await mkdtemp(join(tmpdir(), 'harness-contract-'));
+    // its real path: on macOS the temp folder is under /var, a link to /private/var, and the permission model refuses
+    // the reader any path through that link
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'harness-contract-')));
     try {
       const entry = join(dir, 'reader.js');
       const out = join(dir, 'out');

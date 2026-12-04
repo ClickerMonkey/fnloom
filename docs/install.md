@@ -5,7 +5,7 @@ fnloom is a web-based agent harness: one **hub** that owns every model call, per
 use it from a browser on that computer, or from a phone or another computer on the same network.
 
 This page covers the desktop app, installing it from npm, starting it, signing in and installing the premade systems. For working on
-the harness itself (from a clone of the repository), see the README in the [repository](https://github.com/ClickerMonkey/fnloom).
+the harness itself (from a clone of the repository), see the README in the [repository](https://github.com/fnloom/fnloom).
 
 ## What you need
 
@@ -23,7 +23,7 @@ the harness itself (from a clone of the repository), see the README in the [repo
 ## The desktop app
 
 The desktop app is the same fnloom app in its own window, with nothing else to install: it carries its own Node.js
-and runs your hub for you. Download it from the [fnloom releases](https://github.com/ClickerMonkey/fnloom/releases):
+and runs your hub for you. Download it from the [fnloom releases](https://github.com/fnloom/fnloom/releases):
 
 | Computer | File | Install |
 |---|---|---|

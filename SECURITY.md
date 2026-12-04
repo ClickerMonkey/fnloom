@@ -5,7 +5,7 @@
 Please report security problems privately, not in a public issue, pull request or discussion.
 
 Use GitHub's private vulnerability reporting: on this repository, open **Security › Report a vulnerability**
-(<https://github.com/ClickerMonkey/fnloom/security/advisories/new>). Only the maintainers see the report.
+(<https://github.com/fnloom/fnloom/security/advisories/new>). Only the maintainers see the report.
 
 Include what you found, the version (`fnloom --version` or the package version), how to reproduce it, and what an
 attacker could do with it. We'll acknowledge the report within a few days, keep you posted while we fix it, and credit

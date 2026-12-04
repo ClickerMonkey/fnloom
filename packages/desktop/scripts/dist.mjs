@@ -11,7 +11,7 @@
  *    attaches the files to the GitHub release.
  *
  * `--dir` makes the unpacked app only (`release/<platform>-unpacked/`), for a quick try or the smoke test.
- * `FNLOOM_DESKTOP_RELEASES=<owner/repo>` changes where installed apps look for updates (ClickerMonkey/fnloom).
+ * `FNLOOM_DESKTOP_RELEASES=<owner/repo>` changes where installed apps look for updates (fnloom/fnloom).
  */
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -28,7 +28,7 @@ const { values } = parseArgs({ options: {
   dir: { type: 'boolean', default: false }, 'skip-runtime': { type: 'boolean', default: false }, tarball: { type: 'string' },
 } });
 const platform = values.win ? 'win32' : values.mac ? 'darwin' : values.linux ? 'linux' : process.platform;
-const releases = process.env.FNLOOM_DESKTOP_RELEASES ?? 'ClickerMonkey/fnloom';
+const releases = process.env.FNLOOM_DESKTOP_RELEASES ?? 'fnloom/fnloom';
 const [owner, repoName] = releases.split('/');
 const version = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).version;
 
