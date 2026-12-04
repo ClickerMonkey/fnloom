@@ -38,12 +38,12 @@ describe('release keys', () => {
     expect(signedByAny(bytes, sig, [key], { now: 1 })).toBe('test-key');
   });
 
-  it('reads extra keys from a file and trusts no fnloom key until one is made', () => {
-    expect(trustedKeys('')).toEqual([]);
+  it('trusts the fnloom release key and adds extra keys from a file', () => {
+    expect(trustedKeys('').map((k) => k.keyId)).toEqual(['fnloom-release-2026']);
     const dir = temp('keys');
     const { key } = testKey();
     writeFileSync(join(dir, 'keys.json'), JSON.stringify([key]));
-    expect(trustedKeys(join(dir, 'keys.json'))).toEqual([key]);
+    expect(trustedKeys(join(dir, 'keys.json')).map((k) => k.keyId)).toEqual(['fnloom-release-2026', key.keyId]);
   });
 });
 

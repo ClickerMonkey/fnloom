@@ -22,10 +22,15 @@ export const TrustedKey = z.object({
 export type TrustedKey = z.infer<typeof TrustedKey>;
 
 /**
- * fnloom's release keys. Empty until the release signing key is made (`scripts/release/sign.ts keygen`, its private
- * half only in the release environment): until then this hub trusts no update from fnloom.com and says so.
+ * fnloom's release keys. The private half of each lives only in the release environment's protected secret
+ * (`FNLOOM_RELEASE_KEY`, environment `release-sign`, a required approver on every use); the public half is here.
  */
-export const TRUSTED_RELEASE_KEYS: readonly TrustedKey[] = [];
+export const TRUSTED_RELEASE_KEYS: readonly TrustedKey[] = [
+  {
+    keyId: 'fnloom-release-2026',
+    publicKey: '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAGEjiQEIYpE84cK2L9blnA2yRq10yCeIpTZ/54sLO0uM=\n-----END PUBLIC KEY-----\n',
+  },
+];
 
 /** The keys this hub trusts: fnloom's and those `FNLOOM_UPDATES_KEYS` names. */
 export function trustedKeys(extraFile: string): TrustedKey[] {
