@@ -49,6 +49,7 @@ import { proposalTotal } from '../context/logic/proposals.ts';
 import StatusFilter from '../context/components/StatusFilter.vue';
 import NewPlanButton from '../context/components/plans/NewPlanButton.vue';
 import PlansPanel from '../context/components/plans/PlansPanel.vue';
+import SourcesPanel from '../context/sources/components/SourcesPanel.vue';
 import ListSearch from '../components/query/ListSearch.vue';
 import FoundScores from '../context/components/FoundScores.vue';
 import LeftOut from '../context/components/LeftOut.vue';
@@ -72,6 +73,8 @@ const search = useListQuery('contexts');
 const rememberOpen = query.text('remember', { push: true });
 const fromOpen = query.text('from', { push: true });
 const tabChoice = query.choice('tab', ContextTab, 'items');
+/** The Sources tab's open source (`?source=`). */
+const openSource = query.text('source', { push: true });
 const optionsText = query.text('search');
 /** The advanced search options, read from and written to `?search=`. */
 const options = computed<ContextSearchOptions>({
@@ -99,6 +102,7 @@ const tabs = computed<TabItem<ContextTab>[]>(() => [
   { value: 'items', label: 'Items', icon: 'book' },
   { value: 'review', label: 'Review', icon: 'check', count: reviewCount.value },
   { value: 'plans', label: 'Plans', icon: 'tree' },
+  { value: 'sources', label: 'Sources', icon: 'folder' },
 ]);
 
 const selected = ref<ReadonlySet<QualifiedName>>(new Set());
@@ -346,6 +350,13 @@ async function fromResource(args: ContextFromResourceArgs): Promise<void> {
           />
         </div>
         <PlansPanel v-else-if="value === 'plans'" :now="now" />
+        <div v-else-if="value === 'sources'" class="with-tree">
+          <GroupTree
+            :groups="groupList" :selected="chosenGroup" :loading="groups.tree.loading.value" :problem="groups.tree.problem.value"
+            @select="(group) => { chooseGroup(group); openSource = ''; }" @manage="manageGroup" @add="newGroup"
+          />
+          <SourcesPanel v-model:source="openSource" :group="chosenGroup" :groups="groupList" :me="session.user.value?.id" />
+        </div>
       </template>
     </UiTabs>
     <MemoryDialog

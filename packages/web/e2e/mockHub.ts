@@ -53,6 +53,7 @@ import { MockStores } from './mockStores.ts';
 import { ContextGraphDouble } from '../src/context/test/graph.ts';
 import { reviewSamples } from '../src/context/test/review.ts';
 import { CROWDED_PLAN_RUN, crowdedPlan, PlanDouble, samplePlan } from '../src/context/test/plans.ts';
+import { fakeSourcesApi, SourcesDouble } from '../src/context/sources/test/fakes.ts';
 
 /** The mock hub's settings. */
 export const mockHubEnv = env({
@@ -204,6 +205,8 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
   let hubName: string | undefined;
   const identity = (): HubIdentity => ({ ...hubNameOf(hubName, undefined), version: '0.0.0-mock' });
 
+  // context sources: answered from the Sources tab's test double (a handbook folder and a paused zip)
+  const sources = fakeSourcesApi(new SourcesDouble());
   const real = implement(hubWebSpec)
     .middleware(telemetry.server(tel, { level: 'debug', response: { status: true, duration: true, error: true }, logger: declaredStatusLogger(options.logger ?? logger) }))
     .middleware(bearerAuth.server(hubAuth, {
@@ -481,6 +484,25 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
       setNewContextStatus: ({ data }) => graph.review.setNewStatus(data.value, { actor: owner(), admin: true }),
       // the context list's counts come from the graph; every other list's values are generated
       listValues: (io) => (io.data.list === 'contexts' ? graph.values(io.data.field).slice(0, io.data.limit ?? 8) : generated.listValues(io)),
+      sourceKinds: () => sources.kinds.call(),
+      contextSources: ({ data }) => sources.list.call(data),
+      contextSource: ({ data }) => sources.get.call(data),
+      addContextSource: ({ data }) => sources.add.call(data),
+      updateContextSource: ({ data }) => sources.update.call(data),
+      removeContextSource: ({ data }) => sources.remove.call(data),
+      syncContextSource: ({ data }) => sources.sync.call(data),
+      previewSourceList: ({ data }) => sources.preview.call(data),
+      sourceListPage: ({ data }) => sources.listPage.call(data),
+      sourceWanted: ({ data }) => sources.wanted.call(data),
+      sourceFileReady: ({ data }) => sources.ready.call(data),
+      sourceFiles: ({ data }) => sources.files.call(data),
+      decideSourceFiles: ({ data }) => sources.decide.call(data),
+      reevaluateSource: ({ data }) => sources.reevaluate.call(data),
+      pauseContextSources: ({ data }) => sources.pause.call(data),
+      rollbackSource: ({ data }) => sources.rollback.call(data),
+      releaseSourceFile: ({ data }) => sources.release.call(data),
+      sourceSyncs: ({ data }) => sources.syncs.call(data),
+      sourceAudit: ({ data }) => sources.audit.call(data),
     });
 
   // the endpoints `real` answers; server() fails to compile unless these and the generated rest cover every endpoint once
@@ -500,6 +522,8 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
     'pick', 'accessInfo', 'access', 'setAccess', 'connectPages', 'connect', 'updateConnection', 'disconnect',
     'contexts', 'contextItem', 'remember', 'updateMemory', 'forget', 'linkContext', 'unlinkContext',
     'contextMetadata', 'setContextStatus', 'contextReview', 'mergeContext', 'notDuplicate', 'reextractContext', 'newContextStatus', 'setNewContextStatus', 'listValues', 'contextPlans', 'contextPlan', 'answerPlan',
+    'sourceKinds', 'contextSources', 'contextSource', 'addContextSource', 'updateContextSource', 'removeContextSource', 'syncContextSource', 'previewSourceList', 'sourceListPage', 'sourceWanted',
+    'sourceFileReady', 'sourceFiles', 'decideSourceFiles', 'reevaluateSource', 'pauseContextSources', 'rollbackSource', 'releaseSourceFile', 'sourceSyncs', 'sourceAudit',
     'dataSets', 'records', 'recordTable', 'record', 'saveRecord', 'updateRecord', 'removeRecord', 'recordVersions', 'rowActions', 'itemVersions',
   ] as const;
   // system names must match their pattern, which the generator can't read from a regex

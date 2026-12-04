@@ -16,6 +16,7 @@ import type { HttpsStore } from './https.ts';
 import type { InstallStore } from './install.ts';
 import type { ResourcesStore } from '../resources/state/resources.ts';
 import type { ContextStore } from '../context/state/context.ts';
+import type { SourcesStore } from '../context/sources/state/sources.ts';
 import type { FnInfoStore } from '../fns/state/fn-info.ts';
 import type { FnNotices } from '../fns/state/fn-notices.ts';
 import type { ModelNamesStore } from '../fns/state/model-names.ts';
@@ -63,6 +64,8 @@ export interface Stores {
   readonly resources: ResourcesStore;
   /** Every context item, one item with its links, memory and links drawn by people. */
   readonly context: ContextStore;
+  /** Context sources (the Context page's Sources tab): each source, its ledger, syncs run from this browser, live progress. */
+  readonly sources: SourcesStore;
   /** One fn's view (the fn modal and the fn page): what it is, its facts and its examples. */
   readonly fns: FnInfoStore;
   /** Each fn's notice ("This usually takes about 3 minutes."), for the approval and running cards. */

@@ -24,6 +24,7 @@ import { windowStorageChanges } from '../state/persisted.ts';
 import { cookieMark, SessionStore } from '../state/session.ts';
 import { ResourcesStore } from '../resources/state/resources.ts';
 import { ContextStore } from '../context/state/context.ts';
+import { SourcesStore } from '../context/sources/state/sources.ts';
 import { FnInfoStore } from '../fns/state/fn-info.ts';
 import { FnNotices } from '../fns/state/fn-notices.ts';
 import { ModelNamesStore } from '../fns/state/model-names.ts';
@@ -107,6 +108,7 @@ export function createStores(win: Window): Stores {
     account: new AccountStore(api.auth),
     resources,
     context: new ContextStore({ api: api.context, events: api.contextEvents }),
+    sources: new SourcesStore({ api: api.sources, events: api.sourceEvents, sender: new XhrFileSender() }),
     fns: new FnInfoStore(api.fns, api.userEvents),
     fnNotices: new FnNotices(api.fns),
     modelNames: new ModelNamesStore(api.fns),
