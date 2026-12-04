@@ -141,8 +141,11 @@ export function computeFlags(current: Snapshot, previous: Snapshot | undefined, 
   const readsBoth = Object.keys(overrides.readsBoth);
   if (readsBoth.length > 0 && overrides.because === undefined) problems.push(`release/update says the older hub reads both shapes for ${readsBoth.join(', ')} without because (a reviewed loosening)`);
   for (const id of readsBoth) notes.push(`reviewed loosening: ${id} stays rolling because the older hub reads both shapes (${overrides.readsBoth[id] ?? ''})`);
+  // the version before recorded no data steps at all (before update bookkeeping): one honest reason, not one per step
+  const untracked = previous !== undefined && previous.steps.length === 0 && added.some((step) => step.kind === 'data' && step.destructive === undefined);
+  if (untracked) why.push('The version before doesn\'t record which data steps it ran, so it can\'t run beside this one.');
   for (const step of added) {
-    if (step.kind !== 'data' || step.destructive !== undefined || previous === undefined) continue;
+    if (untracked || step.kind !== 'data' || step.destructive !== undefined || previous === undefined) continue;
     if (overrides.readsBoth[step.id] === undefined || overrides.because === undefined) why.push(`Data step ${step.id} rewrites stored rows the version before reads the old way.`);
   }
   // the web API: a removed endpoint needs a new generation (or an adapter that keeps it)
