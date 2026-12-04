@@ -158,9 +158,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           channel=$(node -p "require('./package.json').version.includes('-') ? 'beta' : 'stable'")
-          gh release download --repo "$GITHUB_REPOSITORY" --pattern "$channel.json" --dir .release/previous 2>/dev/null || echo "::notice::no earlier $channel index: starting one"
           echo "CHANNEL=$channel" >> "$GITHUB_ENV"
+          # the newest earlier release that carries this channel's index; every error but "none has one" stops the job,
+          # so a network hiccup never drops the index's history and its revoked keys
+          releases=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 100 --json tagName -q '.[].tagName')
+          found=""
+          for tag in $releases; do
+            [ "$tag" = "$GITHUB_REF_NAME" ] && continue
+            assets=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
+            if printf '%s\n' "$assets" | grep -qx "$channel.json"; then found="$tag"; break; fi
+          done
+          if [ -z "$found" ]; then
+            echo "::notice::no earlier release carries a $channel index: this release starts one"
+          else
+            gh release download "$found" --repo "$GITHUB_REPOSITORY" --pattern "$channel.json" --dir .release/previous
+          fi
       - name: Write the manifest and the channel index
         shell: bash
         run: npx tsx scripts/release/manifest.ts --out .release --index ".release/previous/$CHANNEL.json"

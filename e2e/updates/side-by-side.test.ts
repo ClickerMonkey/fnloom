@@ -6,11 +6,14 @@
  * - each occurrence of a scheduled job fires once, on one hub, across both;
  * - each queued run is taken and run once, whichever hub queued it;
  * - live events cross: a window on one hub sees runs the other hub ran;
- * - a hub asked to hold (over IPC, as the launcher will) stops taking work: its runs and job firings go to the other.
+ * - a hub asked to hold (over IPC, as the launcher will) stops taking work: its runs and job firings go to the other;
+ * - beside a hub from before hosts (0.8.2: its runs carry no boot and it never says it is alive), a new hub started in
+ *   standby runs none of the old hub's work, not even at its start, until it is activated once the old one has stopped.
  *
  * It needs no model and no network beyond the two local ports.
  */
 import { fork, type ChildProcess } from 'node:child_process';
+import Database from 'better-sqlite3';
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,32 +25,35 @@ import { signIn, waitFor, settle, type SignedIn } from '../../scripts/hub-client
 import { clientInfo, finished, SessionWatch } from '../../scripts/session.ts';
 
 const SCRIPT = fileURLToPath(new URL('./hub-process.ts', import.meta.url));
-const PORTS = { a: 4611, b: 4612 } as const;
+const PORTS = { a: 4611, b: 4612, old: 4613, new: 4614 } as const;
 const ADMIN = { email: 'side-by-side@example.com', password: 'side-by-side-password' };
 const COUNT = QualifiedName.parse('hub/test_count');
+const SLOW = QualifiedName.parse('hub/test_slow');
 
 /** A hub process and what it said when it was ready. */
 interface Hub {
-  readonly name: 'a' | 'b';
+  readonly name: keyof typeof PORTS;
   readonly child: ChildProcess;
   readonly pid: number;
   readonly url: string;
 }
 
 const data = mkdtempSync(join(tmpdir(), 'fnloom-side-by-side-'));
+/** The folder of the pre-host case (its own data, so its old-style hub never meets hubs a and b). */
+const legacy = mkdtempSync(join(tmpdir(), 'fnloom-side-by-side-legacy-'));
 const log = join(data, 'processes.log');
 const hubs: Hub[] = [];
 
-/** Start one hub on the shared folder and wait until it says it is ready. */
-async function startHubProcess(name: 'a' | 'b'): Promise<Hub> {
+/** Start one hub on a folder (the shared one by default) and wait until it says it is ready. */
+async function startHubProcess(name: keyof typeof PORTS, folder: string = data, extra: Readonly<Record<string, string>> = {}): Promise<Hub> {
   const port = PORTS[name];
   const child = fork(SCRIPT, [], {
     execArgv: ['--import', 'tsx'],
     env: {
       ...process.env,
-      FNLOOM_DATA: data, FNLOOM_PORT: String(port), FNLOOM_HOST: '127.0.0.1', FNLOOM_URL: `http://127.0.0.1:${String(port)}`,
+      FNLOOM_DATA: folder, FNLOOM_PORT: String(port), FNLOOM_HOST: '127.0.0.1', FNLOOM_URL: `http://127.0.0.1:${String(port)}`,
       FNLOOM_ADMIN_EMAIL: ADMIN.email, FNLOOM_ADMIN_PASSWORD: ADMIN.password, FNLOOM_HTTPS: 'false', FNLOOM_LOG_FILES: 'false',
-      FNLOOM_EXTENSIONS: '', FNLOOM_HUB_LEASE: '6000',
+      FNLOOM_EXTENSIONS: '', FNLOOM_HUB_LEASE: '6000', ...extra,
     },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
@@ -64,8 +70,8 @@ async function startHubProcess(name: 'a' | 'b'): Promise<Hub> {
   return hub;
 }
 
-/** Ask a hub to hold or resume, and wait for its answer. */
-function intake(hub: Hub, action: 'hold' | 'resume'): Promise<boolean> {
+/** Ask a hub to hold, resume or take over, and wait for its answer. */
+function intake(hub: Hub, action: 'hold' | 'resume' | 'activate'): Promise<boolean> {
   return new Promise((resolve) => {
     const listen = (message: { type?: string; held?: boolean }): void => {
       if (message.type !== 'fnloom.intake') return;
@@ -77,12 +83,12 @@ function intake(hub: Hub, action: 'hold' | 'resume'): Promise<boolean> {
   });
 }
 
-/** A trace line: which process, when, and the job's key or the run's id. */
-const Trace = z.object({ pid: z.number(), at: z.number(), key: z.string().default(''), run: z.string().default('') });
+/** A trace line: which process, when, the job's key or the run's id, and (slow runs) start or end. */
+const Trace = z.object({ pid: z.number(), at: z.number(), key: z.string().default(''), run: z.string().default(''), phase: z.string().default('') });
 
 /** The trace lines one of the logs holds. */
-function traces(file: 'jobs.log' | 'runs.log'): Array<z.infer<typeof Trace>> {
-  const path = join(data, 'side-by-side', file);
+function traces(file: 'jobs.log' | 'runs.log' | 'slow.log', folder: string = data): Array<z.infer<typeof Trace>> {
+  const path = join(folder, 'side-by-side', file);
   if (!existsSync(path)) return [];
   return readFileSync(path, 'utf8').split('\n').filter((line) => line !== '').map((line) => Trace.parse(JSON.parse(line)));
 }
@@ -111,7 +117,17 @@ afterAll(async () => {
     hub.child.send({ type: 'stop' });
   })));
   rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  rmSync(legacy, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }, 60_000);
+
+/** Stop a hub process gracefully and wait for it to exit. */
+function stopHub(hub: Hub): Promise<void> {
+  return new Promise((resolve) => {
+    if (hub.child.exitCode !== null) { resolve(); return; }
+    hub.child.once('exit', () => { resolve(); });
+    hub.child.send({ type: 'stop' });
+  });
+}
 
 /** Run `test_count` `n` times through one hub's API in a session, and wait until a window on `watcher` saw each finish. */
 async function countRuns(through: SignedIn, watch: SessionWatch, n: number): Promise<RunId[]> {
@@ -190,6 +206,54 @@ describe('two hubs on one data folder', { timeout: 180_000 }, () => {
     console.info('side-by-side: hub a holding', { runs: countBy(ran.map((entry) => (entry.pid === a.pid ? 'a' : 'b'))) });
     expect(await intake(a, 'resume')).toBe(false);
     watch.stop();
+  });
+});
+
+describe('a new hub beside a hub from before hosts', { timeout: 240_000 }, () => {
+  it('runs none of the old hub\'s work while in standby, not even at its start, and takes over once activated', async () => {
+    // one run at a time, so while one slow run goes the others wait queued: the runs a start's recovery sends again
+    const old = await startHubProcess('old', legacy, { SIDE_BY_SIDE_PRE_HOST: '1', FNLOOM_RUN_CONCURRENCY: '1' });
+    const onOld = await signIn(old.url, ADMIN);
+    try {
+      const session = await onOld.hub.call('createSession', { title: 'old runs' });
+      // three slow runs on the old hub (no boot on them), one going and two queued, while the new hub starts beside it
+      const slow: RunId[] = [];
+      for (let i = 0; i < 3; i += 1) slow.push((await onOld.hub.call('invoke', { session: session.id, fn: SLOW, args: { ms: 4_000 }, client: clientInfo() }, { transport: 'http' })).run);
+      await waitFor('the old hub running the first', async () => (traces('slow.log', legacy).some((entry) => entry.phase === 'start') ? true : undefined), { timeout: 60_000, every: 200 });
+      const fresh = await startHubProcess('new', legacy, { FNLOOM_HANDOVER: 'standby' });
+      const onNew = await signIn(fresh.url, ADMIN);
+      try {
+        // queued through the standby hub: it takes none of it, the old hub does
+        const viaNew = (await onNew.hub.call('invoke', { session: session.id, fn: COUNT, args: {}, client: clientInfo() }, { transport: 'http' })).run;
+        await waitFor('the old hub running the run queued through the new one', async () => (traces('runs.log', legacy).some((entry) => entry.run === viaNew) ? true : undefined), { timeout: 60_000, every: 200 });
+        await waitFor('the slow runs ending', async () => (traces('slow.log', legacy).filter((entry) => entry.phase === 'end').length >= 3 ? true : undefined), { timeout: 90_000, every: 200 });
+        // a little longer than the new hub's lease, so a hub that took them over as a gone hub's would have
+        await new Promise((resolve) => setTimeout(resolve, 7_000));
+        const starts = traces('slow.log', legacy).filter((entry) => entry.phase === 'start');
+        expect(starts.map((entry) => entry.run).sort()).toEqual([...slow].sort());
+        expect(starts.every((entry) => entry.pid === old.pid)).toBe(true);
+        expect(traces('runs.log', legacy).filter((entry) => entry.run === viaNew).map((entry) => entry.pid)).toEqual([old.pid]);
+        // the standby hub never took the old hub's runs over (an active one would have stamped them as its own)
+        const db = new Database(join(legacy, 'hub.sqlite'), { readonly: true });
+        try {
+          const hosts = db.prepare(`select host from runs where _key in (${slow.map(() => '?').join(', ')})`).all(...slow);
+          expect(hosts).toEqual(slow.map(() => ({ host: null })));
+        } finally {
+          db.close();
+        }
+        // the old hub stops; the launcher activates the new one, which now takes the work
+        await stopHub(old);
+        expect(await intake(fresh, 'activate')).toBe(false);
+        const after = (await onNew.hub.call('invoke', { session: session.id, fn: COUNT, args: {}, client: clientInfo() }, { transport: 'http' })).run;
+        await waitFor('the new hub running a run after it was activated', async () => (traces('runs.log', legacy).some((entry) => entry.run === after) ? true : undefined), { timeout: 60_000, every: 200 });
+        expect(traces('runs.log', legacy).filter((entry) => entry.run === after).map((entry) => entry.pid)).toEqual([fresh.pid]);
+        console.info('side-by-side: beside a hub from before hosts', { slowRunsByOld: starts.length, newRanBeforeActivation: 0 });
+      } finally {
+        onNew.close();
+      }
+    } finally {
+      onOld.close();
+    }
   });
 });
 

@@ -24,9 +24,9 @@ try {
   const settings = parseHubSettings();
   const hubKeys = new Set(HUB_SETTINGS.describe().flatMap((field) => field.vars));
   const extensions = await loadExtensions(settings.extensionsEnv.FNLOOM_EXTENSIONS, HUB_PACKAGE_DIR, { env: texts, hubKeys, now: Date.now(), log: logger });
-  const running = await startHub({ modules: hubModules(), signals: true, settings, extensions });
-  // a parent process (the launcher, an update) may ask this hub to stop taking work, or to take it again
-  listenForIntake(process, running.intake, logger);
+  // a parent process (the launcher, an update) may ask this hub to stop taking work, take it again, or take over
+  const intake = listenForIntake(process, logger);
+  await startHub({ modules: hubModules(), signals: true, settings, extensions, onIntake: (bound) => { intake.bind(bound); } });
 } catch (error) {
   console.error('hub.start.failed', error);
   process.exitCode = 1;

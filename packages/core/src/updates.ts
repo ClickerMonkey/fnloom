@@ -350,6 +350,11 @@ export interface CombinedUpdate {
   readonly updater: UpdaterFlags;
   readonly migrations: readonly ManifestMigration[];
   readonly settings: { readonly renamed: Readonly<Record<string, string>>; readonly removed: readonly string[] };
+  /**
+   * Versions on the path that are skipped (not installed) although the hop starts below their `fromAtLeast`: the hop
+   * relies on the installed version's own migrations covering them (its `fromAtLeast` says so). Shown, never silent.
+   */
+  readonly warnings: readonly string[];
 }
 
 /** Keep each id once, the latest text winning, in first-seen order. */
@@ -414,6 +419,15 @@ export function combinePath(path: UpdatePath): CombinedUpdate {
   const updaters = flags.map((f) => f.updater);
   const minReader = Math.max(...flags.map((f) => f.schema.minReader));
   const union = (lists: ReadonlyArray<readonly string[]>): string[] => [...new Set(lists.flat())];
+  // each hop starts at the version before it (the running one, then each stepping stone)
+  const installed = [...stones, target.version];
+  const warnings: string[] = [];
+  for (const m of sorted) {
+    if (installed.includes(m.version)) continue;
+    const hop = installed.find((v) => compareVersions(v, m.version) > 0) ?? target.version;
+    const start = [path.from, ...installed].filter((v) => compareVersions(v, hop) < 0).at(-1) ?? path.from;
+    if (compareVersions(start, m.update.fromAtLeast) < 0) warnings.push(`${m.version} needs ${m.update.fromAtLeast} or later and is skipped: ${hop} migrates from ${start} itself.`);
+  }
 
   return {
     from: path.from,
@@ -447,6 +461,7 @@ export function combinePath(path: UpdatePath): CombinedUpdate {
     },
     migrations: flags.flatMap((f) => f.migrations),
     settings: { renamed: settingsRenamed, removed: union(flags.map((f) => f.settings.removed)) },
+    warnings,
   };
 }
 
@@ -488,6 +503,11 @@ export type DataStepKind = z.infer<typeof DataStepKind>;
 export const DataStepHeader = z.object({
   /** Unique and stable forever: the record of it having run is kept by this id. */
   id: z.string().regex(/^[a-z0-9][a-z0-9.-]*$/),
+  /**
+   * Its revision: raised whenever its code changes, so every hub runs it again (it is recorded as `<id>@<rev>`).
+   * Steps are idempotent, so running a changed step again over rows it already changed is safe.
+   */
+  rev: z.number().int().min(1).default(1),
   kind: DataStepKind,
   /** The version it first shipped in (`0.0.0` for steps from before steps were recorded). */
   since: z.string(),
@@ -499,6 +519,8 @@ export const DataStepHeader = z.object({
   everyStart: z.boolean().optional(),
 });
 export type DataStepHeader = z.infer<typeof DataStepHeader>;
+/** A data step header as written (`rev` defaults to 1). */
+export type DataStepHeaderInput = z.input<typeof DataStepHeader>;
 
 // ─── The version handshake ────────────────────────────────────────────────────
 
@@ -535,8 +557,12 @@ export function parseUiVersion(header: string | null | undefined): UiVersion | u
   return { version, apiEpoch, build: build ?? '' };
 }
 
-/** What a hub tells a window about its app: the same build, a reload offered, or a reload needed. */
-export const UiVerdict = z.enum(['ok', 'reload-offered', 'reload-needed']);
+/**
+ * What a hub tells a window about its app: the same version, a reload offered, a reload needed, or `unknown` (a window
+ * that sends no header: an app from before the handshake, 0.8.2 and earlier, or a script; it is let through as before,
+ * so the first release that needs windows to reload must plan for those that can't be told).
+ */
+export const UiVerdict = z.enum(['ok', 'reload-offered', 'reload-needed', 'unknown']);
 export type UiVerdict = z.infer<typeof UiVerdict>;
 
 /** What the hub is, for the handshake. */
@@ -548,14 +574,15 @@ export interface HubUiInfo {
 }
 
 /**
- * The verdict for a window: `ok` for the same build (or a window that doesn't say: an older app or a script, left to
- * work as before), `reload-offered` for another build whose API generation the hub still accepts, `reload-needed` when
- * it doesn't (its calls are refused with `ui-outdated` instead of half-working).
+ * The verdict for a window: `unknown` when it doesn't say (let through as before); `reload-needed` when the hub no
+ * longer accepts its API generation (its calls are refused with `ui-outdated` instead of half-working);
+ * `reload-offered` for another version whose generation the hub still accepts; else `ok`. Builds of the same version
+ * and generation are `ok` (a rebuild isn't an update), and so is a development app (`dev`).
  */
 export function uiVerdict(ui: UiVersion | undefined, hub: HubUiInfo): UiVerdict {
-  if (ui === undefined) return 'ok';
+  if (ui === undefined) return 'unknown';
   if (!hub.apiAccepts.includes(ui.apiEpoch)) return 'reload-needed';
-  if (ui.build === hub.build && ui.version === hub.version) return 'ok';
+  if (ui.version === 'dev' || (ui.version === hub.version && ui.apiEpoch === hub.apiEpoch)) return 'ok';
   return 'reload-offered';
 }
 

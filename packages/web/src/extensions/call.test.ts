@@ -3,6 +3,8 @@
  * an expired sign-in and the hub's words on a refusal.
  */
 import { describe, expect, it } from 'vitest';
+import { UI_VERSION_HEADER } from '@fnloom/core';
+import { UI_HEADER_VALUE } from '../api/ui-version.ts';
 import { ExtensionCallError, extensionCaller } from './call.ts';
 
 /** A fetch that answers from a list, recording each request. */
@@ -23,14 +25,14 @@ describe('an extension\'s call', () => {
     const call = extensionCaller({ origin: 'https://hub.test', fetch, token: () => 'tok', recover: () => Promise.resolve(false) });
     await expect(call('people', { text: 'ann' })).resolves.toEqual({ items: [1, 2] });
     expect(seen[0]?.url).toBe('https://hub.test/api/people');
-    expect(seen[0]?.init).toMatchObject({ method: 'POST', body: '{"text":"ann"}', headers: { authorization: 'Bearer tok', 'content-type': 'application/json' } });
+    expect(seen[0]?.init).toMatchObject({ method: 'POST', body: '{"text":"ann"}', headers: { authorization: 'Bearer tok', 'content-type': 'application/json', [UI_VERSION_HEADER]: UI_HEADER_VALUE } });
   });
 
   it('gets with no body, and answers nothing for an empty reply', async () => {
     const { fetch, seen } = fetcher([() => new Response('', { status: 200 })]);
     const call = extensionCaller({ origin: 'https://hub.test', fetch, token: () => '', recover: () => Promise.resolve(false) });
     await expect(call('ping', undefined, { method: 'GET' })).resolves.toBeUndefined();
-    expect(seen[0]?.init).toEqual({ method: 'GET', headers: {} });
+    expect(seen[0]?.init).toEqual({ method: 'GET', headers: { [UI_VERSION_HEADER]: UI_HEADER_VALUE } });
   });
 
   it('renews an expired sign-in once and sends the call again', async () => {

@@ -358,8 +358,9 @@ beside the old, replicas) each occurrence runs on one hub only. Occurrences are 
 since the epoch), and each carries a `key` (`<name>:<time>`). Make `run` safe to repeat for the same key: a job
 stopped part-way (its hub stopping, or handing the job to another hub) runs again with the same key, `attempt` above
 1. A hub asked to hold (`RunningHub.intake.hold()`, and every stop) starts no new occurrence at once; a job running
-then finishes (`onHold: 'finish'`, the default) or is stopped through its signal and run again on another hub
-(`'handoff'`).
+then finishes (`onHold: 'finish'`, the default; at a stop, for most of `FNLOOM_SHUTDOWN_TIMEOUT`, then it is stopped)
+or is stopped through its signal and run again on another hub (`'handoff'`). A job stopped part-way is never
+recorded as done for its key. `runNow` runs nothing while the hub holds.
 
 ### Web API slices (`apiSlices`)
 

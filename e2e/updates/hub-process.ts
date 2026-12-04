@@ -6,7 +6,11 @@
  * - `jobs.log`: each firing of the scheduled job `test.tick` (every 2 s) this process ran, with its key;
  * - `runs.log`: each run of the hub fn `hub/test_count` (a read, so it runs without asking) this process ran.
  *
- * Its parent holds and resumes it over IPC (`updates/intake.ts`), and stops it with `{ type: 'stop' }`.
+ * - `slow.log`: the start and end of each run of `hub/test_slow` (it waits `ms`) this process ran.
+ *
+ * Its parent holds, resumes and activates it over IPC (`updates/intake.ts`), and stops it with `{ type: 'stop' }`.
+ * `SIDE_BY_SIDE_PRE_HOST=1` makes it behave as a hub from before hosts (0.8.2): its runs carry no boot and it never
+ * says it is alive.
  */
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -30,18 +34,39 @@ const count = fn({
   tags: [READ_TAG],
 });
 
+const slow = fn({
+  description: 'A slow run for the side-by-side test: it records when it starts and ends, and which hub process ran it.',
+  args: g.obj({ ms: g.num() }), returns: g.obj({ pid: g.num() }),
+  examples: [{ args: { ms: 1000 }, note: 'One second.' }],
+  tags: [READ_TAG],
+});
+
 const sideBySide: HubExtension = {
   name: 'side-by-side', version: '1.0.0',
   jobs: [() => ({ name: 'test.tick', every: 2_000, run: (_signal, info) => { trace('jobs.log', { key: info.key }); return Promise.resolve(); } })],
   hubFns: [{
     name: 'test_count', def: count,
     implement: () => ({ run: (_args, call) => { trace('runs.log', { run: call.run }); return Promise.resolve({ pid: process.pid }); } }),
+  }, {
+    name: 'test_slow', def: slow,
+    implement: () => ({
+      run: async ({ ms }, call) => {
+        trace('slow.log', { run: call.run, phase: 'start' });
+        await new Promise((resolve) => setTimeout(resolve, Number(ms)));
+        trace('slow.log', { run: call.run, phase: 'end' });
+        return { pid: process.pid };
+      },
+    }),
   }],
 };
 
 const extensions = await prepareExtensions([sideBySide], { env: {}, hubKeys: new Set(), now: Date.now(), log: (await import('@ayepi/log')).logger });
-const running = await startHub({ modules: hubModules(), settings, extensions, signals: true });
-listenForIntake(process, running.intake, (await import('@ayepi/log')).logger);
+const intake = listenForIntake(process, (await import('@ayepi/log')).logger);
+// SIDE_BY_SIDE_PRE_HOST=1: behave as a hub from before hosts (0.8.2): no boot on its runs, never says it is alive
+const running = await startHub({
+  modules: hubModules(), settings, extensions, signals: true, onIntake: (bound) => { intake.bind(bound); },
+  preHost: process.env['SIDE_BY_SIDE_PRE_HOST'] === '1',
+});
 process.on('message', (message: unknown) => {
   if (typeof message !== 'object' || message === null || !('type' in message) || message.type !== 'stop') return;
   void running.stop().finally(() => { process.exit(0); });

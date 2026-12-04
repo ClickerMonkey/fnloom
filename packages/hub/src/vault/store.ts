@@ -74,6 +74,7 @@ export function guardedPorts(ports: AyepiPorts, guard: VaultGuard): AyepiPorts {
     rate: ports.rate,
     // live events written for other processes on the same database: a vault value in one is masked before it is stored
     ...(ports.bus === undefined ? {} : { bus: guardedPubSub(ports.bus, guard) }),
+    ...(ports.shareProcesses === undefined ? {} : { shareProcesses: ports.shareProcesses }),
   };
 }
 

@@ -2,8 +2,8 @@
   "format": 1,
   "version": "0.8.2",
   "schema": {
-    "epoch": 1,
-    "minReader": 1,
+    "epoch": 0,
+    "minReader": 0,
     "tables": {
       "access": {
         "columns": {
@@ -666,9 +666,7 @@
           "manifestHash": "text",
           "pairedAt": "integer",
           "pairedBy": "text",
-          "protocol": "integer",
           "publicKey": "text",
-          "sdk": "text",
           "status": "text",
           "store": "json",
           "system": "text",
@@ -1219,7 +1217,6 @@
           "errors": "json",
           "fn": "text",
           "fnVersion": "text",
-          "host": "text",
           "id": "text",
           "instance": "text",
           "key": "text",
@@ -1545,28 +1542,7 @@
       }
     }
   },
-  "steps": [
-    {
-      "id": "catalog.fn-versions-history",
-      "kind": "data",
-      "since": "0.0.0"
-    },
-    {
-      "id": "tables.widgets-to-widgets-system",
-      "kind": "data",
-      "since": "0.0.0"
-    },
-    {
-      "id": "store.fn-names.8a652c27c8cd",
-      "kind": "data",
-      "since": "0.0.0"
-    },
-    {
-      "id": "link.legacy-instances",
-      "kind": "data",
-      "since": "0.0.0"
-    }
-  ],
+  "steps": [],
   "api": {
     "epoch": 1,
     "accepts": [
@@ -1855,9 +1831,6 @@
     "FNLOOM_AUTO_PAIR_EXPIRY",
     "FNLOOM_AUTO_PAIR_LIMIT",
     "FNLOOM_AUTO_PAIR_WINDOW",
-    "FNLOOM_BACKUPS",
-    "FNLOOM_BACKUP_DAYS",
-    "FNLOOM_BACKUP_KEEP",
     "FNLOOM_BUDGET_MARGIN",
     "FNLOOM_BUDGET_OVERRUN",
     "FNLOOM_BUDGET_RECHECK",
@@ -1944,7 +1917,6 @@
     "FNLOOM_HEARTBEAT",
     "FNLOOM_HOST",
     "FNLOOM_HTTPS",
-    "FNLOOM_HUB_LEASE",
     "FNLOOM_HUB_MCP_ASK_TIMEOUT",
     "FNLOOM_HUB_MCP_IDLE_TIMEOUT",
     "FNLOOM_HUB_MCP_MAX_BODY",
@@ -2029,7 +2001,6 @@
     "FNLOOM_PROCESS_OUTPUT_TAIL",
     "FNLOOM_PROMPT_MARGIN",
     "FNLOOM_PUBLIC_URL",
-    "FNLOOM_PUBSUB_POLL",
     "FNLOOM_QUERY_PAGE",
     "FNLOOM_QUERY_SCAN",
     "FNLOOM_QUEUE",

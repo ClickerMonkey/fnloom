@@ -5,6 +5,8 @@
  * sign-in (401) signs in again once and sends the call again; any other refusal throws an `ExtensionCallError` with the
  * hub's words, so a page shows them as they are.
  */
+import { UI_VERSION_HEADER } from '@fnloom/core';
+import { UI_HEADER_VALUE } from '../api/ui-version.ts';
 
 /** A refused call: the HTTP status, the hub's code and its words. */
 export class ExtensionCallError extends Error {
@@ -65,7 +67,8 @@ export function extensionCaller(deps: CallDeps): (endpoint: string, body?: unkno
     const method = options.method ?? 'POST';
     return deps.fetch(`${deps.origin}/api/${encodeURIComponent(endpoint)}`, {
       method,
-      headers: { ...(method === 'POST' ? { 'content-type': 'application/json' } : {}), ...(token === '' ? {} : { authorization: `Bearer ${token}` }) },
+      // the version handshake, as the app's own calls send it
+      headers: { [UI_VERSION_HEADER]: UI_HEADER_VALUE, ...(method === 'POST' ? { 'content-type': 'application/json' } : {}), ...(token === '' ? {} : { authorization: `Bearer ${token}` }) },
       ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
     });
   };

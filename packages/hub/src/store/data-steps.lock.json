@@ -1,0 +1,14 @@
+{
+  "catalog.fn-versions-history": {
+    "rev": 1,
+    "fingerprint": "0a7fddedb408da55"
+  },
+  "tables.widgets-to-widgets-system": {
+    "rev": 1,
+    "fingerprint": "0416575ecc533370"
+  },
+  "link.legacy-instances": {
+    "rev": 1,
+    "fingerprint": "d57c4ccdbfe3ee38"
+  }
+}

@@ -407,6 +407,8 @@ To have them back, install fnloom Enterprise with its license: they sign in agai
   it, so you can start that one or put a backup back.
 - Two copies of fnloom can share one data folder (as an update will, briefly, when the new version starts beside the old
   one): each scheduled job runs once between them, each run runs on one of them, and a window open on either sees
-  everything. `FNLOOM_PUBSUB_POLL` (250 ms) is how often each looks for what the other did; set it to 0 only if you are
-  sure one copy ever runs on the folder.
+  everything. While they share it, `FNLOOM_PUBSUB_POLL` (250 ms) is how often each looks for what the other did; a copy
+  alone on its folder writes and polls nothing extra. Set it to 0 only if you are sure one copy ever runs on the folder.
+  Start a second copy next to a running one with `FNLOOM_HANDOVER=standby`; an older fnloom (0.8.2 or earlier) can't
+  share a folder safely with a newer one any other way.
 - Remove: `npm uninstall -g fnloom`, then delete the data folder (`~/.fnloom`, or `~/.harness` from before 0.8.0) if you don't want its data.

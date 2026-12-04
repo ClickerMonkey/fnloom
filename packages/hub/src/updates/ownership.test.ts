@@ -97,3 +97,46 @@ describe('named leases', () => {
     expect(await a.acquire('other')).toBe(true);
   });
 });
+
+describe('runs from before hosts (an older hub never says it is alive)', () => {
+  /** A hub on a shared store, standing by or not. */
+  function hubOn(store: ReturnType<typeof twoHubs>['store'], boot: string, standby = false): HubHost {
+    return new HubHost({ kv: store, version: '0.9.0', lease: 30_000, clock: Date.now, log: memoryLog().log, boot, standby, peersEvery: 10 });
+  }
+
+  it('are never adopted by a standby hub, only once it is activated and alone', async () => {
+    const { store } = twoHubs();
+    const fresh = hubOn(store, 'hub_new', true);
+    await fresh.start();
+    expect(fresh.standby).toBe(true);
+    expect(await fresh.claim({ id: 'run_old' })).toBe(false);
+    expect(await fresh.mine({ id: 'run_old' })).toBe(false);
+    fresh.activate();
+    expect(fresh.standby).toBe(false);
+    expect(await fresh.mine({ id: 'run_old' })).toBe(true);
+    expect(await fresh.claim({ id: 'run_old' })).toBe(true);
+    await fresh.stop();
+  });
+
+  it('are not adopted while another hub runs on the data, and are once it has gone', async () => {
+    const { store } = twoHubs();
+    const one = hubOn(store, 'hub_one');
+    const two = hubOn(store, 'hub_two');
+    const peers: Array<readonly string[]> = [];
+    one.onPeers((others) => { peers.push(others); });
+    await one.start();
+    await two.start();
+    expect(await two.others()).toEqual(['hub_one']);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(await one.others()).toEqual(['hub_two']);
+    expect(peers.at(-1)).toEqual(['hub_two']);
+    expect(await one.claim({ id: 'run_old' })).toBe(false);
+    expect(await two.claim({ id: 'run_old' })).toBe(false);
+    await two.stop();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(await one.others()).toEqual([]);
+    expect(peers.at(-1)).toEqual([]);
+    expect(await one.claim({ id: 'run_old' })).toBe(true);
+    await one.stop();
+  });
+});

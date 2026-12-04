@@ -52,6 +52,11 @@ export interface Intake {
   hold(): void;
   resume(): void;
   held(): boolean;
+  /**
+   * Take work as the active hub: resume, and run restart recovery if it hasn't run (a standby hub started beside
+   * another; the launcher activates it once the other has drained or stopped).
+   */
+  activate(): Promise<void>;
 }
 
 /** Run ownership as execution uses it. */

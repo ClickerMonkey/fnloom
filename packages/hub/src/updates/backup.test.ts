@@ -33,11 +33,24 @@ describe('a backup before migrations', () => {
   it('copies the database when the version changed, with a note beside it', async () => {
     await store.table('actors').insert(user(1));
     const file = await backupBeforeMigrate(options('0.8.2', '0.9.0'));
-    expect(file).toBe(join(temp.dir, 'backups', 'hub-0.8.2-to-0.9.0-20261204T091200.sqlite'));
+    expect(file?.startsWith(join(temp.dir, 'backups', 'hub-0.8.2-to-0.9.0-20261204T091200000-'))).toBe(true);
+    const name = (file ?? '').slice(join(temp.dir, 'backups').length + 1);
     const copy = new Database(file ?? '', { readonly: true });
     expect(copy.prepare('select count(*) as n from actors where _key = ?').get(actorId(1))).toEqual({ n: 1 });
     copy.close();
-    expect(JSON.parse(readFileSync((file ?? '').replace(/\.sqlite$/, '.json'), 'utf8'))).toMatchObject({ from: '0.8.2', to: '0.9.0', file: 'hub-0.8.2-to-0.9.0-20261204T091200.sqlite' });
+    expect(JSON.parse(readFileSync((file ?? '').replace(/\.sqlite$/, '.json'), 'utf8'))).toMatchObject({ from: '0.8.2', to: '0.9.0', file: name });
+  });
+
+  it('never takes another backup\'s name, and a copy that fails removes only its own file', async () => {
+    // two hubs backing up in the same millisecond: two files
+    const [one, two] = await Promise.all([backupBeforeMigrate(options('0.8.2', '0.9.0')), backupBeforeMigrate(options('0.8.2', '0.9.0'))]);
+    expect(one).not.toBe(two);
+    expect(existsSync(one ?? '') && existsSync(two ?? '')).toBe(true);
+    // a copy that fails part-way: the good copies stay
+    const failing = { ...options('0.8.2', '0.9.0'), backup: async (file: string) => { writeFileSync(file, 'half'); throw new Error('disk full'); } };
+    await expect(backupBeforeMigrate(failing)).rejects.toThrow(/disk full/);
+    expect(existsSync(one ?? '') && existsSync(two ?? '')).toBe(true);
+    expect(readdirSync(join(temp.dir, 'backups')).filter((n) => n.endsWith('.sqlite'))).toHaveLength(2);
   });
 
   it('names data from before versions were kept, and makes none for the same version', async () => {

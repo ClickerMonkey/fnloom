@@ -91,6 +91,11 @@ describe('combinePath', () => {
       manifests: [manifest('0.8.0', { fromAtLeast: '0.6.0' }), manifest('0.9.0', { fromAtLeast: '0.7.0' }), manifest('0.10.0', { fromAtLeast: '0.8.0', systems: SystemsFlags.parse({ protocol: { min: 2, max: 2 } }) })],
     });
     expect(combined.steppingStones).toEqual(['0.8.0']);
+    // 0.9.0 is skipped though the hop to 0.10.0 starts at 0.8.0, below nothing it needs; nothing to warn
+    expect(combined.warnings).toEqual([]);
+    const skipped = combinePath({ from: '0.8.2', to: '0.11.0', manifests: [manifest('0.10.0', { fromAtLeast: '0.9.0' }), manifest('0.11.0', { fromAtLeast: '0.8.0' })] });
+    expect(skipped.warnings).toEqual(['0.10.0 needs 0.9.0 or later and is skipped: 0.11.0 migrates from 0.8.2 itself.']);
+    expect(DataStepHeader.parse({ id: 'a.step', kind: 'expand', since: '0.9.0' }).rev).toBe(1);
     expect(combined.protocols).toEqual([{ min: 2, max: 2 }, { min: 1, max: 2 }]);
     expect(() => combinePath({ from: '0.5.0', to: '0.10.0', manifests: [manifest('0.10.0', { fromAtLeast: '0.8.0' })] })).toThrow(/no stepping stone/);
     expect(() => combinePath({ from: '0.8.0', to: '0.12.0', manifests: [manifest('0.10.0')] })).toThrow(/no manifest for 0.12.0/);
@@ -148,12 +153,17 @@ describe('the version handshake', () => {
     expect(parseUiVersion('0.9.0;x;b')).toBeUndefined();
   });
 
-  it('says ok for the same build, offers a reload for another accepted one, and needs one past the accepted range', () => {
+  it('says ok for the same version and generation, offers a reload for another accepted one, and needs one past the accepted range', () => {
     expect(uiVerdict({ version: '0.9.0', apiEpoch: 7, build: 'b2' }, hub)).toBe('ok');
+    // a rebuild of the same version isn't an update
+    expect(uiVerdict({ version: '0.9.0', apiEpoch: 7, build: 'b9' }, hub)).toBe('ok');
     expect(uiVerdict({ version: '0.8.2', apiEpoch: 6, build: 'b1' }, hub)).toBe('reload-offered');
     expect(uiVerdict({ version: '0.7.0', apiEpoch: 5, build: 'b0' }, hub)).toBe('reload-needed');
-    // an app (or script) that says nothing works as before
-    expect(uiVerdict(undefined, hub)).toBe('ok');
+    // a development app is quiet; one past the accepted range still isn't let through
+    expect(uiVerdict({ version: 'dev', apiEpoch: 7, build: 'dev' }, hub)).toBe('ok');
+    expect(uiVerdict({ version: 'dev', apiEpoch: 5, build: 'dev' }, hub)).toBe('reload-needed');
+    // an app from before the handshake (or a script) says nothing: unknown, let through as before
+    expect(uiVerdict(undefined, hub)).toBe('unknown');
   });
 });
 

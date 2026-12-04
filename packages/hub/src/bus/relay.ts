@@ -9,7 +9,8 @@
  * publishing hub's boot id. Batches from other hubs are republished on this hub's **remote** bus, never on its own
  * bus: only the browser relay (and run waits) listen there, so nothing in this hub acts twice on another hub's work.
  *
- * Events that only matter inside one process stay local. With no channel (one process: polling off) the relay is off
+ * Events that only matter inside one process stay local, and nothing is gathered while no other hub runs (`active`);
+ * streamed text is joined per message in each batch. With no channel (one process: polling off) the relay is off
  * and the hub behaves as it always has.
  */
 import type { Logger } from '@ayepi/log';
@@ -34,6 +35,28 @@ export interface BusRelayOptions {
   readonly log: Logger;
   /** How long events gather before a batch is published (ms; default 50). */
   readonly flushEvery?: number;
+  /** Whether another hub shares the data now (default: always): alone, nothing is gathered or published. */
+  readonly active?: () => boolean;
+}
+
+/** Streamed text events: consecutive ones for the same message are joined in a batch, so a stream is a few writes. */
+const STREAMED = new Set<string>(['message.token', 'message.reasoning']);
+const Streamed = z.object({ session: z.string(), message: z.string(), text: z.string() });
+
+/** A batch's events with consecutive streamed text for the same message joined into one event. */
+export function coalesce(events: ReadonlyArray<[string, unknown]>): Array<[string, unknown]> {
+  const out: Array<[string, unknown]> = [];
+  for (const [event, data] of events) {
+    const previous = out.at(-1);
+    const now = STREAMED.has(event) ? Streamed.safeParse(data) : undefined;
+    const before = previous !== undefined && previous[0] === event && now?.success === true ? Streamed.safeParse(previous[1]) : undefined;
+    if (now?.success === true && before?.success === true && before.data.session === now.data.session && before.data.message === now.data.message) {
+      out[out.length - 1] = [event, { ...before.data, text: before.data.text + now.data.text }];
+      continue;
+    }
+    out.push([event, data]);
+  }
+  return out;
 }
 
 /** A bus that publishes on one bus and hears two: this hub's own events and those other hubs relayed. */
@@ -114,6 +137,7 @@ export class BusRelay {
   }
 
   #queue(event: HubEventName, data: unknown): void {
+    if (this.#options.active?.() === false) return;
     this.#pending.push([event, data]);
     this.#timer ??= setTimeout(() => { this.#flush(); }, this.#options.flushEvery ?? 50);
   }
@@ -123,7 +147,7 @@ export class BusRelay {
     this.#timer = undefined;
     const { pubsub, boot, log } = this.#options;
     if (this.#pending.length === 0 || pubsub === undefined) return;
-    const events = this.#pending;
+    const events = coalesce(this.#pending);
     this.#pending = [];
     try {
       void Promise.resolve(pubsub.publish(JSON.stringify({ kind: 'fnloom.bus', boot, events }))).catch((error: unknown) => { log.warn('bus.relay.publish.failed', { events: events.length }, error); });

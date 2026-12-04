@@ -11,8 +11,8 @@
  * repository; the public half into the hub's trusted keys).
  */
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 
 /** The signature of some bytes, base64. */
 export function signBytes(bytes: Uint8Array, privateKeyPem: string): string {
@@ -35,6 +35,17 @@ export function signFile(file: string, privateKeyPem: string): string {
   return out;
 }
 
+/** The git work tree a folder is in (a `.git` in it or a parent), or undefined: a private key must never land in one. */
+export function repositoryOf(dir: string): string | undefined {
+  let at = resolve(dir);
+  for (;;) {
+    if (existsSync(join(at, '.git'))) return at;
+    const up = dirname(at);
+    if (up === at) return undefined;
+    at = up;
+  }
+}
+
 /** A new Ed25519 key pair, as PEM. */
 export function newKeyPair(): { readonly publicKey: string; readonly privateKey: string } {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -54,6 +65,8 @@ if (process.argv[1]?.endsWith('sign.ts') === true) {
     process.exit(ok ? 0 : 1);
   } else if (command === 'keygen' && args.length === 1) {
     const [dir = ''] = args;
+    const repository = repositoryOf(dir);
+    if (repository !== undefined) { console.error(`refusing to write a private key inside the repository at ${repository}: give a folder outside every repository`); process.exit(2); }
     mkdirSync(dir, { recursive: true });
     const pair = newKeyPair();
     writeFileSync(join(dir, 'release-key.pub.pem'), pair.publicKey);

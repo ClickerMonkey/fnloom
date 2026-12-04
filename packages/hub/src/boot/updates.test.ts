@@ -102,16 +102,21 @@ describe('the version handshake and intake', { timeout: 60_000 }, () => {
       hub.intake.resume();
       expect(hub.intake.held()).toBe(false);
 
-      // over IPC, as a parent process asks
+      // over IPC, as a parent process asks: a hold sent before the hub's intake is bound is kept and applied at once
       const sent: unknown[] = [];
       let listener: (message: unknown) => void = () => undefined;
-      listenForIntake({ send: (message) => { sent.push(message); return true; }, on: (_event, l) => { listener = l; } }, hub.intake, memoryLog().log);
+      const ipc = listenForIntake({ send: (message) => { sent.push(message); return true; }, on: (_event, l) => { listener = l; } }, memoryLog().log);
       listener({ type: 'fnloom.intake', action: 'hold' });
+      expect(sent).toEqual([]);
+      ipc.bind(hub.intake);
+      expect(hub.intake.held()).toBe(true);
       listener({ type: 'something else' });
       listener({ type: 'fnloom.intake', action: 'resume' });
-      expect(sent).toEqual([{ type: 'fnloom.intake', held: true }, { type: 'fnloom.intake', held: false }]);
+      listener({ type: 'fnloom.intake', action: 'activate' });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(sent).toEqual([{ type: 'fnloom.intake', held: true }, { type: 'fnloom.intake', held: false }, { type: 'fnloom.intake', held: false }]);
       // no IPC channel: nothing to listen to
-      listenForIntake({ on: () => { throw new Error('not listened'); } }, hub.intake, memoryLog().log);
+      listenForIntake({ on: () => { throw new Error('not listened'); } }, memoryLog().log).bind(hub.intake);
     } finally {
       await hub.stop();
     }

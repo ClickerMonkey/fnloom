@@ -19,6 +19,8 @@
  * **Holds.** Asked to hold (an update moving work to another hub, or shutting down), the scheduler claims no new firings
  * and takes no new items at once. A job running then either finishes (`onHold: 'finish'`, the default) or is stopped
  * through its signal and handed back to the queue (`'handoff'`), where a hub that isn't holding runs it with the same key.
+ * A stop waits for `finish` jobs (up to `finishWithin`) before stopping them; a job stopped part-way is never recorded
+ * as done, so its firing runs again.
  */
 import type { Logger } from '@ayepi/log';
 import { createWork, defineWork, memoryBackend, WorkDelayError, type PubSub, type Queue, type Store } from '@ayepi/work';
@@ -60,6 +62,8 @@ export interface JobSchedulerOptions {
   readonly ports?: JobPorts;
   /** Named leases, so one job never runs on two hubs at once (default: none, this process only). */
   readonly leases?: NamedLeases;
+  /** How long a stop lets jobs that finish on hold run before stopping them (ms, default 20 000). */
+  readonly finishWithin?: number;
   /** How often the queue is polled for a firing (ms). */
   readonly poll?: number;
   readonly clock?: () => number;
@@ -91,12 +95,16 @@ export class JobScheduler {
   #stop: AbortController | undefined;
   #held = false;
   #engineStarted = false;
+  /** Each job's next occurrence, as its schedule computed it. */
+  readonly #due = new Map<string, number>();
+  readonly #finishWithin: number;
 
   constructor(log: Logger, options: JobSchedulerOptions = {}) {
     this.#log = log;
     this.#clock = options.clock ?? Date.now;
     this.#ports = options.ports ?? memoryBackend();
     this.#leases = options.leases;
+    this.#finishWithin = options.finishWithin ?? 20_000;
     const poll = options.poll ?? 1_000;
     this.#firing = defineWork('hub.job', async (firing: Firing, ctx) => {
       await this.#fire(firing, ctx.attempt);
@@ -135,13 +143,12 @@ export class JobScheduler {
     return this.#held;
   }
 
-  /** Start every job's schedule. */
+  /** Start every job's schedule (none while held: a hub started on hold, or in standby, fires nothing until resumed). */
   start(): void {
     if (this.#stop !== undefined) return;
     this.#stop = new AbortController();
-    this.#held = false;
     if (!this.#engineStarted) { this.#work.start(); this.#engineStarted = true; }
-    for (const job of this.#jobs.values()) this.#schedule(job);
+    if (!this.#held) for (const job of this.#jobs.values()) this.#schedule(job);
   }
 
   /**
@@ -152,13 +159,18 @@ export class JobScheduler {
     if (this.#held) return;
     this.#held = true;
     this.#cancelSchedules();
+    this.#handOff();
+    this.#log.info('jobs.held', { running: [...this.#running.keys()] });
+  }
+
+  /** Stop the running jobs that hand off on hold; their firings go back to the queue. */
+  #handOff(): void {
     for (const [name, running] of this.#running) {
       const job = this.#jobs.get(name);
       if (job?.onHold !== 'handoff') continue;
       running.handoff = true;
       running.controller.abort(new HandedOff(`${name} handed off: its hub is holding`));
     }
-    this.#log.info('jobs.held', { running: [...this.#running.keys()] });
   }
 
   /** Take firings and items again after a hold. */
@@ -169,21 +181,30 @@ export class JobScheduler {
     this.#log.info('jobs.resumed', {});
   }
 
-  /** Stop the schedules, tell running jobs to stop, and stop taking items (in-flight items go back to the queue). */
-  async stop(): Promise<void> {
+  /**
+   * Stop: claim no more firings, hand off the jobs that do that on hold, let the ones that finish (`onHold: 'finish'`)
+   * run to the end for up to `finishWithin` ms (default the scheduler's), then stop the rest through their signal.
+   * A job stopped part-way is never recorded as done: its firing goes back to the queue and runs again, with its key.
+   */
+  async stop(finishWithin: number = this.#finishWithin): Promise<void> {
     this.#held = true;
     this.#cancelSchedules();
+    this.#handOff();
+    const deadline = this.#clock() + finishWithin;
+    while (this.#running.size > 0 && this.#clock() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+    if (this.#running.size > 0) this.#log.warn('jobs.stopped-unfinished', { jobs: [...this.#running.keys()], finishWithin });
     this.#stop?.abort();
     this.#stop = undefined;
     if (this.#engineStarted) { this.#engineStarted = false; await this.#work.stop(); }
     await this.#leases?.releaseAll();
   }
 
-  /** Run one job now (tests, an admin's "run now"); false when it was already running here. */
+  /** Run one job now (tests, an admin's "run now"); false when it was already running here, or the hub is holding. */
   async runNow(name: string): Promise<boolean> {
     const job = this.#jobs.get(name);
     if (job === undefined) throw new Error(`no scheduled job named ${name}`);
-    return (await this.#run(job, { key: `${name}:now:${String(this.#clock())}`, attempt: 1 })) !== false;
+    if (this.#held) return false;
+    return (await this.#run(job, { key: `${name}:now:${String(this.#clock())}`, attempt: 1 })) !== 'busy';
   }
 
   /** A firing taken from the queue: run its job, once per key. */
@@ -200,17 +221,21 @@ export class JobScheduler {
       return;
     }
     try {
-      const handed = await this.#run(job, { key: firing.key, attempt });
-      if (handed === 'handoff') throw new HandedOff(`${job.name} handed off`);
-      if (handed) await this.#ports.store.set(doneKey, '1', DONE_TTL);
+      const ended = await this.#run(job, { key: firing.key, attempt });
+      // handed off, or stopped part-way by a stop: it runs again (here or on another hub) with the same key
+      if (ended === 'handoff' || ended === 'stopped') throw new HandedOff(`${job.name} ${ended === 'handoff' ? 'handed off' : 'stopped before it finished'}`);
+      if (ended === 'done') await this.#ports.store.set(doneKey, '1', DONE_TTL);
     } finally {
       await this.#leases?.release(`job:${job.name}`);
     }
   }
 
-  /** Run a job here unless it is running here already; `handoff` when a hold stopped it to hand it to another hub. */
-  async #run(job: ScheduledJob, info: JobRunInfo): Promise<boolean | 'handoff'> {
-    if (this.#running.has(job.name)) return false;
+  /**
+   * Run a job here: `busy` when it is running here already, `handoff` when a hold stopped it to hand it on, `stopped`
+   * when a stop cut it short, else `done` (a job that threw is logged and counts as done: the next occurrence runs).
+   */
+  async #run(job: ScheduledJob, info: JobRunInfo): Promise<'busy' | 'done' | 'handoff' | 'stopped'> {
+    if (this.#running.has(job.name)) return 'busy';
     const controller = new AbortController();
     const stopped = this.#stop?.signal;
     const onStop = (): void => { controller.abort(stopped?.reason); };
@@ -225,7 +250,8 @@ export class JobScheduler {
       this.#running.delete(job.name);
       stopped?.removeEventListener('abort', onStop);
     }
-    return running.handoff ? 'handoff' : true;
+    if (running.handoff) return 'handoff';
+    return controller.signal.aborted ? 'stopped' : 'done';
   }
 
   /** The next fire time after `now`, aligned to the clock so every hub computes the same occurrences. */
@@ -237,9 +263,13 @@ export class JobScheduler {
     if (this.#cancels.has(job.name)) return;
     const cancel = this.#work.schedule({
       name: `hub.job.${job.name}`,
-      next: (now) => this.#next(job, now),
-      // the occurrence this firing is (the schedule fires within a tick of it)
-      run: () => this.#firing({ job: job.name, key: `${job.name}:${String(Math.floor(this.#clock() / job.every) * job.every)}` }),
+      next: (now) => {
+        const at = this.#next(job, now);
+        this.#due.set(job.name, at);
+        return at;
+      },
+      // keyed by the occurrence it fires for (the schedule computes the next one only after this)
+      run: () => this.#firing({ job: job.name, key: `${job.name}:${String(this.#due.get(job.name) ?? Math.floor(this.#clock() / job.every) * job.every)}` }),
     });
     this.#cancels.set(job.name, cancel);
     if (job.runAtStart === true) void this.#atStart(job);

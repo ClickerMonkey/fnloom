@@ -15,7 +15,7 @@
  * without a migration, and an older hub ignores keys it doesn't know.
  */
 import type { Logger } from '@ayepi/log';
-import { compareVersions, DataStepHeader } from '@fnloom/core';
+import { compareVersions, DataStepHeader, type DataStepHeaderInput } from '@fnloom/core';
 import { z } from 'zod';
 
 /** The code's schema epoch and the oldest code epoch that can read what it writes. Bumped only by a release that must. */
@@ -43,12 +43,12 @@ export const VersionRecord = z.object({ version: z.string(), firstAt: z.number()
 export type VersionRecord = z.infer<typeof VersionRecord>;
 
 /** A data step that ran: its header's kind, the version that ran it, when, and how many rows it changed. */
-export const StepRecord = z.object({ id: z.string(), kind: z.string(), version: z.string(), at: z.number(), changed: z.number().int().min(0) });
+export const StepRecord = z.object({ id: z.string(), rev: z.number().int().min(1).default(1), kind: z.string(), version: z.string(), at: z.number(), changed: z.number().int().min(0) });
 export type StepRecord = z.infer<typeof StepRecord>;
 
 /** A data step: its header and its work, which returns how many rows it changed. Idempotent: it may run again after a crash. */
 export interface DataStep {
-  readonly header: DataStepHeader;
+  readonly header: DataStepHeaderInput;
   run(): Promise<number>;
 }
 
@@ -123,8 +123,9 @@ export class HubMeta {
   async recordStart(code: { readonly epoch: number; readonly minReader: number } = HUB_SCHEMA): Promise<void> {
     const now = this.#clock();
     const data = await this.schema();
-    if (data === undefined || code.epoch > data.epoch) {
-      const next: SchemaRecord = { epoch: code.epoch, minReader: Math.max(code.minReader, data?.minReader ?? 0), at: now, by: this.#version };
+    // the generation and the oldest reader only ever rise: a newer epoch, or this code needing newer readers
+    if (data === undefined || code.epoch > data.epoch || code.minReader > data.minReader) {
+      const next: SchemaRecord = { epoch: Math.max(code.epoch, data?.epoch ?? 0), minReader: Math.max(code.minReader, data?.minReader ?? 0), at: now, by: this.#version };
       await this.#port.set(EPOCH_KEY, JSON.stringify(next));
       this.#log.info('store.epoch.raised', { from: data?.epoch ?? null, to: next.epoch, minReader: next.minReader });
     }
@@ -136,9 +137,9 @@ export class HubMeta {
     await this.#port.set(LAST_VERSION_KEY, this.#version);
   }
 
-  /** Whether a step has run (and is recorded). */
-  async ran(id: string): Promise<StepRecord | undefined> {
-    const text = await this.#port.get(`${STEP_PREFIX}${id}`);
+  /** Whether a step (at this revision) has run and is recorded. */
+  async ran(id: string, rev = 1): Promise<StepRecord | undefined> {
+    const text = await this.#port.get(`${STEP_PREFIX}${id}@${String(rev)}`);
     return text === undefined ? undefined : StepRecord.parse(JSON.parse(text));
   }
 
@@ -154,12 +155,12 @@ export class HubMeta {
       const header = DataStepHeader.parse(step.header);
       if (seen.has(header.id)) throw new Error(`two data steps are named ${header.id}`);
       seen.add(header.id);
-      if (header.everyStart !== true && (await this.ran(header.id)) !== undefined) continue;
+      if (header.everyStart !== true && (await this.ran(header.id, header.rev)) !== undefined) continue;
       const started = this.#clock();
       const changed = await step.run();
       ran[header.id] = changed;
-      const record: StepRecord = { id: header.id, kind: header.kind, version: this.#version, at: this.#clock(), changed };
-      await this.#port.set(`${STEP_PREFIX}${header.id}`, JSON.stringify(record));
+      const record: StepRecord = { id: header.id, rev: header.rev, kind: header.kind, version: this.#version, at: this.#clock(), changed };
+      await this.#port.set(`${STEP_PREFIX}${header.id}@${String(header.rev)}`, JSON.stringify(record));
       if (changed > 0 || header.everyStart !== true) this.#log.info('store.step.ran', { step: header.id, kind: header.kind, changed, ms: this.#clock() - started });
     }
     return ran;

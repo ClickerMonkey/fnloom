@@ -12,6 +12,7 @@
  */
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import type { Logger } from '@ayepi/log';
 
@@ -45,9 +46,9 @@ function safe(version: string): string {
   return version.replace(/[^0-9A-Za-z.-]/g, '_');
 }
 
-/** A time as a file name part (`20261204T091200`). */
+/** A time as a file name part, to the millisecond (`20261204T091200123`). */
 function stamp(ms: number): string {
-  return new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, '');
+  return new Date(ms).toISOString().replace(/[-:.]/g, '').replace(/Z$/, '');
 }
 
 /** The backups the folder holds, newest first. */
@@ -83,14 +84,20 @@ export async function backupBeforeMigrate(options: BackupOptions): Promise<strin
   }
   await mkdir(options.dir, { recursive: true });
   const now = options.clock();
-  const name = `hub-${from === undefined ? 'before' : safe(from)}-to-${safe(to)}-${stamp(now)}.sqlite`;
-  const file = join(options.dir, name);
+  // a name no other backup has (two hubs may start in the same second): the time to the millisecond and a random part
+  let name: string;
+  let file: string;
+  do {
+    name = `hub-${from === undefined ? 'before' : safe(from)}-to-${safe(to)}-${stamp(now)}-${randomBytes(3).toString('hex')}.sqlite`;
+    file = join(options.dir, name);
+  } while (existsSync(file));
   try {
     if (!await options.backup(file)) {
       log.info('store.backup.skipped', { from: from ?? null, to, reason: 'this database is backed up by its deployment, not the hub' });
       return undefined;
     }
   } catch (error) {
+    // only the file this call was making (its name was free when it started)
     await rm(file, { force: true }).catch(() => undefined);
     throw new Error(`Couldn't make a backup of the database before updating to ${to}: ${error instanceof Error ? error.message : String(error)}. Nothing was changed.`, { cause: error });
   }

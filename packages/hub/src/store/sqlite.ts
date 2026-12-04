@@ -7,7 +7,8 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { type Logger, logger as defaultLogger } from '@ayepi/log';
-import { type SqliteOptions, type SqliteQueue, sqlitePubSub, sqliteQueue, sqliteStore } from '@ayepi/sqlite';
+import { type SqliteOptions, type SqliteQueue, sqliteQueue, sqliteStore } from '@ayepi/sqlite';
+import { sqliteChannel } from './pubsub.ts';
 import { sqliteRateStore } from '@ayepi/sqlite/rate';
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
@@ -41,10 +42,11 @@ export function connectSqlite(options: StoreOptions): StoreConnection {
     options: portOptions,
     queue: sqliteQueue(database, portOptions),
     store: sqliteStore(database, { ...portOptions, sweepEvery: tuning.FNLOOM_KV_SWEEP_EVERY }),
-    // with polling on, other processes on the same file hear the queue's wake-ups and cancels (and the bus relay its
-    // own channel); off, this is the only process and messages stay in memory
-    pubsub: sqlitePubSub(database, { ...portOptions, poll }),
-    ...(poll === false ? {} : { bus: sqlitePubSub(database, { ...portOptions, prefix: `${PORT_PREFIX}bus_`, poll }) }),
+    // while another hub shares the file (`shareProcesses`), the queue's wake-ups and cancels, and the bus relay's own
+    // channel, are written for it and its are read; alone (or with polling off), messages stay in memory
+    pubsub: sqliteChannel(database, { table: `${PORT_PREFIX}pubsub`, poll: poll === false ? 0 : poll, log, ...(options.now === undefined ? {} : { now: options.now }) }),
+    ...(poll === false ? {} : { bus: sqliteChannel(database, { table: `${PORT_PREFIX}bus_pubsub`, poll, log, ...(options.now === undefined ? {} : { now: options.now }) }) }),
+    shareable: poll !== false,
     rate: sqliteRateStore(database, { prefix: PORT_PREFIX, sweepEvery: tuning.FNLOOM_KV_SWEEP_EVERY }),
   };
   const root = openKysely(database);

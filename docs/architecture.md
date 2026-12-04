@@ -296,26 +296,38 @@ the only process on its data:
 - **`_hub`** (`store/hub-meta.ts`, a bookkeeping table beside `_tables`): the data's generation (`HUB_SCHEMA.epoch`,
   only raised; a hub whose code epoch is below the data's `minReader` refuses to start), every version that ran and
   when, and every data step that ran. Data steps (`store/data-steps.ts`, headers from core's `DataStepHeader`:
-  `expand`, `data`, `contract`) run once and are recorded, so a start doesn't rescan tables. Add a step to
-  `HUB_DATA_STEPS` with a new id; never reuse one.
+  `expand`, `data`, `contract`) run once per `rev` and are recorded as `<id>@<rev>`, so a start doesn't rescan tables.
+  Add a step to `HUB_DATA_STEPS` with a new id (never reuse one); change one by raising its `rev` (a test compares
+  each step's code with `data-steps.lock.json`). The fn-names migration still runs at every start: an older hub on the
+  same data may write old names again. Reads of `_hub` never create it, so a refused start changes nothing.
 - **Backups** (`updates/backup.ts`): the database is copied to `<data>/backups` before a new version migrates it.
 - **Run hosts** (`updates/ownership.ts`): every hub process has a boot id and says it is alive in the key/value store;
   runs carry the boot of the hub running them (`Run.host`). Restart recovery (`agents.recover()`, `runs.resend()`, the
-  deadline watch) only touches its own runs, runs from before hosts, and a gone hub's (taken by one hub, `claim`); a
-  sweep every `FNLOOM_HUB_LEASE` takes over a gone hub's runs. A run queued twice runs once (`take`). A wait on a run
+  deadline watch) only touches its own runs and a gone hub's (taken by one hub, `claim`); a sweep every
+  `FNLOOM_HUB_LEASE` takes over a gone hub's runs. Runs from before hosts (an older hub never says it is alive) are
+  adopted only by an active hub while no other hub runs; a hub started beside another with `FNLOOM_HANDOVER=standby`
+  takes no work and runs no recovery until its parent activates it (IPC `activate`), after the other has stopped.
+  A hub started active beside a running pre-host hub can't tell it is there: the launcher must use standby. A run queued twice runs once (`take`). A wait on a run
   another hub settles is woken by its relayed event, and checked against the store every 2 s. Anything new that
   resumes work at start must check the host the same way.
 - **Holds** (`RunningHub.intake`, `updates/intake.ts`): a held hub claims no job firings and leases no runs or model
-  calls (`@ayepi/work`'s `backpressure`), and every stop holds first. A parent process asks over IPC.
+  calls (`@ayepi/work`'s `backpressure`), and every stop holds first; a stop lets jobs that finish on hold run for most
+  of `FNLOOM_SHUTDOWN_TIMEOUT` and never records a job it cut short as done. A parent process asks over IPC; the
+  listener is attached before the hub starts, so a hold sent during start applies before any work.
 - **Scheduled jobs** (`jobs/index.ts`) are `@ayepi/work` schedules on the job queue's ports: one firing per occurrence
   across hubs, keyed, with named leases (`NamedLeases`) so one job never runs on two hubs at once.
 - **Live events** (`bus/relay.ts`): the events browsers hear (`crossHubEvents()`) are batched onto the store's bus
-  channel (`AyepiPorts.bus`; on SQLite polled every `FNLOOM_PUBSUB_POLL`) and arrive on the other hubs' remote bus,
-  which only the browser relay and run waits hear: nothing acts twice on another hub's work.
+  channel (`AyepiPorts.bus`) and arrive on the other hubs' remote bus, which only the browser relay and run waits hear:
+  nothing acts twice on another hub's work. Streamed text is joined per message in each batch. While a hub is alone
+  (no other boot alive in `hub:boots`) it gathers nothing, and SQLite's pub/sub (`store/pubsub.ts`) writes and polls
+  nothing; once another hub appears (checked every 2 s) both share it, polling every `FNLOOM_PUBSUB_POLL`.
 - **Versions** between the parts: systems say their link protocols and SDK version in `Hello` (`protocols`, `sdk`; the
   hub speaks `LINK_PROTOCOL_MIN..LINK_PROTOCOL` and answers the one agreed), `system.json` names the hub versions it is
   for (`hub`), and the web app sends `x-fnloom-ui` (`<version>;<apiEpoch>;<build>`; the socket's `ui` parameter); a
-  window whose API generation the hub doesn't accept gets `409 ui-outdated` (core `uiVerdict`).
+  window whose API generation the hub doesn't accept gets `409 ui-outdated` (core `uiVerdict`); another version gets
+  `x-fnloom-ui-verdict: reload-offered` (a rebuild of the same version, or a `dev` app, is `ok`). Windows from before
+  the handshake send nothing (`unknown`) and are let through: the first release that needs windows to reload must plan
+  for those it can't tell.
 - **Release flags** (`scripts/release/flags.ts`, `manifest.ts`, `sign.ts`): each release's snapshot
   (`release/snapshots/<version>.json`) is diffed against the last to compute the update manifest's flags, which the
   release workflow signs and attaches. `npm run release:flags` shows them before tagging; `npm run test:updates` runs

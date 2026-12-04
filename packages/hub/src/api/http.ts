@@ -172,7 +172,7 @@ export class HttpFront {
         if (ui !== undefined) {
           res.setHeader(HUB_VERSION_HEADER, uiVersionHeader(ui));
           const verdict = requestVerdict(ui, req.headers[UI_VERSION_HEADER]);
-          if (verdict !== 'ok') res.setHeader(UI_VERDICT_HEADER, verdict);
+          if (verdict === 'reload-offered' || verdict === 'reload-needed') res.setHeader(UI_VERDICT_HEADER, verdict);
           if (verdict === 'reload-needed') {
             res.writeHead(409, { 'content-type': 'application/json', 'cache-control': 'no-store' })
               .end(JSON.stringify({ error: { code: UI_OUTDATED, message: 'This window is from an older version of fnloom. Reload it to keep going.' } }));

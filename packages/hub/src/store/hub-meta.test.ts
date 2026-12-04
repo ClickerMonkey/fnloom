@@ -5,10 +5,11 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { memoryLog } from '../testing.ts';
-import { dataStep, fnNamesStepId, runDataSteps } from './data-steps.ts';
-import { openTestStore } from './fixtures.ts';
+import Database from 'better-sqlite3';
+import { dataStep, runDataSteps } from './data-steps.ts';
+import { openTestStore, tempDir } from './fixtures.ts';
 import { DataTooNewError, HubMeta, HUB_SCHEMA } from './hub-meta.ts';
-import type { SqliteStore } from './sqlite.ts';
+import { SqliteStore } from './sqlite.ts';
 
 let store: SqliteStore;
 let now = 1_000;
@@ -99,11 +100,52 @@ describe('data steps', () => {
     expect(runs).toBe(2);
   });
 
-  it('give the fn-names migration a new id when its renames or steps change', () => {
-    const base = fnNamesStepId(new Map([['hub/a', 'hub/b']]), [{ name: 'one' }]);
-    expect(base).toMatch(/^store\.fn-names\.[0-9a-f]{12}$/);
-    expect(fnNamesStepId(new Map([['hub/a', 'hub/b']]), [{ name: 'one' }])).toBe(base);
-    expect(fnNamesStepId(new Map([['hub/a', 'hub/c']]), [{ name: 'one' }])).not.toBe(base);
-    expect(fnNamesStepId(new Map([['hub/a', 'hub/b']]), [{ name: 'one' }, { name: 'two' }])).not.toBe(base);
+  it('run a step again when its revision is raised, recorded per revision', async () => {
+    let runs = 0;
+    const at = (rev: number) => [dataStep({ id: 'demo.rev', rev, kind: 'data', since: '0.9.0' }, () => { runs += 1; return Promise.resolve(1); })];
+    await runDataSteps(store, memoryLog().log, at(1), { version: '0.9.0', clock });
+    await runDataSteps(store, memoryLog().log, at(1), { version: '0.9.0', clock });
+    expect(runs).toBe(1);
+    await runDataSteps(store, memoryLog().log, at(2), { version: '0.9.1', clock });
+    expect(runs).toBe(2);
+    expect(await metaAt('0.9.1').ran('demo.rev', 2)).toMatchObject({ rev: 2, version: '0.9.1' });
+    expect(await metaAt('0.9.1').ran('demo.rev', 3)).toBeUndefined();
+  });
+});
+
+describe('reads that change nothing', () => {
+  it('read a store without _hub as empty, without making the table (a refused start leaves the data as it was)', async () => {
+    const temp = tempDir();
+    const file = temp.file('hub.sqlite');
+    const bare = SqliteStore.open({ file, log: memoryLog().log });
+    try {
+      const meta = new HubMeta(bare.meta, { version: '0.9.0', clock, log: memoryLog().log });
+      await meta.assertReadable();
+      expect(await meta.lastVersion()).toBeUndefined();
+      expect((await meta.facts()).steps).toEqual([]);
+      expect(await bare.meta.list('version:')).toEqual([]);
+      const peek = new Database(file, { readonly: true });
+      expect(peek.prepare("select name from sqlite_master where name = '_hub'").all()).toEqual([]);
+      peek.close();
+      await meta.recordStart();
+      expect(await meta.lastVersion()).toBe('0.9.0');
+    } finally {
+      await bare.close();
+      temp.dispose();
+    }
+  });
+});
+
+describe('the oldest reader', () => {
+  it('is raised by code that needs newer readers even when the generation stays the same', async () => {
+    const meta = metaAt('0.9.0');
+    await meta.recordStart({ epoch: 2, minReader: 1 });
+    now = 2_000;
+    await metaAt('0.9.1').recordStart({ epoch: 2, minReader: 2 });
+    expect(await meta.schema()).toMatchObject({ epoch: 2, minReader: 2, by: '0.9.1' });
+    // never lowered, and a lower epoch never lowers the generation
+    await metaAt('0.9.2').recordStart({ epoch: 1, minReader: 1 });
+    expect(await meta.schema()).toMatchObject({ epoch: 2, minReader: 2 });
+    await expect(meta.assertReadable({ epoch: 1 })).rejects.toThrow(DataTooNewError);
   });
 });

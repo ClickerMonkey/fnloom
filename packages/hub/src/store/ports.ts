@@ -2,15 +2,16 @@
  * The ayepi ports (`@ayepi/sqlite`) on the store's connection, behind the store's gate. The sqlite ports drive the
  * connection synchronously, so on the store they wait for it (`Scope.exclusive`) and never land inside a
  * transaction that another caller left open across an `await`; on a transaction's store they run inside it. The
- * pub/sub writes to the database only when polling is on (`FNLOOM_PUBSUB_POLL`: other processes read it), and then
- * waits for the connection like any write.
+ * pub/sub writes to the database only while another hub shares it (`shareProcesses`, polling on), and then waits for
+ * the connection like any write.
  */
 import type { RateLimitResult, RateLimitRule } from '@ayepi/rate';
-import { type SqliteDeadLetter, type SqliteOptions, type SqlitePubSub, type SqliteQueue, type SqliteStore, sqliteQueue } from '@ayepi/sqlite';
+import { type SqliteDeadLetter, type SqliteOptions, type SqliteQueue, type SqliteStore, sqliteQueue } from '@ayepi/sqlite';
 import type { SqliteRateStore } from '@ayepi/sqlite/rate';
 import type { PulledWork, PushOptions } from '@ayepi/work';
 import type BetterSqlite3 from 'better-sqlite3';
 import type { Scope } from './db.ts';
+import type { SharedPubSub } from './pubsub.ts';
 import type { AyepiPorts, HubKeyValue, HubPubSub, HubQueue, HubRateStore } from './index.ts';
 
 /** The table prefix of every ayepi port. */
@@ -131,10 +132,10 @@ export class GatedRateStore implements HubRateStore {
  * process's messages at once and other processes' on the next poll.
  */
 export class GatedPubSub implements HubPubSub {
-  readonly #pubsub: SqlitePubSub;
+  readonly #pubsub: SharedPubSub;
   readonly #scope: Scope;
 
-  constructor(pubsub: SqlitePubSub, scope: Scope) {
+  constructor(pubsub: SharedPubSub, scope: Scope) {
     this.#pubsub = pubsub;
     this.#scope = scope;
   }
@@ -153,9 +154,11 @@ export interface RawPorts {
   readonly database: BetterSqlite3.Database;
   readonly queue: SqliteQueue;
   readonly store: SqliteStore;
-  readonly pubsub: SqlitePubSub;
+  readonly pubsub: SharedPubSub;
   /** The hub's live events between processes (`bus/relay.ts`); absent when polling is off (one process). */
-  readonly bus?: SqlitePubSub | undefined;
+  readonly bus?: SharedPubSub | undefined;
+  /** Whether other processes may share the file (polling on, a file on disk). */
+  readonly shareable: boolean;
   readonly rate: SqliteRateStore;
   /** The options every port was made with (prefix, clock). */
   readonly options: SqliteOptions;
@@ -165,6 +168,7 @@ export interface RawPorts {
 export class ScopedPorts implements AyepiPorts {
   readonly work: { queue: HubQueue; store: HubKeyValue; pubsub: HubPubSub };
   readonly bus: HubPubSub | undefined;
+  readonly shareProcesses?: (on: boolean) => void;
   readonly rate: HubRateStore;
   readonly #raw: RawPorts;
   readonly #scope: Scope;
@@ -177,6 +181,9 @@ export class ScopedPorts implements AyepiPorts {
     this.#named = named;
     this.work = { queue: new GatedQueue(raw.queue, scope), store: new GatedStore(raw.store, scope), pubsub: new GatedPubSub(raw.pubsub, scope) };
     this.bus = raw.bus === undefined ? undefined : new GatedPubSub(raw.bus, scope);
+    if (raw.shareable) {
+      this.shareProcesses = (on: boolean): void => { raw.pubsub.shared(on); raw.bus?.shared(on); };
+    }
     this.rate = new GatedRateStore(raw.rate, scope);
   }
 

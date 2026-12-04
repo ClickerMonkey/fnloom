@@ -68,16 +68,21 @@ export function buildManifest(out: string, date: string = new Date().toISOString
   const version = config.version;
   const report = releaseFlags(version);
   const notesFile = join(RELEASE_DIRS.notes, `${version}.md`);
-  const packed = existsSync(join(out, 'release.json')) ? PackedRelease.parse(JSON.parse(readFileSync(join(out, 'release.json'), 'utf8'))) : { version, packages: [] };
+  // a manifest without its artifacts would tell hubs nothing to download: the packed release must be there
+  if (!existsSync(join(out, 'release.json'))) throw new Error(`no ${join(out, 'release.json')}: pack the release first (scripts/release/pack.ts)`);
+  const packed = PackedRelease.parse(JSON.parse(readFileSync(join(out, 'release.json'), 'utf8')));
+  if (packed.version !== version) throw new Error(`the packed release is ${packed.version}, not ${version}`);
+  if (packed.packages.length === 0) throw new Error('the packed release has no packages');
   const artifacts = packed.packages.map((pkg) => {
     const file = join(out, pkg.tarball);
+    if (!existsSync(file)) throw new Error(`the packed tarball ${file} is missing`);
     const bare = pkg.name.replace(/^@[^/]+\//, '');
     return {
       id: pkg.name === config.release.name ? 'npm' : `npm-${bare}`,
       name: pkg.tarball,
       url: `https://registry.npmjs.org/${pkg.name}/-/${bare}-${pkg.version}.tgz`,
       mirrors: [`${config.release.repository}/releases/download/v${version}/${pkg.tarball}`],
-      ...(existsSync(file) ? hashes(file) : {}),
+      ...hashes(file),
     };
   });
   const manifest = ReleaseManifest.parse({

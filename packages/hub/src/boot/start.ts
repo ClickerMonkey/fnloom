@@ -65,6 +65,8 @@ const TLS_RECHECK = 60_000;
 export interface StartSeams {
   readonly keyMaker?: KeyMaker;
   readonly pushSender?: PushSender;
+  /** Tests only: behave as a hub from before hosts (0.8.2): no boot on its runs, never says it is alive. */
+  readonly preHost?: boolean;
 }
 
 /** The hub's own actor, made on first start. */
@@ -168,9 +170,17 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     const jobQueue = await openJobQueue({ settings, store, log }, points((e) => e.queueBackends), has, vaultGuard);
     // this hub among the hubs on the same data (an update beside the old version, replicas): runs carry its boot, its
     // live events reach the others' windows, and named leases keep one-at-a-time work to one hub
-    const hubHost = new HubHost({ kv: store.ports.work.store, version: HUB_INFO.version, lease: settings.updatesEnv.FNLOOM_HUB_LEASE, clock, log });
+    const standby = settings.updatesEnv.FNLOOM_HANDOVER === 'standby';
+    const hubHost = new HubHost({ kv: store.ports.work.store, version: HUB_INFO.version, lease: settings.updatesEnv.FNLOOM_HUB_LEASE, clock, log, standby });
     const leases = new NamedLeases(jobQueue.ports.work.store, hubHost.boot, settings.updatesEnv.FNLOOM_HUB_LEASE);
-    const relay = new BusRelay({ bus, pubsub: store.ports.bus, boot: hubHost.boot, events: crossHubEvents(), log });
+    // alone, nothing is written for other processes; with another hub on the data, the pub/sub is shared and events cross
+    let otherHubs = 0;
+    const stopPeers = hubHost.onPeers((others) => {
+      otherHubs = others.length;
+      store.ports.shareProcesses?.(otherHubs > 0);
+      if (jobQueue.ports !== store.ports) jobQueue.ports.shareProcesses?.(otherHubs > 0);
+    });
+    const relay = new BusRelay({ bus, pubsub: store.ports.bus, boot: hubHost.boot, events: crossHubEvents(), log, active: () => otherHubs > 0 });
     const telemetry = createTelemetry();
     const modelHooks = new ModelCallHooks();
     const files = new NamedContentFiles(contentFiles.files);
@@ -190,7 +200,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     const { hub, builds, context } = assemble(base, api, modules, {
       peers: systems, hubActor, systemTokens: new JwtSystemTokens({ secret: keys.jwtSecret, ttl: settings.authEnv.FNLOOM_ACCESS_TTL }), vaultGuard,
       modelHooks, ...(jobQueue.ports === store.ports ? {} : { jobQueue: jobQueue.ports }), extensionFns,
-      hubHost, ...(relay.on ? { remoteBus: relay.remote } : {}),
+      ...(options.preHost === true ? {} : { hubHost }), ...(relay.on ? { remoteBus: relay.remote } : {}),
     });
     // what each extension adds once the hub's services exist (their factories read services lazily)
     const added = extensionParts(extensions.loaded, hub);
@@ -212,7 +222,16 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
       hold: (): void => { jobs.hold(); hub.execution.intake.hold(); },
       resume: (): void => { jobs.resume(); hub.execution.intake.resume(); },
       held: (): boolean => jobs.held || hub.execution.intake.held(),
+      // a standby hub becomes the active one: it adopts runs from before hosts and runs restart recovery now
+      activate: async (): Promise<void> => {
+        hubHost.activate();
+        jobs.resume();
+        await hub.execution.intake.activate();
+        log.info('hub.activated', {});
+      },
     };
+    // a standby hub (started beside another) takes no work until it is activated
+    if (standby) { intake.hold(); log.info('hub.standby', {}); }
     let stopRelay: (() => void) | undefined;
     jobs.add({
       name: 'content.uploads.sweep', every: settings.httpEnv.FNLOOM_PRESIGN_TTL,
@@ -291,6 +310,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
         name: COMPONENTS.store, deps: [COMPONENTS.log],
         post: async () => {
           stopRelay?.();
+          stopPeers();
           await hubHost.stop();
           for (const stop of stopAudit) stop();
           stopInstruments();
@@ -318,7 +338,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
         name: COMPONENTS.http, deps: [COMPONENTS.work],
         up: async () => {
           port = await front.listen(port, settings.hubEnv.FNLOOM_HOST);
-          await hubHost.start(port);
+          if (options.preHost !== true) await hubHost.start(port);
           stopRelay = relay.start();
           jobs.start();
           for (const exporter of added.exporters) { await exporter.start(telemetry); }
@@ -329,7 +349,8 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
           log.info('hub.listening', { port, host: settings.hubEnv.FNLOOM_HOST, version: HUB_INFO.version, https: api.https.enabled() ? api.https.source : 'off' });
         },
         pre: async () => {
-          await jobs.stop();
+          // jobs that finish on hold get most of the shutdown time to finish; the rest go back to the queue
+          await jobs.stop(Math.floor(settings.httpEnv.FNLOOM_SHUTDOWN_TIMEOUT * 2 / 3));
           for (const exporter of added.exporters) {
             try { await exporter.stop?.(); } catch (error) { log.warn('telemetry.exporter.stop.failed', { exporter: exporter.name }, error); }
           }
@@ -355,7 +376,9 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     for (const component of components) { lc.register(component); }
     lifecycleOwns = true;
     // say this hub is running before its work starts, so another hub never takes its runs as a gone hub's
-    await hubHost.start();
+    if (options.preHost !== true) await hubHost.start();
+    // a parent's holds sent while the hub started apply before any work starts
+    options.onIntake?.(intake);
     try {
       await lc.up();
     } catch (error) {

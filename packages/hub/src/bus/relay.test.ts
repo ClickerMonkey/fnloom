@@ -4,11 +4,11 @@
  * events that stay inside one process don't cross; with no channel the relay is off.
  */
 import { memoryPubSub } from '@ayepi/work';
-import { ActorId, SystemName } from '@fnloom/core';
+import { ActorId, MessageId, mintId, SessionId, SystemName } from '@fnloom/core';
 import { describe, expect, it } from 'vitest';
 import { RecordingBus, memoryLog, settle } from '../testing.ts';
 import type { HubEvents } from '../bus.ts';
-import { BusRelay } from './relay.ts';
+import { BusRelay, coalesce } from './relay.ts';
 import { crossHubEvents } from '../api/events.ts';
 
 const notice = (title: string): HubEvents['system.notice'] => ({ system: SystemName.parse('fs'), title, body: '' });
@@ -70,5 +70,47 @@ describe('the bus relay', () => {
     const relay = new BusRelay({ bus: new RecordingBus(), pubsub: undefined, boot: 'hub_a', events: crossHubEvents(), log: memoryLog().log });
     expect(relay.on).toBe(false);
     relay.start()();
+  });
+});
+
+const MSG_1 = mintId('message');
+const MSG_2 = mintId('message');
+
+describe('a relay with no other hub', () => {
+  it('gathers and publishes nothing while alone, and joins streamed text per message in a batch', async () => {
+    const pubsub = memoryPubSub();
+    let others = false;
+    const busA = new RecordingBus();
+    const a = new BusRelay({ bus: busA, pubsub, boot: 'hub_a', events: crossHubEvents(), log: memoryLog().log, flushEvery: 5, active: () => others });
+    const b = new BusRelay({ bus: new RecordingBus(), pubsub, boot: 'hub_b', events: crossHubEvents(), log: memoryLog().log, flushEvery: 5 });
+    a.start();
+    b.start();
+    const published: string[] = [];
+    pubsub.subscribe((message) => { published.push(message); });
+    const tokens: string[] = [];
+    b.remote.subscribe('message.token', ({ text }) => { tokens.push(text); });
+    busA.publish('capabilities.changed', {});
+    await settle(30);
+    expect(published).toEqual([]);
+    others = true;
+    const at = { session: SessionId.parse('ses_1'), message: MessageId.parse(MSG_1) };
+    busA.publish('message.token', { ...at, text: 'Hel' });
+    busA.publish('message.token', { ...at, text: 'lo' });
+    busA.publish('message.token', { ...at, message: MessageId.parse(MSG_2), text: '!' });
+    await settle(30);
+    expect(published).toHaveLength(1);
+    expect(tokens).toEqual(['Hello', '!']);
+    a.stop();
+    b.stop();
+  });
+
+  it('joins only consecutive streamed text for the same message', () => {
+    expect(coalesce([
+      ['message.token', { session: 's', message: 'm', text: 'a' }], ['message.token', { session: 's', message: 'm', text: 'b' }],
+      ['run.update', { run: 'r' }], ['message.token', { session: 's', message: 'm', text: 'c' }], ['message.reasoning', { session: 's', message: 'm', text: 'd' }],
+    ])).toEqual([
+      ['message.token', { session: 's', message: 'm', text: 'ab' }], ['run.update', { run: 'r' }],
+      ['message.token', { session: 's', message: 'm', text: 'c' }], ['message.reasoning', { session: 's', message: 'm', text: 'd' }],
+    ]);
   });
 });

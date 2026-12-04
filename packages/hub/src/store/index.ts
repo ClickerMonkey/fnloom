@@ -195,6 +195,12 @@ export interface AyepiPorts {
    * them. Absent when this database has one process (SQLite with polling off): the relay then stays off.
    */
   readonly bus?: HubPubSub | undefined;
+  /**
+   * Tell the ports whether other hub processes share this database now (they are told as hubs come and go): SQLite
+   * then writes its pub/sub messages for them and reads theirs, and alone writes and polls nothing. Absent on ports that
+   * always reach every process (a networked database's).
+   */
+  readonly shareProcesses?: ((on: boolean) => void) | undefined;
   /** A named queue in the same table, for a work type that should not share the default one. */
   queue(name: string): HubQueue;
   readonly rate: HubRateStore;

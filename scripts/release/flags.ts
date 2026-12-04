@@ -29,7 +29,7 @@ export const Snapshot = z.object({
     epoch: z.number().int(), minReader: z.number().int(),
     tables: z.record(z.string(), z.object({ columns: z.record(z.string(), z.string()), indexes: z.array(z.array(z.string())) })),
   }),
-  steps: z.array(z.object({ id: z.string(), kind: z.enum(['expand', 'data', 'contract']), since: z.string(), destructive: z.object({ what: z.string(), probe: z.string().optional(), keepsCopy: z.string().optional() }).optional() })),
+  steps: z.array(z.object({ id: z.string(), rev: z.number().int().min(1).default(1), kind: z.enum(['expand', 'data', 'contract']), since: z.string(), destructive: z.object({ what: z.string(), probe: z.string().optional(), keepsCopy: z.string().optional() }).optional() })),
   api: z.object({ epoch: z.number().int(), accepts: z.array(z.number().int()), endpoints: z.array(z.string()) }),
   link: z.object({ min: z.number().int(), max: z.number().int() }),
   settings: z.array(z.string()),
@@ -50,7 +50,7 @@ export function snapshot(version: string): Snapshot {
     indexes: tableIndexes(name).map((columns) => [...columns]),
   }]));
   const steps = hubDataStepHeaders().map((header: DataStepHeader) => ({
-    id: header.id, kind: header.kind, since: header.since, ...(header.destructive === undefined ? {} : { destructive: header.destructive }),
+    id: header.id, rev: header.rev, kind: header.kind, since: header.since, ...(header.destructive === undefined ? {} : { destructive: header.destructive }),
   }));
   return {
     format: 1, version,
@@ -85,8 +85,13 @@ export const Overrides = z.object({
   frontendRefresh: z.enum(['none', 'soft', 'required']).optional(),
   actions: z.array(RequiredAction).default([]),
   settings: z.object({ renamed: z.record(z.string(), z.string()).default({}) }).optional(),
-  /** A `data` step whose rewritten rows the older hub reads both ways (it stays rolling), with the reason. */
+  /**
+   * A loosening, so a reviewed one: a `data` step (by id) whose rewritten rows the older hub reads both ways, with why.
+   * It keeps the release rolling only with `because` (who reviewed it and how it was tested).
+   */
   readsBoth: z.record(z.string(), z.string()).default({}),
+  /** This is the first release with update manifests: there is no snapshot before it to compare with. */
+  first: z.boolean().default(false),
   because: z.string().optional(),
 });
 export type Overrides = z.infer<typeof Overrides>;
@@ -120,15 +125,25 @@ export function computeFlags(current: Snapshot, previous: Snapshot | undefined, 
     }
     for (const column of Object.keys(was.columns)) if (!(column in now.columns)) notes.push(`${table}.${column} left the schema; its column and data stay (the migrator keeps retired columns).`);
   }
-  // new data steps since the release before
-  const known = new Set(previous?.steps.map((step) => step.id) ?? []);
-  const added = current.steps.filter((step) => !known.has(step.id));
+  // no release before to compare with fails the release, unless this is said to be the first (never fail open)
+  if (previous === undefined && !overrides.first) problems.push('no snapshot of the release before was found in release/snapshots: the flags can\'t be computed (say `first: true` in release/update only for the first release with manifests)');
+  if (overrides.first && overrides.because === undefined) problems.push('release/update says first without because');
+  // new data steps (or a step at a new revision, which every hub runs again) since the release before
+  const stepKey = (step: { readonly id: string; readonly rev: number }): string => `${step.id}@${String(step.rev)}`;
+  const known = new Set(previous?.steps.map(stepKey) ?? []);
+  const added = current.steps.filter((step) => !known.has(stepKey(step)));
   const destructive = added.filter((step) => step.kind === 'contract' || step.destructive !== undefined).map((step) => {
     if (step.destructive === undefined) problems.push(`data step ${step.id} is a contract step but declares nothing it removes (destructive.what)`);
     return { id: step.id, what: step.destructive?.what ?? step.id, backupRequired: true, ...(step.destructive?.probe === undefined ? {} : { probe: step.destructive.probe }), ...(step.destructive?.keepsCopy === undefined ? {} : { keepsCopy: step.destructive.keepsCopy }) };
   });
+  // removing or rewriting data can't run beside the version before
+  for (const step of destructive) why.push(`Data step ${step.id} removes or rewrites data: ${step.what}`);
+  const readsBoth = Object.keys(overrides.readsBoth);
+  if (readsBoth.length > 0 && overrides.because === undefined) problems.push(`release/update says the older hub reads both shapes for ${readsBoth.join(', ')} without because (a reviewed loosening)`);
+  for (const id of readsBoth) notes.push(`reviewed loosening: ${id} stays rolling because the older hub reads both shapes (${overrides.readsBoth[id] ?? ''})`);
   for (const step of added) {
-    if (step.kind === 'data' && previous !== undefined && overrides.readsBoth[step.id] === undefined) why.push(`Data step ${step.id} rewrites stored rows the version before reads the old way.`);
+    if (step.kind !== 'data' || step.destructive !== undefined || previous === undefined) continue;
+    if (overrides.readsBoth[step.id] === undefined || overrides.because === undefined) why.push(`Data step ${step.id} rewrites stored rows the version before reads the old way.`);
   }
   // the web API: a removed endpoint needs a new generation (or an adapter that keeps it)
   if (previous !== undefined) {
@@ -139,6 +154,10 @@ export function computeFlags(current: Snapshot, previous: Snapshot | undefined, 
   if (previous !== undefined && !current.api.accepts.includes(previous.api.epoch)) refresh = 'required';
   // the link protocol: systems the release before spoke to must still connect
   if (previous !== undefined && (previous.link.max < current.link.min)) why.push(`Systems built for link protocol ${String(previous.link.max)} can't connect to this version.`);
+  // the version before must still read the data once this one has migrated it
+  if (previous !== undefined && current.schema.minReader > previous.schema.epoch) why.push(`The data this version writes needs a reader of generation ${String(current.schema.minReader)}; the version before reads ${String(previous.schema.epoch)}.`);
+  // windows from before the version handshake send no header: a required reload can't reach them
+  if (refresh === 'required' && previous !== undefined) notes.push('frontendRefresh is required: windows from before the version handshake (0.8.2 and earlier) send no x-fnloom-ui and are never told to reload; plan for them.');
   // the epochs only grow
   if (previous !== undefined && current.schema.epoch < previous.schema.epoch) problems.push(`HUB_SCHEMA.epoch went down (${String(previous.schema.epoch)} → ${String(current.schema.epoch)})`);
   // settings that left

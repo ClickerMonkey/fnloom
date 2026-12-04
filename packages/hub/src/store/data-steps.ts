@@ -1,18 +1,30 @@
 /**
  * The hub's data steps: changes to stored rows the migrator can't derive from the schemas, each with its header
- * (core's `DataStepHeader`). Each runs once and is recorded in `_hub` (`hub-meta.ts`), so starts stop rescanning
- * whole tables for work that was done long ago. A store that keeps no bookkeeping (a test double) runs them all.
+ * (core's `DataStepHeader`). Each runs once per revision and is recorded in `_hub` (`hub-meta.ts`) as `<id>@<rev>`, so
+ * starts stop rescanning whole tables for work that was done long ago. A store that keeps no bookkeeping (a test
+ * double) runs them all.
  *
- * Adding one: give it a new, stable id (never reuse one), its kind (`expand` adds and never changes what an older hub
- * reads; `data` rewrites rows; `contract` removes, only in a release after its expand) and the version it ships in, and
- * add it where it runs. A step must be idempotent: a crash before it is recorded runs it again.
+ * Adding one: give it a new, stable id (never reuse one), `rev: 1`, its kind (`expand` adds and never changes what an
+ * older hub reads; `data` rewrites rows; `contract` removes, only in a release after its expand) and the version it
+ * ships in, add its code to `DATA_STEP_SOURCES`, and add it where it runs. A step must be idempotent: a crash before it
+ * is recorded runs it again.
+ *
+ * Changing one: raise its `rev`, so every hub runs it again. A test fingerprints each step's code
+ * (`data-steps.lock.json`) and fails when the code changed and the rev didn't.
+ *
+ * The fn-names migration (`migrate-fn-names.ts`) runs at every start, as it always has: an older hub running on the same
+ * data (an update rolled back, two versions side by side) may write the old names again after it ran.
  */
 import { createHash } from 'node:crypto';
 import type { Logger } from '@ayepi/log';
-import type { DataStepHeader } from '@fnloom/core';
+import type { DataStepHeader, DataStepHeaderInput } from '@fnloom/core';
+import { migrateOldVersions } from '../catalog/versions.ts';
+import { migrateApiServices } from '../link/migrate-api.ts';
+import { migrateLegacyInstances } from '../link/migrate.ts';
+import { migrateWidgets, upgradedWidgetDecl } from '../tables/migrate.ts';
 import { HubMeta, type DataStep } from './hub-meta.ts';
 import type { HubStore } from './index.ts';
-import { FN_NAME_MIGRATION_STEPS, FN_RENAMES, migrateFnNames } from './migrate-fn-names.ts';
+import { migrateFnNames } from './migrate-fn-names.ts';
 
 /**
  * The headers of the hub's data steps, the one list (the release tooling snapshots it, `scripts/release/flags.ts`).
@@ -20,16 +32,30 @@ import { FN_NAME_MIGRATION_STEPS, FN_RENAMES, migrateFnNames } from './migrate-f
  */
 export const HUB_DATA_STEPS = {
   /** Build 5's fn versions and build 7's type versions into the one history table. */
-  fnVersions: { id: 'catalog.fn-versions-history', kind: 'data', since: '0.0.0' },
+  fnVersions: { id: 'catalog.fn-versions-history', rev: 1, kind: 'data', since: '0.0.0' },
   /** Build 8's hub widgets become the widgets system's. */
-  widgets: { id: 'tables.widgets-to-widgets-system', kind: 'data', since: '0.0.0' },
+  widgets: { id: 'tables.widgets-to-widgets-system', rev: 1, kind: 'data', since: '0.0.0' },
   /** Build 1's single-instance system rows onto instances; per-service api instances onto services. */
-  legacyInstances: { id: 'link.legacy-instances', kind: 'data', since: '0.0.0' },
+  legacyInstances: { id: 'link.legacy-instances', rev: 1, kind: 'data', since: '0.0.0' },
+  /** Stored tool calls and renamed fns under their one name: at every start (see above). */
+  fnNames: { id: 'store.fn-names', rev: 1, kind: 'data', since: '0.0.0', everyStart: true },
 } as const satisfies Record<string, DataStepHeader>;
 
-/** Every data step header the hub has, the fn-names migration's with its current id. */
+/** The code each recorded step runs, fingerprinted by the test that checks a changed step raised its rev. */
+export const DATA_STEP_SOURCES: Readonly<Record<string, ReadonlyArray<(...args: never[]) => unknown>>> = {
+  [HUB_DATA_STEPS.fnVersions.id]: [migrateOldVersions],
+  [HUB_DATA_STEPS.widgets.id]: [migrateWidgets, upgradedWidgetDecl],
+  [HUB_DATA_STEPS.legacyInstances.id]: [migrateLegacyInstances, migrateApiServices],
+};
+
+/** A step's code fingerprint: its functions' text, whitespace collapsed (a reformat doesn't count, a change does). */
+export function stepFingerprint(fns: ReadonlyArray<(...args: never[]) => unknown>): string {
+  return createHash('sha256').update(fns.map((fn) => fn.toString().replace(/\s+/g, ' ').trim()).join('\n')).digest('hex').slice(0, 16);
+}
+
+/** Every data step header the hub has. */
 export function hubDataStepHeaders(): DataStepHeader[] {
-  return [HUB_DATA_STEPS.fnVersions, HUB_DATA_STEPS.widgets, fnNamesHeader(), HUB_DATA_STEPS.legacyInstances];
+  return [HUB_DATA_STEPS.fnVersions, HUB_DATA_STEPS.widgets, HUB_DATA_STEPS.fnNames, HUB_DATA_STEPS.legacyInstances];
 }
 
 /** Run data steps against a store: recorded in its `_hub` when it keeps one, else all of them. */
@@ -43,27 +69,13 @@ export async function runDataSteps(store: Pick<HubStore, 'meta'>, log: Logger, s
 }
 
 /** A step from a header and its work. */
-export function dataStep(header: DataStepHeader, run: () => Promise<number>): DataStep {
+export function dataStep(header: DataStepHeaderInput, run: () => Promise<number>): DataStep {
   return { header, run };
 }
 
-/**
- * The id of the one fn-names migration (`migrate-fn-names.ts`): it names the renames and the steps it holds, so adding
- * a rename or a step there makes a new id, and the migration runs once more over the stored names.
- */
-export function fnNamesStepId(renames: ReadonlyMap<string, string> = FN_RENAMES, steps: readonly { readonly name: string }[] = FN_NAME_MIGRATION_STEPS): string {
-  const digest = createHash('sha256').update(JSON.stringify({ renames: [...renames].sort(), steps: steps.map((step) => step.name) })).digest('hex').slice(0, 12);
-  return `store.fn-names.${digest}`;
-}
-
-/** The fn-names migration as a data step (its id changes whenever its renames or steps do). */
-/** The fn-names migration's header. */
-export function fnNamesHeader(): DataStepHeader {
-  return { id: fnNamesStepId(), kind: 'data', since: '0.0.0' };
-}
-
+/** The fn-names migration as a data step, run at every start. */
 export function fnNamesStep(store: HubStore, log: Logger): DataStep {
-  return dataStep(fnNamesHeader(), async () => {
+  return dataStep(HUB_DATA_STEPS.fnNames, async () => {
     const report = await migrateFnNames(store, log);
     return Object.values(report).reduce((sum, n) => sum + n, 0);
   });

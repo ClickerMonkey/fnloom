@@ -5,9 +5,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ReleaseManifest } from '@fnloom/core';
-import { computeFlags, Overrides, snapshot, type Snapshot } from './flags.ts';
-import { nextIndex, readNotes } from './manifest.ts';
-import { newKeyPair, signBytes, verifyBytes } from './sign.ts';
+import { computeFlags, Overrides, previousSnapshot, snapshot, type Snapshot } from './flags.ts';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildManifest, nextIndex, readNotes } from './manifest.ts';
+import { newKeyPair, repositoryOf, signBytes, verifyBytes } from './sign.ts';
 
 const current = snapshot('0.9.0');
 
@@ -48,7 +51,7 @@ describe('computed flags', () => {
     expect(update.rollingWhy).toMatch(/link protocol 0/);
     expect(update.migrations).toEqual([expect.objectContaining({ id: 'link.legacy-instances', kind: 'data' })]);
     // a data step the older hub reads both ways stays rolling
-    const both = computeFlags(current, before((s) => ({ ...s, steps: s.steps.filter((step) => step.id !== 'link.legacy-instances') })), Overrides.parse({ readsBoth: { 'link.legacy-instances': 'The old hub reads both.' } }), { nodeRange: '>=22.21' });
+    const both = computeFlags(current, before((s) => ({ ...s, steps: s.steps.filter((step) => step.id !== 'link.legacy-instances') })), Overrides.parse({ readsBoth: { 'link.legacy-instances': 'The old hub reads both.' }, because: 'Reviewed; tested side by side.' }), { nodeRange: '>=22.21' });
     expect(both.update.rolling).toBe(true);
   });
 
@@ -68,9 +71,14 @@ describe('computed flags', () => {
     expect(computeFlags(current, before(), Overrides.parse({ fromAtLeast: '0.1.0' }), { nodeRange: '>=22.21', fromAtLeast: '0.8.2' }).problems).toEqual([expect.stringContaining('older than the oldest tested')]);
     const settings = computeFlags(current, before((s) => ({ ...s, settings: [...s.settings, 'FNLOOM_GONE', 'FNLOOM_OLD'] })), Overrides.parse({ settings: { renamed: { FNLOOM_OLD: 'FNLOOM_NEW' } } }), { nodeRange: '>=22.21' });
     expect(settings.update.settings).toEqual({ renamed: { FNLOOM_OLD: 'FNLOOM_NEW' }, removed: ['FNLOOM_GONE'] });
-    const contract = computeFlags({ ...current, steps: [...current.steps, { id: 'notes.drop', kind: 'contract', since: '0.9.0' }] }, before(), Overrides.parse({}), { nodeRange: '>=22.21' });
+    const contract = computeFlags({ ...current, steps: [...current.steps, { id: 'notes.drop', rev: 1, kind: 'contract', since: '0.9.0' }] }, before(), Overrides.parse({}), { nodeRange: '>=22.21' });
     expect(contract.problems).toEqual([expect.stringContaining('notes.drop is a contract step but declares nothing it removes')]);
     expect(contract.update.destructive).toEqual([expect.objectContaining({ id: 'notes.drop', backupRequired: true })]);
+    // removing or rewriting data is never rolling
+    expect(contract.update.rolling).toBe(false);
+    expect(contract.update.rollingWhy).toMatch(/notes.drop removes or rewrites data/);
+    const destructive = computeFlags({ ...current, steps: [...current.steps, { id: 'notes.move', rev: 1, kind: 'data', since: '0.9.0', destructive: { what: 'Notes move.' } }] }, before(), Overrides.parse({ readsBoth: { 'notes.move': 'x' }, because: 'y' }), { nodeRange: '>=22.21' });
+    expect(destructive.update.rolling).toBe(false);
     expect(computeFlags({ ...current, schema: { ...current.schema, epoch: 0 } }, before(), Overrides.parse({}), { nodeRange: '>=22.21' }).problems).toEqual([expect.stringContaining('HUB_SCHEMA.epoch went down')]);
     expect(computeFlags(current, before((s) => {
       const runs = s.schema.tables['runs'];
@@ -79,8 +87,27 @@ describe('computed flags', () => {
     }), Overrides.parse({}), { nodeRange: '>=22.21' }).notes).toEqual([expect.stringContaining('runs.retired left the schema')]);
   });
 
-  it('for a first release with nothing before it, need no refresh', () => {
-    expect(computeFlags(current, undefined).update).toMatchObject({ frontendRefresh: 'none', fromAtLeast: '0.9.0', rolling: true });
+  it('fail without a release before them, unless this is the first (reviewed) one, which needs no refresh', () => {
+    expect(computeFlags(current, undefined).problems).toEqual([expect.stringContaining('no snapshot of the release before')]);
+    const first = computeFlags(current, undefined, Overrides.parse({ first: true, because: 'The first release with manifests.' }));
+    expect(first.problems).toEqual([]);
+    expect(first.update).toMatchObject({ frontendRefresh: 'none', fromAtLeast: '0.9.0', rolling: true });
+    expect(computeFlags(current, undefined, Overrides.parse({ first: true })).problems).toEqual([expect.stringContaining('first without because')]);
+  });
+
+  it('are not rolling when the version before can\'t read the data this one leaves, and a reads-both loosening needs a reason', () => {
+    const newer = computeFlags({ ...current, schema: { ...current.schema, epoch: 3, minReader: 3 } }, before((s) => ({ ...s, schema: { ...s.schema, epoch: 2 } })), Overrides.parse({}), { nodeRange: '>=22.21' });
+    expect(newer.update.rolling).toBe(false);
+    expect(newer.update.rollingWhy).toMatch(/needs a reader of generation 3; the version before reads 2/);
+    const unreviewed = computeFlags(current, before((s) => ({ ...s, steps: s.steps.filter((step) => step.id !== 'link.legacy-instances') })), Overrides.parse({ readsBoth: { 'link.legacy-instances': 'It reads both.' } }), { nodeRange: '>=22.21' });
+    expect(unreviewed.problems).toEqual([expect.stringContaining('without because')]);
+    expect(unreviewed.update.rolling).toBe(false);
+    // a step at a new revision runs again everywhere: a rewrite like a new step
+    const rerun = computeFlags(current, before((s) => ({ ...s, steps: s.steps.map((step) => (step.id === 'link.legacy-instances' ? { ...step, rev: 0 } : step)) })), Overrides.parse({}), { nodeRange: '>=22.21' });
+    expect(rerun.update.migrations.map((m) => m.id)).toEqual(['link.legacy-instances']);
+    // a required reload notes the windows from before the handshake
+    const required = computeFlags(current, before((s) => ({ ...s, api: { ...s.api, epoch: -1 } })), Overrides.parse({}), { nodeRange: '>=22.21' });
+    expect(required.notes).toEqual([expect.stringContaining('windows from before the version handshake')]);
   });
 });
 
@@ -114,5 +141,23 @@ describe('signatures', () => {
     expect(verifyBytes(new TextEncoder().encode('{"version":"0.9.1"}'), signature, pair.publicKey)).toBe(false);
     expect(verifyBytes(bytes, signature, other.publicKey)).toBe(false);
     expect(verifyBytes(bytes, 'not a signature', pair.publicKey)).toBe(false);
+  });
+});
+
+describe('release safety', () => {
+  it('never writes a private key inside a repository', () => {
+    expect(repositoryOf(fileURLToPath(new URL('.', import.meta.url)))).toBeDefined();
+    expect(repositoryOf(tmpdir())).toBeUndefined();
+  });
+
+  it('builds no manifest without the packed release', () => {
+    expect(() => buildManifest(join(tmpdir(), `no-release-${String(Date.now())}`))).toThrow(/pack the release first/);
+  });
+
+  it('compares against the real 0.8.2 snapshot', () => {
+    const real = previousSnapshot('0.9.0');
+    expect(real?.version).toBe('0.8.2');
+    expect(real?.schema.tables['runs']?.columns['host']).toBeUndefined();
+    expect(real?.steps).toEqual([]);
   });
 });

@@ -250,6 +250,8 @@ export interface StartOptions {
   readonly signals?: boolean;
   /** The extensions loaded from `FNLOOM_EXTENSIONS` (`extensions/load.ts`), with their capabilities; none when absent. */
   readonly extensions?: HubExtensions;
+  /** Given the hub's intake before any work starts (a parent's hold sent during start applies at once). */
+  readonly onIntake?: (intake: Intake) => void;
 }
 
 /** Start a hub. */

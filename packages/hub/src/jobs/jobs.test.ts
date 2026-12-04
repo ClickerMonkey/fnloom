@@ -142,3 +142,50 @@ describe('one scheduler', () => {
     expect(records.some((record) => record.msg === 'job.failed')).toBe(true);
   });
 });
+
+describe('a stop and holds', () => {
+  it('lets a job that finishes on hold run to the end at a stop, and records it done', async () => {
+    const { a, kv } = twoHubs();
+    let release: () => void = () => undefined;
+    const ran: string[] = [];
+    a.add({ name: 'test.finish', every: 1_000, run: (_signal, info) => new Promise((resolve) => { ran.push(info.key); release = () => { resolve(); }; }) });
+    a.start();
+    for (let i = 0; i < 40 && ran.length === 0; i += 1) await wait(100);
+    const stopping = a.stop(5_000);
+    await wait(200);
+    release();
+    await stopping;
+    expect(await kv.get(`jobs:done:${ran[0] ?? ''}`)).toBe('1');
+  }, 15_000);
+
+  it('never records a job stopped part-way as done: it runs again with its key', async () => {
+    const { a, b, kv } = twoHubs();
+    const seen: Array<{ hub: string; key: string }> = [];
+    a.add({ name: 'test.stuck', every: 1_000, run: (signal, info) => new Promise((resolve) => { seen.push({ hub: 'a', key: info.key }); signal.addEventListener('abort', () => { resolve(); }, { once: true }); }) });
+    a.start();
+    for (let i = 0; i < 40 && seen.length === 0; i += 1) await wait(100);
+    const key = seen[0]?.key ?? '';
+    // it doesn't finish within the stop's limit: stopped through its signal
+    await a.stop(100);
+    expect(await kv.get(`jobs:done:${key}`)).toBeUndefined();
+    b.add({ name: 'test.stuck', every: 60_000, run: (_signal, info) => { seen.push({ hub: 'b', key: info.key }); return Promise.resolve(); } });
+    b.start();
+    for (let i = 0; i < 80 && !seen.some((entry) => entry.hub === 'b' && entry.key === key); i += 1) await wait(100);
+    expect(seen.some((entry) => entry.hub === 'b' && entry.key === key)).toBe(true);
+  }, 20_000);
+
+  it('fires nothing when held before it starts (a standby hub), runs nothing now while held, and keys a firing by its occurrence', async () => {
+    const { a } = twoHubs();
+    const runs: string[] = [];
+    a.add(recording('a', runs));
+    a.hold();
+    a.start();
+    await wait(2_300);
+    expect(runs).toEqual([]);
+    await expect(a.runNow('test.tick')).resolves.toBe(false);
+    a.resume();
+    await wait(2_300);
+    expect(runs.length).toBeGreaterThanOrEqual(1);
+    for (const run of runs) expect(Number(run.split(':').at(-1)) % 1_000).toBe(0);
+  }, 15_000);
+});

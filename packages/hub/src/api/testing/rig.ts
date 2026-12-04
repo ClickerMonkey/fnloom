@@ -253,7 +253,7 @@ export function fakeServices(fakes: Fakes = {}): Pick<HubServices, ModuleKey> {
     }),
     execution: group('execution', keysOf<HubServices['execution']>({ runs: true, agents: true, llm: true, limits: true, ledger: true, policies: true, handlers: true, providers: true, compaction: true, intake: true }), {
       // a stopping hub holds its queues first: the fake takes no work anyway
-      intake: { hold: () => undefined, resume: () => undefined, held: () => false },
+      intake: { hold: () => undefined, resume: () => undefined, held: () => false, activate: () => Promise.resolve() },
       ...fakes.execution,
     }),
     chat: group('chat', keysOf<HubServices['chat']>({

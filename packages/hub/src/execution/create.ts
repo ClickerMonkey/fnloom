@@ -89,6 +89,8 @@ export interface ExecutionInput extends ExecutionDeps, Pick<AgentLoopDeps, 'enri
   readonly modelHooks?: ModelCallHooks | undefined;
   /** Run ownership with whether a hub is alive (`updates/ownership.ts`); absent: one hub, as in tests. */
   readonly host?: (RunHosts & { alive(boot: string): Promise<boolean>; readonly lease: number }) | undefined;
+  /** Started beside another hub (`FNLOOM_HANDOVER=standby`): no leasing and no restart recovery until `intake.activate()`. */
+  readonly standby?: boolean | undefined;
   /** Events other hubs on the same data published (`bus/relay.ts`): their runs settling wake this hub's waits. */
   readonly remoteBus?: Pick<EventBus, 'subscribe'> | undefined;
 }
@@ -146,6 +148,10 @@ export function createExecution(input: ExecutionInput): ExecutionModule {
   const relay = new ChildRelay(input);
   const stops: Array<() => void> = [];
   const host = input.host;
+  /** Whether restart recovery ran (at start, or at activation for a standby hub). */
+  let recovered = false;
+  // a standby hub leases nothing until it is activated
+  if (input.standby === true) queues.hold();
   /**
    * Several hubs on the same data: runs of a hub that went away (no word from it for a lease) are taken over, as a
    * start would: its waiting agent runs re-armed, its hub runs and the runs of systems connected here sent again.
@@ -189,22 +195,14 @@ export function createExecution(input: ExecutionInput): ExecutionModule {
         void agents.reportBack(run, settled).catch((error: unknown) => { input.log.error('agent.report-back-failed', { run: run.id, error: messageOf(error) }); });
       }));
       stops.push(relay.start(), input.bus.subscribe('system.status', ({ system, status }) => {
-        if (status !== 'connected') return;
+        // a standby hub sends nothing again until it is activated (the hub it stands beside still runs them)
+        if (status !== 'connected' || !recovered) return;
         void runs.resend(system).catch((error: unknown) => { input.log.error('run.resend-failed', { system, error: messageOf(error) }); });
       }));
-      await agents.recover();
-      await runs.resend(HUB_SYSTEM);
-      await runs.watchDeadlines();
-      if (host !== undefined) {
-        // a run this hub waits on may settle on another hub: its event wakes the wait, and a slow poll backs it up
-        if (input.remoteBus !== undefined) {
-          stops.push(input.remoteBus.subscribe('run.update', ({ run }) => { void runs.checkWaiter(run).catch(() => undefined); }));
-        }
-        const waiters = setInterval(() => { void runs.checkWaiters().catch((error: unknown) => { input.log.warn('run.waiters.check-failed', { error: messageOf(error) }); }); }, WAITER_CHECK);
-        waiters.unref();
-        const sweep = setInterval(() => { void takeOver().catch((error: unknown) => { input.log.warn('run.take-over.failed', { error: messageOf(error) }); }); }, host.lease);
-        sweep.unref();
-        stops.push(() => { clearInterval(waiters); clearInterval(sweep); });
+      if (input.standby === true) {
+        input.log.info('execution.standby', {});
+      } else {
+        await recover();
       }
       input.log.info('execution.started', {});
     },
@@ -214,8 +212,41 @@ export function createExecution(input: ExecutionInput): ExecutionModule {
       await queues.stop();
       input.log.info('execution.stopped', {});
     },
-    intake: { hold: () => { queues.hold(); }, resume: () => { queues.resume(); }, held: () => queues.held },
+    intake: {
+      hold: () => { queues.hold(); },
+      resume: () => { queues.resume(); },
+      held: () => queues.held,
+      activate: async () => {
+        queues.resume();
+        if (!recovered) await recover();
+      },
+    },
   };
+
+  /**
+   * Restart recovery: re-arm waiting agent runs, send the hub's own runs again, watch deadlines, and (several hubs) wake
+   * waits on other hubs' runs and take over a gone hub's runs. At start, or for a standby hub when it is activated (the
+   * hub it stood beside has drained), never before: a standby hub must not pick up runs another hub still runs.
+   */
+  async function recover(): Promise<void> {
+    if (recovered) return;
+    recovered = true;
+    await agents.recover();
+    await runs.resend(HUB_SYSTEM);
+    await runs.watchDeadlines();
+    if (host !== undefined) {
+      // a run this hub waits on may settle on another hub: its event wakes the wait, and a slow poll backs it up
+      if (input.remoteBus !== undefined) {
+        stops.push(input.remoteBus.subscribe('run.update', ({ run }) => { void runs.checkWaiter(run).catch(() => undefined); }));
+      }
+      const waiters = setInterval(() => { void runs.checkWaiters().catch((error: unknown) => { input.log.warn('run.waiters.check-failed', { error: messageOf(error) }); }); }, WAITER_CHECK);
+      waiters.unref();
+      const sweep = setInterval(() => { void takeOver().catch((error: unknown) => { input.log.warn('run.take-over.failed', { error: messageOf(error) }); }); }, host.lease);
+      sweep.unref();
+      stops.push(() => { clearInterval(waiters); clearInterval(sweep); });
+    }
+    input.log.info('execution.recovered', {});
+  }
 }
 
 /** The slice of the hub link execution serves: the same endpoint objects, so its types are the spec's. */
@@ -348,6 +379,7 @@ export function executionModule(options: {
       llm: options.llm?.(hub) ?? { stored: new JoinedProviderSource([storedProviders(hub, hubActor), systemProviders(hub)]) },
       // several hubs on the same data: runs carry this hub's boot, and recovery takes only its own or a gone hub's
       host: hubHost,
+      standby: hub.settings.updatesEnv.FNLOOM_HANDOVER === 'standby',
       remoteBus,
     });
     options.hubFns?.(module, hub, extensionFns);

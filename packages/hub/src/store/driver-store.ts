@@ -22,7 +22,7 @@ import { SqlListQueries, type ListQueries } from './lists.ts';
 import { createAuxTable } from './auxTables.ts';
 import type { HubMetaPort } from './hub-meta.ts';
 
-/** The `_hub` rows on a driver's connection; the table is made the first time it is used (before `migrate`, for the start's checks). */
+/** The `_hub` rows on a driver's connection: reads never make the table (a missing one reads as empty); the first write does. */
 class DriverHubMeta implements HubMetaPort {
   readonly #scope: Scope;
   readonly #sql: StoreSql;
@@ -33,13 +33,19 @@ class DriverHubMeta implements HubMetaPort {
     this.#sql = sql;
   }
 
+  /** Whether the table exists, without making it: a start that is refused (data too new) changes nothing. */
+  async #exists(): Promise<boolean> {
+    if (this.#ready !== undefined) return true;
+    return (await this.#sql.columns(this.#scope.db, '_hub')).size > 0;
+  }
+
   #ensure(): Promise<void> {
     this.#ready ??= createAuxTable(this.#scope.db, '_hub', this.#sql).catch((error: unknown) => { this.#ready = undefined; throw error; });
     return this.#ready;
   }
 
   async get(key: string): Promise<string | undefined> {
-    await this.#ensure();
+    if (!await this.#exists()) return undefined;
     const row = await this.#scope.db.selectFrom('_hub').select('value').where('key', '=', key).executeTakeFirst();
     return row?.value;
   }
@@ -50,7 +56,7 @@ class DriverHubMeta implements HubMetaPort {
   }
 
   async list(prefix: string): Promise<ReadonlyArray<{ key: string; value: string }>> {
-    await this.#ensure();
+    if (!await this.#exists()) return [];
     // a range on the key, not `like` (a prefix may hold `_` or `%`)
     const rows = await this.#scope.db.selectFrom('_hub').select(['key', 'value']).where('key', '>=', prefix).where('key', '<', `${prefix}￿`).orderBy('key').execute();
     return rows.filter((row) => row.key.startsWith(prefix));
