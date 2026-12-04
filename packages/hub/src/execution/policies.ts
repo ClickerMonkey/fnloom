@@ -13,7 +13,7 @@
  */
 import {
   mintId, OWN_TAG, READ_TAG, type ActorId, type ActorKind, type ActorMatch, type Approval, type ApprovalId, type Approver, type FnMatch, type FnRecord, type Policy, type PolicyDecision, type QualifiedName,
-  type Json, type Remember, type Run, type SessionId, type Verdict, problemLine,
+  type Json, type Remember, type Run, type RunId, type SessionId, type Verdict, problemLine,
 } from '@fnloom/core';
 import { reject } from '@ayepi/core';
 import { invalidArgs } from './runs.ts';
@@ -21,7 +21,7 @@ import { HUB_SYSTEM } from '../catalog/availability.ts';
 import { messageOf } from './errors.ts';
 import { AGENT_KIND, type PolicyEngine, type RunDecision } from './index.ts';
 import type { ExecutionDeps } from './ports.ts';
-import { allRows, rows } from '../store/rows.ts';
+import { allRows, PAGE, rows } from '../store/rows.ts';
 
 /**
  * With no matching policy: `read` fns (tagged, or whose effects say they only read, as a saved read query's do) and
@@ -333,11 +333,19 @@ export class HubPolicyEngine implements PolicyEngine {
    */
   async #rememberedForSession(fn: QualifiedName, actor: ActorId, session: SessionId): Promise<RunDecision | undefined> {
     const { store } = this.#deps;
-    for await (const approval of rows(store.table('approvals'), { where: { fn, status: { in: ['approved', 'denied'] } }, order: [['createdAt', 'desc']] })) {
+    // from the session's runs by this actor (indexed by session), never every answer ever given about the fn: this runs
+    // before each run of a fn a policy asks about, and a fn's answers grow with every chat it was used in
+    const runs: RunId[] = [];
+    for await (const run of rows(store.table('runs'), { where: { session, actor } })) runs.push(run.id);
+    const answered: Approval[] = [];
+    for (let at = 0; at < runs.length; at += PAGE) {
+      answered.push(...await allRows(store.table('approvals'), { where: { run: { in: runs.slice(at, at + PAGE) }, fn, status: { in: ['approved', 'denied'] } } }));
+    }
+    // the latest answer first (equal times by id, as the store orders them)
+    answered.sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const approval of answered) {
       const last = approval.decisions.at(-1);
       if (last?.remember !== 'session') continue;
-      const run = await store.table('runs').get(approval.run);
-      if (run?.session !== session || run.actor !== actor) continue;
       return last.approve ? { effect: 'allow' } : { effect: 'deny', reason: 'refused earlier in this session' };
     }
     return undefined;

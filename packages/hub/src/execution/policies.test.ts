@@ -1,7 +1,8 @@
 import { fn, g } from '@fnloom/sdk';
 import { ActorId, OWN_TAG, PolicyId, QualifiedName, RunId, SystemName, TurnId, type FnRecord, type Policy, type RunSettled } from '@fnloom/core';
 import { describe, expect, it } from 'vitest';
-import { RecordingBus, testStore, memoryLog, settle } from '../testing.ts';
+import { ApprovalId, SessionId } from '@fnloom/core';
+import { ReadCountingStore, RecordingBus, testStore, memoryLog, settle } from '../testing.ts';
 import { RunDeciders } from './deciders.ts';
 import type { RunInput } from './index.ts';
 import { choosePolicy, globMatches, HubPolicyEngine, subjectRank, targetRank, type ActorFacts } from './policies.ts';
@@ -92,7 +93,7 @@ describe('matching', () => {
 
 describe('the policy engine', () => {
   async function engine() {
-    const store = await testStore();
+    const store = new ReadCountingStore(await testStore());
     const bus = new RecordingBus();
     const { log } = memoryLog();
     let i = 0;
@@ -178,6 +179,22 @@ describe('the policy engine', () => {
     if (asked.effect !== 'ask') throw new Error('expected ask');
     await policies.answer(asked.approval.id, { by: ALICE, approve: false, remember: 'session' });
     expect(await policies.decide({ ...ask, fn: write.name })).toEqual({ effect: 'deny', reason: 'refused earlier in this session' });
+  });
+
+  it('finds a "for this session" answer among the chat\'s own runs, never reading every answer the fn ever had', async () => {
+    const { policies, store } = await engine();
+    await store.table('runs').insert(runRow(write));
+    // 1 500 answers about the fn in other chats, each remembered for its own session
+    const elsewhere = Array.from({ length: 1_500 }, (_, i) => ({ ...runRow(write), id: RunId.parse(`run_other${i}`), root: RunId.parse(`run_other${i}`), session: SessionId.parse(`ses_other${i}`), createdAt: i }));
+    await store.table('runs').putAll(elsewhere);
+    await store.table('approvals').putAll(elsewhere.map((run, i) => ({
+      id: ApprovalId.parse(`apr_other${i}`), run: run.id, fn: write.name, approver: { by: 'turn-user' as const }, status: 'approved' as const,
+      decisions: [{ by: ALICE, approve: true, remember: 'session' as const, at: i }], createdAt: i,
+    })));
+    store.reset();
+    expect(await policies.decide({ ...ask, fn: write.name })).toMatchObject({ effect: 'ask' });
+    expect(store.read('approvals')).toBe(0);
+    expect(store.read('runs')).toBeLessThan(5);
   });
 
   it('needs a quorum for a group approver and denies on the first refusal', async () => {
