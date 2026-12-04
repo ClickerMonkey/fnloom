@@ -1,0 +1,200 @@
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { gzipSync } from 'node:zlib';
+import type { ReleaseManifest } from '@fnloom/core';
+import { describe, expect, it } from 'vitest';
+import { checkFeed } from './feed.ts';
+import { signatureProblem, signedByAny, trustedKeys, type TrustedKey } from './keys.ts';
+import { damage, isVerified, readCurrent, runtimeLaunch, stageRuntime, writeCurrent } from './stage.ts';
+import { packTarGz, unpackTarGz } from './tar.ts';
+import { loadControlKey, loadControlPublicKey, mintToken, verifyToken } from './tokens.ts';
+import { callControl, controlAddress, ControlError, serveControl } from './wire.ts';
+
+const temp = (name: string): string => mkdtempSync(join(tmpdir(), `fnloom-${name}-`));
+
+/** A test release key (never a real one). */
+function testKey(keyId = 'test-key'): { key: TrustedKey; sign: (bytes: Buffer) => string } {
+  const pair = generateKeyPairSync('ed25519');
+  return {
+    key: { keyId, publicKey: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString() },
+    sign: (bytes) => sign(null, bytes, pair.privateKey).toString('base64'),
+  };
+}
+
+describe('release keys', () => {
+  it('trusts only a known, current, unrevoked key with a right signature', () => {
+    const { key, sign: signIt } = testKey();
+    const bytes = Buffer.from('manifest');
+    const sig = signIt(bytes);
+    expect(signatureProblem(bytes, sig, 'test-key', [key], { now: 1 })).toBeUndefined();
+    expect(signatureProblem(Buffer.from('changed'), sig, 'test-key', [key], { now: 1 })).toBe('the signature is wrong');
+    expect(signatureProblem(bytes, sig, 'other', [key], { now: 1 })).toContain("isn't one");
+    expect(signatureProblem(bytes, sig, 'test-key', [key], { now: 1, revoked: ['test-key'] })).toContain('revoked');
+    expect(signatureProblem(bytes, sig, 'test-key', [{ ...key, notAfter: 0 }], { now: 1 })).toContain('no longer');
+    expect(signatureProblem(bytes, 'garbage', 'test-key', [{ ...key, publicKey: 'nope' }], { now: 1 })).toBe('the signature is wrong');
+    expect(signedByAny(bytes, sig, [key], { now: 1 })).toBe('test-key');
+  });
+
+  it('reads extra keys from a file and trusts no fnloom key until one is made', () => {
+    expect(trustedKeys('')).toEqual([]);
+    const dir = temp('keys');
+    const { key } = testKey();
+    writeFileSync(join(dir, 'keys.json'), JSON.stringify([key]));
+    expect(trustedKeys(join(dir, 'keys.json'))).toEqual([key]);
+  });
+});
+
+describe('tar', () => {
+  it('packs and unpacks a folder, long names included', () => {
+    const src = temp('tar-src');
+    const long = 'a'.repeat(60);
+    mkdirSync(join(src, long, long), { recursive: true });
+    writeFileSync(join(src, long, long, 'file.txt'), 'deep');
+    writeFileSync(join(src, 'run.sh'), '#!/bin/sh', { mode: 0o755 });
+    const out = temp('tar-out');
+    expect(unpackTarGz(packTarGz(src), out)).toBe(2);
+    expect(readFileSync(join(out, long, long, 'file.txt'), 'utf8')).toBe('deep');
+  });
+
+  it('refuses entries outside the folder and links', () => {
+    const header = (name: string, type: string): Buffer => {
+      const block = Buffer.alloc(512);
+      block.write(name, 0);
+      block.write('0000644\0', 100);
+      block.write('00000000000\0', 124);
+      block.write(type, 156);
+      return Buffer.concat([block, Buffer.alloc(1024)]);
+    };
+    expect(() => unpackTarGz(gzipSync(header('../evil.txt', '0')), temp('tar-bad'))).toThrow('outside');
+    expect(() => unpackTarGz(gzipSync(header('link', '2')), temp('tar-link'))).toThrow('not allowed');
+  });
+});
+
+describe('capability tokens', () => {
+  it('mints with the shared control key and checks signature and expiry', () => {
+    const data = temp('tokens');
+    const { privateKey } = loadControlKey(data);
+    expect(loadControlKey(data).publicKey.export({ type: 'spki', format: 'pem' })).toEqual(loadControlPublicKey(data).export({ type: 'spki', format: 'pem' }));
+    const token = mintToken(privateKey, { update: 'u1', caps: ['read', 'backup'], iat: 1, exp: 100 });
+    const ok = verifyToken(loadControlPublicKey(data), token, 50);
+    expect(ok.ok && ok.claims.caps).toEqual(['read', 'backup']);
+    expect(verifyToken(loadControlPublicKey(data), token, 100)).toEqual({ ok: false, why: 'the token has expired' });
+    expect(verifyToken(loadControlKey(temp('other')).publicKey, token, 50).ok).toBe(false);
+    expect(verifyToken(loadControlPublicKey(data), 'nope', 50)).toEqual({ ok: false, why: 'not a token' });
+    const [body] = token.split('.');
+    const forged = `${Buffer.from(JSON.stringify({ v: 1, update: 'u1', caps: ['db.write'], iat: 1, exp: 100 })).toString('base64url')}.${token.split('.')[1] ?? ''}`;
+    expect(body).toBeDefined();
+    expect(verifyToken(loadControlPublicKey(data), forged, 50).ok).toBe(false);
+  });
+});
+
+describe('the control wire', () => {
+  it('answers one JSON line per request, refusing what is not a request', async () => {
+    const data = temp('wire');
+    const server = await serveControl(controlAddress(data, 'test'), (request) => Promise.resolve(
+      request.command === 'boom' ? { id: request.id, ok: false, error: { code: 'NO', message: 'refused' } } : { id: request.id, ok: true, result: { echo: request.args } },
+    ));
+    try {
+      await expect(callControl(server.address, { id: '1', token: 't', command: 'echo', args: { a: 1 } })).resolves.toEqual({ echo: { a: 1 } });
+      await expect(callControl(server.address, { id: '2', token: 't', command: 'boom' })).rejects.toThrow('refused');
+      await expect(callControl(server.address, { id: '3', token: '', command: 'x' })).rejects.toBeInstanceOf(ControlError);
+    } finally {
+      await server.close();
+    }
+    await expect(callControl(server.address, { id: '4', token: 't', command: 'echo' }, 2_000)).rejects.toThrow();
+    expect(controlAddress('/data', 'hub', 'win32')).toMatch(/^\\\\\.\\pipe\\fnloom-hub-/);
+    expect(controlAddress('/d', 'hub', 'linux')).toMatch(/run[\\/]hub-.*\.sock$/);
+    expect(controlAddress(`/${'x'.repeat(120)}`, 'hub', 'linux')).toContain('fnloom-hub-');
+  });
+});
+
+/** A test feed in a folder: a channel index and manifests, signed with a test key. */
+function feedFolder(versions: ReadonlyArray<{ version: string; artifacts?: ReleaseManifest['artifacts'] }>, signer = testKey()): { base: string; key: TrustedKey; dir: string } {
+  const dir = temp('feed');
+  const write = (path: string, bytes: Buffer): void => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, bytes); writeFileSync(`${path}.sig`, signer.sign(bytes)); };
+  for (const { version, artifacts = [] } of versions) {
+    const manifest = {
+      format: 1, product: 'fnloom', version, channel: 'stable', date: '2026-12-04T00:00:00Z', keyId: signer.key.keyId, notes: { title: `fnloom ${version}` },
+      update: { fromAtLeast: '0.0.1', rolling: true, frontendRefresh: 'soft', apiEpoch: 1, apiAccepts: [1], schema: { epoch: 1, readsFrom: 1, minReader: 1 }, systems: { protocol: { min: 1, max: 2 } }, runtime: { nodeRange: '>=22' } },
+      artifacts,
+    };
+    write(join(dir, 'releases', version, 'manifest.json'), Buffer.from(JSON.stringify(manifest)));
+  }
+  const latest = versions.at(-1)?.version ?? '0.0.1';
+  const index = { format: 1, channel: 'stable', latest, versions: versions.map(({ version }) => ({ version, date: '2026-12-04', fromAtLeast: '0.0.1', rolling: true, frontendRefresh: 'soft', destructive: false, actions: 0, title: version })), generatedAt: '2026-12-04' };
+  write(join(dir, 'channels', 'stable.json'), Buffer.from(JSON.stringify(index)));
+  return { base: pathToFileURL(dir).href, key: signer.key, dir };
+}
+
+describe('the feed', () => {
+  it('finds a newer version, verifying the index and every manifest on the path', async () => {
+    const feed = feedFolder([{ version: '1.0.0' }, { version: '1.1.0' }, { version: '1.2.0-beta.1' }, { version: '1.2.0' }]);
+    const result = await checkFeed({ baseUrl: feed.base, keys: [feed.key], version: '1.0.0', channel: 'stable', now: 1 });
+    expect(result.found?.combined.versions).toEqual(['1.1.0', '1.2.0']);
+    expect(result.found?.manifests[0]?.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect((await checkFeed({ baseUrl: feed.base, keys: [feed.key], version: '1.2.0', channel: 'stable', now: 1 })).found).toBeUndefined();
+  });
+
+  it('refuses an index or a manifest with a bad signature', async () => {
+    const feed = feedFolder([{ version: '1.1.0' }]);
+    await expect(checkFeed({ baseUrl: feed.base, keys: [testKey().key], version: '1.0.0', channel: 'stable', now: 1 })).rejects.toThrow("can't be trusted");
+    writeFileSync(join(feed.dir, 'releases', '1.1.0', 'manifest.json.sig'), testKey().sign(Buffer.from('x')));
+    await expect(checkFeed({ baseUrl: feed.base, keys: [feed.key], version: '1.0.0', channel: 'stable', now: 1 })).rejects.toThrow('the signature is wrong');
+  });
+
+  it('fetches over http with a plain user agent and says what failed', async () => {
+    const seen: string[] = [];
+    const fetcher = (url: string, init: { headers: Record<string, string> }): Promise<Response> => { seen.push(init.headers['user-agent'] ?? ''); return Promise.resolve(new Response('', { status: url.endsWith('.json') ? 500 : 200 })); };
+    await expect(checkFeed({ baseUrl: 'https://example.test/updates/v1/', keys: [], version: '1.0.0', channel: 'stable', now: 1, fetch: fetcher })).rejects.toThrow('answered 500');
+    expect(seen).toEqual(['fnloom-hub/1.0.0']);
+  });
+});
+
+describe('staging a runtime', () => {
+  const bundle = (version: string): Buffer => {
+    const dir = temp('bundle');
+    writeFileSync(join(dir, 'runtime.json'), JSON.stringify({ format: 1, version, hub: ['{root}/hub.mjs'], node: 'bin/node', web: 'web', env: { A: '1' } }));
+    writeFileSync(join(dir, 'hub.mjs'), '');
+    return packTarGz(dir);
+  };
+  const artifactOf = (bytes: Buffer, url: string) => ({
+    id: 'runtime-x', name: 'r.tar.gz', url, mirrors: [], size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'), sha512: createHash('sha512').update(bytes).digest('base64'),
+  });
+
+  it('downloads, checks, unpacks and marks a runtime verified, and resolves how to start it', async () => {
+    const data = temp('stage');
+    const bytes = bundle('2.0.0');
+    const file = join(temp('dl'), 'r.tar.gz');
+    writeFileSync(file, bytes);
+    const path = await stageRuntime({ data, version: '2.0.0', artifact: artifactOf(bytes, pathToFileURL(file).href), manifestSha256: 'm', hubVersion: '1.0.0' });
+    expect(isVerified(path, 'm')).toBe(true);
+    expect(isVerified(path, 'other')).toBe(false);
+    // already staged: used as it is
+    expect(await stageRuntime({ data, version: '2.0.0', artifact: artifactOf(bytes, 'file:///nowhere'), manifestSha256: 'm', hubVersion: '1.0.0' })).toBe(path);
+    const launch = runtimeLaunch(path);
+    expect(launch.args).toEqual([`${path}/hub.mjs`]);
+    expect(launch.node).toBe(join(path, 'bin', 'node'));
+    expect(launch.env).toEqual({ A: '1' });
+    writeCurrent(data, { version: '2.0.0', path, manifestSha256: 'm', since: 1 });
+    expect(readCurrent(data)?.version).toBe('2.0.0');
+    expect(readCurrent(temp('none'))).toBeUndefined();
+  });
+
+  it('refuses a damaged download, a bundle for another version, and leaves nothing behind', async () => {
+    const data = temp('stage-bad');
+    const bytes = bundle('2.0.0');
+    const file = join(temp('dl'), 'r.tar.gz');
+    writeFileSync(file, bytes);
+    const artifact = artifactOf(bytes, pathToFileURL(file).href);
+    await expect(stageRuntime({ data, version: '2.0.0', artifact: { ...artifact, sha512: 'wrong', size: undefined }, manifestSha256: 'm', hubVersion: '1' })).rejects.toThrow('damaged');
+    await expect(stageRuntime({ data, version: '3.0.0', artifact, manifestSha256: 'm', hubVersion: '1' })).rejects.toThrow('is for 2.0.0');
+    expect(existsSync(join(data, 'runtimes', '3.0.0'))).toBe(false);
+    expect(damage(bytes, { ...artifact, sha512: undefined, sha256: undefined })).toContain('no hash');
+    expect(damage(bytes, { ...artifact, size: 1 })).toContain('size');
+    expect(damage(bytes, { ...artifact, sha512: undefined, sha256: 'x' })).toContain('checksum');
+  });
+});

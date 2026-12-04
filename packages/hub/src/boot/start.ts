@@ -31,6 +31,8 @@ import { HubMeta } from '../store/hub-meta.ts';
 import { backupBeforeMigrate } from '../updates/backup.ts';
 import { HubHost, NamedLeases } from '../updates/ownership.ts';
 import { hubUiInfo } from '../updates/version.ts';
+import { UpdateService } from '../updates/service.ts';
+import { QueueView } from '../execution/queue-view.ts';
 import { existsSync } from 'node:fs';
 import { Marketplace, publicIndexSource } from '../marketplace/index.ts';
 import { createTelemetry } from '../telemetry/index.ts';
@@ -238,6 +240,37 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
         log.info('hub.activated', {});
       },
     };
+    // updates: finding new versions, checking them, and this hub's end of the update control channel
+    const { updatesEnv } = settings;
+    const updates = new UpdateService({
+      store, log, clock, data: settings.hubEnv.FNLOOM_DATA, version: HUB_INFO.version, boot: hubHost.boot, intake,
+      settings: {
+        baseUrl: updatesEnv.FNLOOM_UPDATES_URL, keysFile: updatesEnv.FNLOOM_UPDATES_KEYS, checkEvery: updatesEnv.FNLOOM_UPDATE_CHECK_EVERY, drainSoft: updatesEnv.FNLOOM_UPDATE_DRAIN,
+        holdFor: updatesEnv.FNLOOM_UPDATE_HOLD, controlPath: updatesEnv.FNLOOM_CONTROL_PATH, launcher: updatesEnv.FNLOOM_LAUNCHER_CONTROL,
+      },
+      notify: (input) => hub.chat.notifications.notify(input),
+      checkType: (type, value) => hub.catalog.check(HUB_SYSTEM, type, value),
+      cancelRun: (run, by) => hub.execution.runs.cancel(run, by),
+      // the queue view, when execution has one (the update panel's model calls)
+      queue: async () => {
+        const execution: object = hub.execution;
+        return 'queueView' in execution && execution.queueView instanceof QueueView ? execution.queueView.summary() : { leased: 0, byType: {} };
+      },
+      backup: store.backup === undefined ? undefined : (file) => store.backup?.(file) ?? Promise.resolve(false),
+      facts: async () => {
+        const facts = await meta?.facts();
+        const systems = await hub.store.table('systems').find({ limit: 500 });
+        return {
+          hub: {
+            version: HUB_INFO.version, ...(facts?.schema === undefined ? {} : { epoch: facts.schema.epoch }), steps: (facts?.steps ?? []).map((step) => step.id),
+            driver: settings.extensionsEnv.FNLOOM_STORE, node: process.versions.node, platform: process.platform, arch: process.arch, launcher: false,
+          },
+          systems: systems.items.map((system) => ({ name: system.name, version: system.version, source: 'unknown' as const, connected: system.status === 'connected', calls: [], capabilities: [] })),
+          extensions: extensions.loaded.map((one) => ({ name: one.extension.name, version: one.extension.version })),
+        };
+      },
+    });
+    jobs.add({ name: 'update.check', every: updatesEnv.FNLOOM_UPDATE_CHECK_EVERY, run: () => updates.check() });
     // a standby hub (started beside another) takes no work until it is activated
     if (standby) { intake.hold(); log.info('hub.standby', {}); }
     let stopRelay: (() => void) | undefined;
@@ -308,6 +341,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     const linkHost = createPluginHost(link, { onError });
     let port = options.port ?? settings.hubEnv.FNLOOM_PORT;
     let certCheck: NodeJS.Timeout | undefined;
+    let firstCheck: NodeJS.Timeout | undefined;
     const work = moduleHooks(built, 'work');
     const links = moduleHooks(built, 'links');
     const installed = moduleHooks(built, 'installed');
@@ -331,7 +365,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
         name: COMPONENTS.plugins, deps: [COMPONENTS.store],
         up: async () => {
           const views = (): ReturnType<typeof extensionViews> => extensionViews(extensions.loaded, capabilities);
-          for (const plugin of webPlugins(hub, { secret: keys.jwtSecret, sockets: web.ws, extensions: views, keySignIns: new KeySignIns(added.keySignIns, has) })) { await webHost.install(plugin); }
+          for (const plugin of webPlugins(hub, { secret: keys.jwtSecret, sockets: web.ws, extensions: views, keySignIns: new KeySignIns(added.keySignIns, has), updates: () => updates })) { await webHost.install(plugin); }
           // extensions' web API slices, merged into the same spec (and its docs)
           for (const plugin of added.apiSlices) { await webHost.install(plugin); }
           for (const plugin of built.flatMap((m) => m.linkPlugins ?? [])) { await linkHost.install(plugin); }
@@ -349,6 +383,10 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
           if (options.preHost !== true) await hubHost.start(port);
           stopRelay = relay.start();
           jobs.start();
+          await updates.start();
+          // the first check a little after the start, then the job's schedule
+          firstCheck = setTimeout(() => { void updates.check(); }, 120_000);
+          firstCheck.unref();
           for (const exporter of added.exporters) { await exporter.start(telemetry); }
           api.https.listening(port);
           // a new Wi-Fi or Tailscale address needs a certificate that names it
@@ -363,6 +401,8 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
             try { await exporter.stop?.(); } catch (error) { log.warn('telemetry.exporter.stop.failed', { exporter: exporter.name }, error); }
           }
           clearInterval(certCheck);
+          clearTimeout(firstCheck);
+          await updates.stop();
           front.stopAccepting();
         },
         post: () => front.close(),

@@ -19,6 +19,7 @@ import { InboxStore } from '../state/inbox.ts';
 import { LayoutStore } from '../state/layout.ts';
 import { BrowserPush, PushStore, SERVICE_WORKERS } from '../state/push.ts';
 import { HttpsStore } from '../state/https.ts';
+import { UpdatesStore } from '../state/updates.ts';
 import { BrowserInstall, InstallStore } from '../state/install.ts';
 import { windowStorageChanges } from '../state/persisted.ts';
 import { cookieMark, SessionStore } from '../state/session.ts';
@@ -121,5 +122,6 @@ export function createStores(win: Window): Stores {
     push: new PushStore(api.notifications, new BrowserPush(win, import.meta.env.DEV ? SERVICE_WORKERS.source : SERVICE_WORKERS.built), () => win.navigator.userAgent),
     install: new InstallStore(new BrowserInstall(win)),
     https: new HttpsStore(api.https),
+    updates: new UpdatesStore(api.updates),
   };
 }

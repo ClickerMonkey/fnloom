@@ -15,6 +15,7 @@ import { AccountStore } from '../state/account.ts';
 import { ConnectionStore } from '../state/connection.ts';
 import { PushStore, type PushKeys, type PushPlatform } from '../state/push.ts';
 import { HttpsStore } from '../state/https.ts';
+import { UpdatesStore } from '../state/updates.ts';
 import { InstallStore, type InstallPlatform, type InstallPrompt } from '../state/install.ts';
 import { InboxStore } from '../state/inbox.ts';
 import { LayoutStore } from '../state/layout.ts';
@@ -167,6 +168,17 @@ export function fakeApi() {
       outsideImages: fakeCaller<'outsideImages'>(() => Promise.resolve({ value: 'ask' as const })),
       setOutsideImages: fakeCaller<'setOutsideImages'>(({ value }) => Promise.resolve({ value, setBy: tokens().user.id, updatedAt: 1 })),
     },
+    updates: {
+      updates: fakeCaller<'updates'>(() => Promise.resolve(UPDATES_VIEW)),
+      checkUpdates: fakeCaller<'checkUpdates'>(() => Promise.resolve(UPDATES_VIEW)),
+      setUpdateSettings: fakeCaller<'setUpdateSettings'>((change) => Promise.resolve({ ...UPDATES_VIEW, settings: { check: change?.check ?? true, autoInstall: change?.autoInstall ?? false, channel: change?.channel ?? 'stable' } })),
+      checkCompatibility: fakeCaller<'checkCompatibility'>(() => Promise.resolve(UPDATES_VIEW)),
+      installUpdate: fakeCaller<'installUpdate'>(() => Promise.resolve(UPDATES_VIEW)),
+      answerUpdateAsk: fakeCaller<'answerUpdateAsk'>(() => Promise.resolve(UPDATES_VIEW)),
+      stopUpdateWork: fakeCaller<'stopUpdateWork'>(() => Promise.resolve(UPDATES_VIEW)),
+      updateActionDone: fakeCaller<'updateActionDone'>(() => Promise.resolve(UPDATES_VIEW)),
+      rollbackUpdate: fakeCaller<'rollbackUpdate'>(() => Promise.resolve(UPDATES_VIEW)),
+    },
     https: {
       https: fakeCaller<'https'>(() => Promise.resolve(HTTPS_VIEW)),
       setHttps: fakeCaller<'setHttps'>(({ on }) => Promise.resolve({ ...HTTPS_VIEW, on, links: on ? HTTPS_VIEW.links : [], setBy: tokens().user.id, updatedAt: 1 })),
@@ -207,6 +219,11 @@ export function fakePush(options: { supported?: boolean; answer?: NotificationPe
   };
   return platform;
 }
+
+/** What the fake hub says about its updates: up to date, nothing in progress. */
+export const UPDATES_VIEW = {
+  version: '1.0.0', settings: { check: true, autoInstall: false, channel: 'stable' as const }, install: { ok: true }, asks: [], actions: [], history: [], activity: [],
+};
 
 /** What the fake hub says about its https: on, its own authority, two addresses. */
 export const HTTPS_VIEW: HttpsView = {
@@ -293,6 +310,7 @@ export function fakeStores(options: { signedIn?: boolean; api?: ReturnType<typeo
     push: new PushStore(api.notifications, fakePush(), () => 'Test browser'),
     install: new InstallStore(options.install ?? fakeInstall()),
     https: new HttpsStore(api.https),
+    updates: new UpdatesStore(api.updates),
   };
   return { stores, api, events, connection, store, chat, admin, resources, context, fns, data, pages, vault };
 }

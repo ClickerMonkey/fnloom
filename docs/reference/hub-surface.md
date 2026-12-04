@@ -675,7 +675,7 @@ from its own plugin (`packages/hub/src/api/web/`). Every endpoint is served on `
 the table says `GET`) and on the `/ws` socket by its `ws` id, except the ones marked "HTTP only" (a cookie, a redirect
 or a file). Event channels are on the socket only.
 
-260 endpoints and 3 event channels; 105 endpoints are for admins only, and 129 are also hub fns.
+269 endpoints and 3 event channels; 114 endpoints are for admins only, and 129 are also hub fns.
 
 **Guards.** "signed in" is the `bearerAuth` guard (a valid access token); "admin" is `adminOnly`, which refuses anyone
 who isn't an admin. Inside an endpoint the hub also applies the person's access (what they may see) and checks that
@@ -1173,6 +1173,20 @@ the spec (health checks, presigned files, API docs, hub MCPs, systems' client bu
 |---|---|---|---|---|---|---|
 | `extensions` | GET | open |  | `ExtensionView[]` |  | The extensions the hub loaded, each with its web bundle's URL and the capabilities its license turned on. |
 | `hubCapabilities` | GET | signed in |  | `CapabilitiesView` |  | What this hub may do: its capabilities, its seats, and notices (a license that expired) for an admin's banner. |
+
+### `updates`
+
+| Endpoint (ws) | HTTP | Who | Input | Output | Hub fn | What it does |
+|---|---|---|---|---|---|---|
+| `updates` | POST | signed in, admin | `{}` | `UpdatesView` |  | Settings › Updates: the version, settings, what was found, the update in progress, history and what it waits for. |
+| `checkUpdates` | POST | signed in, admin | `{}` | `UpdatesView` |  | Check for new versions now. |
+| `setUpdateSettings` | POST | signed in, admin | `{ check?: boolean, autoInstall?: boolean, channel?: ReleaseChannel }` | `UpdatesView` |  | Change the update settings. |
+| `checkCompatibility` | POST | signed in, admin | `{}` | `UpdatesView` |  | Check that the update found works with this hub's data, systems and computer (read-only). |
+| `installUpdate` | POST | signed in, admin | `{ version: string, allowData?: boolean, dryRun?: boolean }` | `UpdatesView` |  | Install the update found (`allowData`: yes to an installer that reads or changes data directly). |
+| `answerUpdateAsk` | POST | signed in, admin | `{ ask: string, answer: Json }` | `UpdatesView` |  | Answer an installer's question (checked against its type). |
+| `stopUpdateWork` | POST | signed in, admin | `{ run: RunId }` | `UpdatesView` |  | Stop one run an update is waiting for. |
+| `updateActionDone` | POST | signed in, admin | `{ id: string, skip?: boolean }` | `UpdatesView` |  | Mark a required action done, or skip one that doesn't block. |
+| `rollbackUpdate` | POST | signed in, admin | `{}` | `UpdatesView` |  | Go back to the version before (a short stop). |
 
 ### `events`
 

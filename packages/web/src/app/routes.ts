@@ -102,7 +102,7 @@ export const ROUTES = {
 export type RouteName = (typeof ROUTES)[keyof typeof ROUTES];
 
 /** The settings sections, each its own URL. */
-export const SettingsSection = z.enum(['appearance', 'app', 'notifications', 'account', 'hub']);
+export const SettingsSection = z.enum(['appearance', 'app', 'notifications', 'account', 'hub', 'updates']);
 export type SettingsSection = z.infer<typeof SettingsSection>;
 
 /** The panels a chat can have open besides inspectors. */
@@ -332,6 +332,7 @@ export async function notificationTarget(link: NotificationLink, sessionOf: Sess
   if ('page' in link) { return links.systemPage(link.page.system, link.page.segment, link.page.path ?? [], link.page.query ?? {}); }
   if ('models' in link) { const { tab, ...query } = link.models; return links.models(ModelsTab.safeParse(tab).data ?? 'providers', query); }
   if ('budget' in link) { return links.limits(); }
+  if ('updates' in link) { return links.settings('updates'); }
   if ('vault' in link) { return links.vaultEntry(link.vault, link.target === undefined || link.target === 'hosts' ? {} : { set: link.target }); }
   // the Context page (its Review tab) or one item's page
   if ('context' in link) {

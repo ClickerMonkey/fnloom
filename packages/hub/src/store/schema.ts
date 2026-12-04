@@ -111,6 +111,10 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   contextProposals: [['status', 'createdAt'], ['group', 'status']],
   contextChanges: [['name', 'number'], ['run']],
   extensionRows: [['extension', 'collection', 'at']],
+  updates: [['startedAt']],
+  updateCommands: [['update', 'at'], ['key']],
+  updateAsks: [['update'], ['status']],
+  updateActions: [['version'], ['status']],
 };
 
 /** The columns of one table: field name → how it is stored. */

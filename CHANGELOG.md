@@ -15,6 +15,13 @@ Chats stay quick when there is a lot of background work, and deleting a chat cle
   had queued.
 - **Groundwork for the update panel.** The hub now knows what kind of work is waiting, and for which run and chat, so a
   coming update panel can show what is still running before you update. Nothing to see yet.
+- **Updates in the app.** Settings › Updates shows when a new version is ready and what changed, checks it works with
+  your data, systems and computer, and installs it with one click: it is downloaded, checked against fnloom's signature
+  and checksums, your data is copied, running work finishes, and fnloom stops briefly and comes back on the new
+  version. If the new version doesn't start, the old one starts again by itself. Questions an update has for you wait
+  on the page and in your inbox; things to do after an update are listed there too. Checking is on and anonymous;
+  installing by itself is off. Also `fnloom update` and `fnloom system check --against <version>`. Installing needs
+  `fnloom start` or the desktop app, and the first version with this is installed the usual way.
 - A data folder from 0.9.0 is brought up to date on the first start; nothing to do. Built on `@ayepi` 0.8.
 
 ## 0.9.0

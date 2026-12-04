@@ -16,6 +16,7 @@ import {
 } from './primitives.ts';
 import { HttpUrl, OutsideImages, OutsideImagesView } from './urls.ts';
 import { HttpsView } from './https.ts';
+import { UpdateSettings, UpdatesView } from './update-control.ts';
 import { CapabilitiesView, ExtensionView } from './capabilities.ts';
 import { ZdrSetting, ZdrView } from './zdr.ts';
 import { ReadWant, ResourceRead, ResourceRoot, ResourceStat, ResourceUri, ContentRef } from './resources.ts';
@@ -1307,6 +1308,33 @@ export const extensionsSlice = mergeSpecs(
   }),
 );
 
+/**
+ * Updates (admins; the owner on a personal hub): Settings › Updates, the check for new versions, the compatibility
+ * check, installing, the installer's questions, the work an update waits for, required actions and rolling back.
+ */
+export const updatesSlice = spec({
+  endpoints: use(tel, hubAuth, adminOnly).group({
+    /** Settings › Updates: the version, settings, what was found, the update in progress, history and what it waits for. */
+    updates: { body: z.object({}), response: UpdatesView, ws: 'updates' },
+    /** Check for new versions now. */
+    checkUpdates: { body: z.object({}), response: UpdatesView, ws: 'checkUpdates' },
+    /** Change the update settings. */
+    setUpdateSettings: { body: UpdateSettings.partial(), response: UpdatesView, ws: 'setUpdateSettings' },
+    /** Check that the update found works with this hub's data, systems and computer (read-only). */
+    checkCompatibility: { body: z.object({}), response: UpdatesView, ws: 'checkCompatibility' },
+    /** Install the update found (`allowData`: yes to an installer that reads or changes data directly). */
+    installUpdate: { body: z.object({ version: z.string(), allowData: z.boolean().default(false), dryRun: z.boolean().default(false) }), response: UpdatesView, ws: 'installUpdate' },
+    /** Answer an installer's question (checked against its type). */
+    answerUpdateAsk: { body: z.object({ ask: z.string(), answer: Json }), response: UpdatesView, ws: 'answerUpdateAsk' },
+    /** Stop one run an update is waiting for. */
+    stopUpdateWork: { body: z.object({ run: RunId }), response: UpdatesView, ws: 'stopUpdateWork' },
+    /** Mark a required action done, or skip one that doesn't block. */
+    updateActionDone: { body: z.object({ id: z.string(), skip: z.boolean().default(false) }), response: UpdatesView, ws: 'updateActionDone' },
+    /** Go back to the version before (a short stop). */
+    rollbackUpdate: { body: z.object({}), response: UpdatesView, ws: 'rollbackUpdate' },
+  }),
+});
+
 /** The web API: every endpoint and event the browser uses, joined from the slices (a name used twice doesn't compile). */
 export const hubWebSpec = mergeSpecs(
   authSlice, chatSlice, runsSlice, findSlice, inboxSlice, contentSlice, systemsSlice, settingsSlice, adminSlice, eventsSlice,
@@ -1317,6 +1345,6 @@ export const hubWebSpec = mergeSpecs(
   explorerSlice,
   reviewSlice, graphSlice, injectionsSlice,
   identitySlice, versionsSlice, dataSlice, rowActionsSlice, exportSlice, llmFnsSlice, vaultSlice,
-  extensionsSlice,
+  extensionsSlice, updatesSlice,
 );
 export type HubWebSpec = typeof hubWebSpec;

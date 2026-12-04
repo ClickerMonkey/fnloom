@@ -1,0 +1,15 @@
+{
+  "name": "@fnloom/updater",
+  "private": true,
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "The updater: the program each release ships to install it (the default workflow, its journal and dry run) and the compatibility checker, talking to the old install only through the update control channel.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@fnloom/core": "*",
+    "zod": "^4.6.7"
+  }
+}

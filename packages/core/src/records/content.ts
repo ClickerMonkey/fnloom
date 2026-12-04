@@ -148,6 +148,8 @@ export const NotificationReason = z.enum([
   'vault',
   /** Context: suggestions (proposals) wait for the person to accept, change or reject (`context-owners.ts`). */
   'context',
+  /** Updates: a new version, a question from the installer, an action a release needs, an update finished or failed. */
+  'update',
 ]);
 export type NotificationReason = z.infer<typeof NotificationReason>;
 
@@ -192,6 +194,8 @@ export const NotificationLink = z.union([
   z.object({ context: z.string(), tab: z.enum(['review', 'history']).optional() }),
   /** Admin › Budgets, where a budget (its id) is raised: one the hub's own work reached. */
   z.object({ budget: z.string().min(1) }),
+  /** Settings › Updates. */
+  z.object({ updates: z.literal('settings') }),
 ]);
 export type NotificationLink = z.infer<typeof NotificationLink>;
 

@@ -28,6 +28,7 @@ export const REASONS = {
   'zdr-models': { icon: 'shield', tone: 'danger', label: 'Zero data retention' },
   vault: { icon: 'key', tone: 'warn', label: 'Vault' },
   context: { icon: 'book', tone: 'accent', label: 'Context' },
+  update: { icon: 'info', tone: 'accent', label: 'Updates' },
 } as const satisfies Record<NotificationReason, ReasonLook>;
 
 /**

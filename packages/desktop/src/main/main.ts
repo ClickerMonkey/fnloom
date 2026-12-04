@@ -71,7 +71,7 @@ function run(): void {
   // an earlier ~/.harness beside ~/.fnloom: said once, at start
   const dataNote = dataFolderNote(chooseDataFolder(settings.value.local.data, env));
   if (dataNote !== undefined) { writeLog(logFile, `${new Date().toISOString()} app ${dataNote}`); }
-  const runtime = resolveRuntime({ packaged: app.isPackaged, resources: process.resourcesPath, repository: REPOSITORY, platform: process.platform, env });
+  const runtime = resolveRuntime({ packaged: app.isPackaged, resources: process.resourcesPath, repository: REPOSITORY, platform: process.platform, env, data: dataFolder(settings.value.local.data, env) });
   const hubData = (): string => dataFolder(settings.value.local.data, env);
   const hubRoot = (): string => rootFolder(settings.value.local.root, env, app.getPath('documents'));
   const hubNetwork = (): boolean => (env['FNLOOM_DESKTOP_NETWORK'] ?? '').toLowerCase() !== 'off' && settings.value.local.network;

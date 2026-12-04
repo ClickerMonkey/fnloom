@@ -175,6 +175,9 @@ jobs:
           else
             gh release download "$found" --repo "$GITHUB_REPOSITORY" --pattern "$channel.json" --dir .release/previous
           fi
+      - name: Build the installer and the checker
+        shell: bash
+        run: npx tsx scripts/release/updater.ts --out .release
       - name: Write the manifest and the channel index
         shell: bash
         run: npx tsx scripts/release/manifest.ts --out .release --index ".release/previous/$CHANNEL.json"
@@ -195,7 +198,7 @@ jobs:
         run: |
           cp ".release/channels/$CHANNEL.json" ".release/$CHANNEL.json"
           [ -f ".release/channels/$CHANNEL.json.sig" ] && cp ".release/channels/$CHANNEL.json.sig" ".release/$CHANNEL.json.sig"
-          files=".release/manifest.json .release/$CHANNEL.json .release/snapshot-$(node -p "require('./package.json').version").json"
+          files=".release/manifest.json .release/updater.mjs .release/check.mjs .release/$CHANNEL.json .release/snapshot-$(node -p "require('./package.json').version").json"
           for sig in .release/manifest.json.sig ".release/$CHANNEL.json.sig"; do [ -f "$sig" ] && files="$files $sig"; done
           packages/desktop/scripts/attach-release.sh "$GITHUB_REF_NAME" $files
 

@@ -6,6 +6,7 @@ import { authApi, type AuthApi } from './auth.ts';
 import { identityApi, type IdentityApi } from './identity.ts';
 import { outsideImagesApi, type OutsideImagesApi } from './outside-images.ts';
 import { httpsApi, type HttpsApi } from './https.ts';
+import { updatesApi, type UpdatesApi } from './updates.ts';
 import type { Connection, Hub } from './client.ts';
 import { notificationsApi, userEvents, type NotificationsApi, type UserEvents } from './notifications.ts';
 import { resourceEvents, resourcesApi, type ResourceEvents, type ResourcesApi } from '../resources/api/resources.ts';
@@ -27,6 +28,8 @@ export interface Api {
   readonly outsideImages: OutsideImagesApi;
   /** https on the hub's port: its switch, and what a phone needs to use it. */
   readonly https: HttpsApi;
+  /** Settings › Updates (admins). */
+  readonly updates: UpdatesApi;
   readonly notifications: NotificationsApi;
   readonly userEvents: UserEvents;
   readonly chat: ChatApi;
@@ -56,6 +59,7 @@ export function createApi(hub: Hub, me: () => ActorId | undefined): Api {
     identity: identityApi(hub),
     outsideImages: outsideImagesApi(hub),
     https: httpsApi(hub),
+    updates: updatesApi(hub),
     notifications: notificationsApi(hub),
     userEvents: events,
     chat: chatApi(hub),

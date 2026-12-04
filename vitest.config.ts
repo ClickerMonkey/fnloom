@@ -27,7 +27,7 @@ export default defineConfig({
           name: 'unit',
           environment: 'node',
           server,
-          include: ['packages/{core,sdk,hub,cli,build}/src/**/*.test.ts', 'systems/*/{shared,server}/**/*.test.ts', 'scripts/**/*.test.ts'],
+          include: ['packages/{core,sdk,hub,cli,build,updater}/src/**/*.test.ts', 'systems/*/{shared,server}/**/*.test.ts', 'scripts/**/*.test.ts'],
           // the SDK's page parts draw with Vue, so their tests are the web project's
           exclude: [live, '**/node_modules/**', 'packages/sdk/src/client-ui/**'],
           // a file's first test pays for its imports' transform; under coverage on a full parallel run that can pass 5 s
