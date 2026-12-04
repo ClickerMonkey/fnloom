@@ -5,7 +5,7 @@
  */
 import type { ActorId, BudgetRule, HubWorkPurpose, HubWorkSpend, LedgerEntry, LimitScope, Usd } from '@fnloom/core';
 import type { HubStore, Where } from '../store/index.ts';
-import { allRows, rows } from '../store/rows.ts';
+import { allRows } from '../store/rows.ts';
 
 
 /** What a budget has used in its period: the cost, the tokens and the model calls (its ledger lines). */
@@ -46,15 +46,9 @@ export class LedgerSpend implements SpendReader {
     const scope = await this.#where(rule.target, rule.share, input.actor);
     if (scope === undefined) return NO_USE;
     const where: Where<LedgerEntry> = rule.period === 'all-time' ? scope : { ...scope, at: { gt: input.now - rule.period.window } };
-    let cost = 0;
-    let tokens = 0;
-    let calls = 0;
-    for await (const entry of rows(this.#store.table('ledger'), { where })) {
-      cost += entry.cost;
-      tokens += entry.tokens;
-      calls += 1;
-    }
-    return { cost, tokens, calls };
+    // added up by the database: a budget is checked before every model call, and the ledger grows with each
+    const [total] = await this.#store.table('ledger').totals({ where, sum: ['cost', 'tokens'] });
+    return total === undefined ? NO_USE : { cost: total.sums['cost'] ?? 0, tokens: total.sums['tokens'] ?? 0, calls: total.count };
   }
 
   /** The ledger lines a scope counts; undefined when it counts none (a group with no members, a turn-scoped window). */
@@ -106,17 +100,18 @@ const DAY = 86_400_000;
  * the "Hub work" line on Admin › Budgets, shown whether or not a budget is set.
  */
 export async function hubWorkSpend(store: HubStore, now: number): Promise<HubWorkSpend> {
-  const day = new Map<string, HubWorkPurpose>();
-  const month = new Map<string, HubWorkPurpose>();
-  const add = (into: Map<string, HubWorkPurpose>, line: LedgerEntry): void => {
-    const purpose = line.purpose ?? 'hub';
-    const was = into.get(purpose) ?? { purpose, cost: 0, calls: 0 };
-    into.set(purpose, { purpose, cost: was.cost + line.cost, calls: was.calls + 1 });
+  // added up by purpose in the database, never line by line
+  const spend = async (since: number): Promise<HubWorkPurpose[]> => {
+    const groups = await store.table('ledger').totals({ where: { run: { exists: false }, at: { gt: since } }, sum: ['cost'], by: 'purpose' });
+    const byPurpose = new Map<string, HubWorkPurpose>();
+    for (const group of groups) {
+      // a line with no purpose is the hub's own
+      const purpose = group.group === undefined ? 'hub' : String(group.group);
+      const was = byPurpose.get(purpose) ?? { purpose, cost: 0, calls: 0 };
+      byPurpose.set(purpose, { purpose, cost: was.cost + (group.sums['cost'] ?? 0), calls: was.calls + group.count });
+    }
+    return [...byPurpose.values()].sort((a, b) => b.cost - a.cost || a.purpose.localeCompare(b.purpose));
   };
-  for await (const line of rows(store.table('ledger'), { where: { run: { exists: false }, at: { gt: now - 30 * DAY } } })) {
-    add(month, line);
-    if (line.at > now - DAY) add(day, line);
-  }
-  const sorted = (spend: Map<string, HubWorkPurpose>): HubWorkPurpose[] => [...spend.values()].sort((a, b) => b.cost - a.cost || a.purpose.localeCompare(b.purpose));
-  return { day: sorted(day), month: sorted(month) };
+  const [day, month] = await Promise.all([spend(now - DAY), spend(now - 30 * DAY)]);
+  return { day, month };
 }

@@ -1,8 +1,10 @@
 /** One hub table on a store driver: rows encoded by the table's codec, queries built from its layout in the driver's SQL. */
 import type { Page } from '@fnloom/core';
-import type { Table, TableQuery, Where } from './index.ts';
+import type { Table, TableQuery, Totals, TotalsQuery, Where } from './index.ts';
+import { sql } from 'kysely';
+import { decodeCell } from './codec.ts';
 import type { RowCodec } from './codec.ts';
-import type { Scope, StoredRow } from './db.ts';
+import { CellSchema, type Scope, type StoredRow } from './db.ts';
 import type { StoreSql } from './driver.ts';
 import { StoreError } from './errors.ts';
 import { afterCursor, all, makeCursor, orderBy, orderColumns, whereCondition } from './query.ts';
@@ -51,6 +53,27 @@ export class DriverTable<Row, Key> implements Table<Row, Key> {
       .where(whereCondition(this.name, this.#codec.layout, where, this.#sql))
       .executeTakeFirstOrThrow();
     return Number(row['n']);
+  }
+
+  async totals(query: TotalsQuery<Row>): Promise<Totals[]> {
+    const layout = this.#codec.layout;
+    for (const column of [...query.sum, ...(query.by === undefined ? [] : [query.by])]) {
+      const kind = layout.get(column);
+      if (kind === undefined || kind === 'json') throw new StoreError('bad-query', `table ${this.name}: ${column} is not a scalar column`);
+    }
+    const sums = query.sum.map((column, i) => sql`coalesce(sum(${sql.ref(column)}), 0) as ${sql.ref(`s${i}`)}`);
+    const by = query.by;
+    const condition = whereCondition(this.name, layout, query.where, this.#sql);
+    const result = await sql<Record<string, unknown>>`select count(*) as ${sql.ref('n')}${sums.length === 0 ? sql`` : sql`, ${sql.join(sums)}`}${by === undefined ? sql`` : sql`, ${sql.ref(by)} as ${sql.ref('g')}`} from ${sql.table(this.name)} where ${condition}${by === undefined ? sql`` : sql` group by ${sql.ref(by)}`}`.execute(this.#scope.db);
+    const kind = by === undefined ? undefined : layout.get(by);
+    return result.rows.map((row) => {
+      const sums: Record<string, number> = {};
+      query.sum.forEach((column, i) => { sums[column] = Number(row[`s${i}`] ?? 0); });
+      const count = Number(row['n']);
+      if (by === undefined || kind === undefined) return { count, sums };
+      const group = decodeCell(kind, CellSchema.parse(row['g'] ?? null));
+      return { group: typeof group === 'string' || typeof group === 'number' || typeof group === 'boolean' ? group : undefined, count, sums };
+    });
   }
 
   async insert(row: Row): Promise<Row> {

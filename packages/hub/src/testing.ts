@@ -8,7 +8,7 @@ import { createLogger, type Logger, type LogRecord } from '@ayepi/log';
 import type { LinkSession, Page, TableName } from '@fnloom/core';
 import type { HubEventName, HubEvents } from './bus.ts';
 import { MemoryEventBus } from './bus/memory.ts';
-import type { AyepiPorts, HubStore, ListQueries, RecordQueries, HubTable, StoreOptions, Table, TableQuery, TextIndex, VectorIndex, Where } from './store/index.ts';
+import type { AyepiPorts, HubStore, ListQueries, RecordQueries, HubTable, StoreOptions, Table, TableQuery, TextIndex, Totals, TotalsQuery, VectorIndex, Where } from './store/index.ts';
 import { SqliteStore } from './store/sqlite.ts';
 import { DriverStore } from './store/driver-store.ts';
 import { testDriver, testDriverBusy } from './store/fixtures.ts';
@@ -66,6 +66,7 @@ class FaultyTable<Row, Key> implements Table<Row, Key> {
   get(key: Key): Promise<Row | undefined> { return this.#table.get(key); }
   find(query: TableQuery<Row>): Promise<Page<Row>> { return this.#table.find(query); }
   count(where?: Where<Row>): Promise<number> { return this.#table.count(where); }
+  totals(query: TotalsQuery<Row>): Promise<Totals[]> { return this.#table.totals(query); }
   insert(row: Row): Promise<Row> { return this.#table.insert(row); }
   put(row: Row): Promise<Row> { return this.#table.put(row); }
   putAll(rows: readonly Row[]): Promise<void> { return this.#table.putAll(rows); }
@@ -107,6 +108,108 @@ export class FaultyStore implements HubStore {
 
   tx<T>(fn: (store: HubStore) => Promise<T>): Promise<T> {
     return this.#store.tx((inner) => fn(new FaultyStore(inner, this.#failing)));
+  }
+
+  migrate(): Promise<void> { return this.#store.migrate(); }
+  close(): Promise<void> { return this.#store.close(); }
+}
+
+/** A table that counts the rows its reads return into its store's tally. Everything else goes to the real table. */
+class CountingTable<Row, Key> implements Table<Row, Key> {
+  readonly #table: Table<Row, Key>;
+  readonly #read: (rows: number, query?: TableQuery<Row>) => void;
+
+  constructor(table: Table<Row, Key>, read: (rows: number, query?: TableQuery<Row>) => void) {
+    this.#table = table;
+    this.#read = read;
+  }
+
+  async get(key: Key): Promise<Row | undefined> {
+    const row = await this.#table.get(key);
+    this.#read(row === undefined ? 0 : 1);
+    return row;
+  }
+
+  async find(query: TableQuery<Row>): Promise<Page<Row>> {
+    const page = await this.#table.find(query);
+    this.#read(page.items.length, query);
+    return page;
+  }
+
+  count(where?: Where<Row>): Promise<number> { return this.#table.count(where); }
+  totals(query: TotalsQuery<Row>): Promise<Totals[]> { return this.#table.totals(query); }
+  insert(row: Row): Promise<Row> { return this.#table.insert(row); }
+  put(row: Row): Promise<Row> { return this.#table.put(row); }
+  putAll(rows: readonly Row[]): Promise<void> { return this.#table.putAll(rows); }
+  update(key: Key, patch: Partial<Row>): Promise<Row> { return this.#table.update(key, patch); }
+  remove(key: Key): Promise<boolean> { return this.#table.remove(key); }
+}
+
+/** One table `find` a `ReadCountingStore` saw: its table, its limit, and the fields it left unread. */
+export interface ReadFind {
+  readonly table: TableName;
+  readonly limit: number;
+  readonly unread: readonly string[];
+}
+
+/**
+ * A store that counts the rows each table's reads bring into the hub (`get`, `find`, and the list queries'
+ * `lists.find`), by table: a test that a read is done by the database (a sum, a filter, a page) and doesn't load
+ * every row to do it in code. Counts and sums the database answers bring no rows.
+ */
+export class ReadCountingStore implements HubStore {
+  readonly #store: HubStore;
+  /** Rows read so far, by table. */
+  readonly reads: Map<TableName, number>;
+  /** Each table `find` asked, in order. */
+  readonly finds: Array<ReadFind>;
+
+  constructor(store: HubStore, reads: Map<TableName, number> = new Map(), finds: Array<ReadFind> = []) {
+    this.#store = store;
+    this.reads = reads;
+    this.finds = finds;
+  }
+
+  /** Rows read from a table so far. */
+  read(table: TableName): number {
+    return this.reads.get(table) ?? 0;
+  }
+
+  /** Start counting again. */
+  reset(): void {
+    this.reads.clear();
+    this.finds.length = 0;
+  }
+
+  #add(table: TableName, rows: number): void {
+    this.reads.set(table, this.read(table) + rows);
+  }
+
+  get vectors(): VectorIndex { return this.#store.vectors; }
+  get text(): TextIndex { return this.#store.text; }
+  get recordQueries(): RecordQueries { return this.#store.recordQueries; }
+  get lists(): ListQueries {
+    const lists = this.#store.lists;
+    return {
+      find: async (query) => {
+        const found = await lists.find(query);
+        this.#add(query.table, found.items.length);
+        return found;
+      },
+    };
+  }
+  get ports(): AyepiPorts { return this.#store.ports; }
+  get meta(): HubStore['meta'] { return this.#store.meta; }
+
+  table<K extends TableName>(name: K): HubTable<K> {
+    return new CountingTable(this.#store.table(name), (rows, query) => {
+      this.#add(name, rows);
+      if (query !== undefined) this.finds.push({ table: name, limit: query.limit, unread: query.unread === undefined ? [] : Object.keys(query.unread) });
+    });
+  }
+
+  tx<T>(fn: (store: HubStore) => Promise<T>): Promise<T> {
+    return this.#store.tx((inner) => fn(new ReadCountingStore(inner, this.reads, this.finds)));
   }
 
   migrate(): Promise<void> { return this.#store.migrate(); }

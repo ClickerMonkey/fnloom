@@ -117,6 +117,22 @@ describe('rows', () => {
     expect(await actors.count()).toBe(151);
   });
 
+  it('adds up number columns in the database: one total, grouped totals, and zero when nothing matches', async () => {
+    const lines = store.table('ledger');
+    await lines.putAll([
+      ledger(1, { cost: 1.5, tokens: 10, purpose: 'search' }), ledger(2, { cost: 2, tokens: 20, purpose: 'search' }),
+      ledger(3, { cost: 0.25, tokens: 5, purpose: 'index' }), ledger(4, { cost: 1, tokens: 1 }),
+    ]);
+    expect(await lines.totals({ sum: ['cost', 'tokens'] })).toEqual([{ count: 4, sums: { cost: 4.75, tokens: 36 } }]);
+    expect(await lines.totals({ where: { at: { gt: 10_002 } }, sum: ['tokens'] })).toEqual([{ count: 2, sums: { tokens: 6 } }]);
+    expect(await lines.totals({ where: { actor: actorId(9) }, sum: ['cost'] })).toEqual([{ count: 0, sums: { cost: 0 } }]);
+    const byPurpose = await lines.totals({ sum: ['cost'], by: 'purpose' });
+    expect(byPurpose.sort((a, b) => String(a.group).localeCompare(String(b.group)))).toEqual([
+      { group: 'index', count: 1, sums: { cost: 0.25 } }, { group: 'search', count: 2, sums: { cost: 3.5 } }, { group: undefined, count: 1, sums: { cost: 1 } },
+    ]);
+    expect(await lines.totals({ where: { actor: actorId(9) }, sum: ['cost'], by: 'purpose' })).toEqual([]);
+  });
+
   it('stores every member of a union row', async () => {
     const actors = store.table('actors');
     await actors.insert({ id: actorId('g'), kind: 'group', name: 'Team', about: '', createdAt: 1, disabled: false });

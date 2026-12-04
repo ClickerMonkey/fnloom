@@ -17,7 +17,7 @@ import {
   BudgetId, mintId, type ActorId, type BudgetRule, type LedgerEntry, type LimitScope, type ReservationId, type ResolvedLimits, type RunId, type TurnId, type Usd,
 } from '@fnloom/core';
 import type { CallSite, Ledger } from './index.ts';
-import { allRows, rows } from '../store/rows.ts';
+import { allRows } from '../store/rows.ts';
 import type { ExecutionBase } from './ports.ts';
 import { budgetLabel, NO_USE, TURN_LABEL, type SpendReader, type SpendUse } from './spend.ts';
 
@@ -248,10 +248,10 @@ export class HubLedger implements Ledger {
     if (counts) {
       const runs: RunId[] = (await allRows(this.#deps.store.table('runs'), { where: { turn } })).map((r) => r.id);
       if (runs.length > 0) {
-        for await (const line of rows(this.#deps.store.table('ledger'), { where: { run: { in: runs } } })) {
-          tokens += line.tokens;
-          calls += 1;
-        }
+        // added up by the database, never line by line
+        const [total] = await this.#deps.store.table('ledger').totals({ where: { run: { in: runs } }, sum: ['tokens'] });
+        tokens = total?.sums['tokens'] ?? 0;
+        calls = total?.count ?? 0;
       }
     }
     return { cost: (row?.cost ?? 0) + held.cost, tokens: tokens + held.tokens, calls: calls + held.calls };

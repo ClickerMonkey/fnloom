@@ -65,6 +65,26 @@ export interface TableQuery<Row> {
   cursor?: string | undefined;
 }
 
+/** The scalar fields of a row whose values are numbers: the ones `Table.totals` can add up. */
+export type NumberKey<Row> = { [K in ScalarKey<Row>]-?: Exclude<Row[K], undefined> extends number ? K : never }[ScalarKey<Row>];
+
+/** What to add up (`Table.totals`): number columns over the rows a where matches, grouped by one column when `by` says. */
+export interface TotalsQuery<Row> {
+  where?: Where<Row> | undefined;
+  /** The columns to sum (an absent value counts as 0). */
+  sum: ReadonlyArray<NumberKey<Row>>;
+  /** Group by this column: one total per value (an absent value is its own group, `undefined`). */
+  by?: ScalarKey<Row> | undefined;
+}
+
+/** One group's totals: how many rows, and each summed column's sum (by column name). */
+export interface Totals {
+  /** The group's value of `by` (absent without `by`, and for the rows that have none). */
+  readonly group?: string | number | boolean | undefined;
+  readonly count: number;
+  readonly sums: Readonly<Record<string, number>>;
+}
+
 /**
  * One table, typed by its row and by the key its readers pass (core's `KeyOf`: the key field's branded value, or
  * the parts of a composite key by name), so a key of another table, or a hand-joined string, doesn't compile.
@@ -73,6 +93,11 @@ export interface Table<Row, Key> {
   get(key: Key): Promise<Row | undefined>;
   find(query: TableQuery<Row>): Promise<Page<Row>>;
   count(where?: Where<Row>): Promise<number>;
+  /**
+   * Sums and counts in the database, never by reading rows: one group without `by` (a count of 0 and sums of 0 when
+   * nothing matches), else one per value of `by` that has rows, in no set order.
+   */
+  totals(query: TotalsQuery<Row>): Promise<Totals[]>;
   /** Insert; refused when the key exists. */
   insert(row: Row): Promise<Row>;
   /** Insert or replace by key. */
