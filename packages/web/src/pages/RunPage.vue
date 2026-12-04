@@ -98,7 +98,7 @@ function openLlm(call: LlmInteractionId): void {
 </script>
 
 <template>
-  <AppPage :title="title" :description="description" width="readable" keep-title>
+  <AppPage :title="title" :description="description" keep-title>
     <template #crumb>
       <RouterLink :to="links.inbox()" class="crumb" data-testid="back-to-inbox"><UiIcon name="chevron-left" :size="14" />Inbox</RouterLink>
     </template>

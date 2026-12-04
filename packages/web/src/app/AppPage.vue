@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
- * A page's frame: its title, a line about it, actions on the right (`actions` slot) and its content, centred at a
- * readable or wide width, or across the whole width (`full`, for a page of panes), with the same spacing on every page. A `crumb` slot above the title leads back to where the page
+ * A page's frame: its title, a line about it, actions on the right (`actions` slot) and its content, across the whole
+ * width the app gives it (`wide`, the default, and `full` are the same: lists, tables, trees and graphs use the room),
+ * or centred at a readable width (`readable`, for a page that is one form or one block of prose), with the same spacing on every page. A `crumb` slot above the title leads back to where the page
  * sits. On phones the top bar already shows the page's name, so the title is kept for screen readers only. A page about
  * one thing (`keepTitle`: a system, a fn) tells the top bar its title, so the bar says `fs` rather than "System".
  * The actions sit to the right of the title on every screen; more than fit beside it wrap under it.
@@ -41,7 +42,6 @@ if (layout !== undefined && props.keepTitle) {
   display: grid; align-content: start; gap: var(--space-5); width: 100%; margin: 0 auto;
   padding: var(--space-6) var(--space-5) max(var(--space-7), var(--safe-bottom));
 }
-.wide { max-width: var(--content); }
 .readable { max-width: calc(var(--readable) + 2 * var(--space-5)); }
 /* the title and its line take the room; the actions keep theirs beside it (wrapping under only when the line would
    be squeezed under 16rem), so a page never leaves them alone on a half-empty row */

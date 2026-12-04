@@ -7592,10 +7592,10 @@ This is the hub contract as the SDK declares it now:
   ```text
   (obj) => obj{ groups … }
   ```
-- `hub/ctx_group_add`: Make a context group under one the person manages. It starts with its parent's rules; give `view` to narrow who sees it (it can only narrow), and `add` or `manage` to say who may add or manage there.
+- `hub/ctx_group_add`: Make a context group under one the person manages, or, for an admin, a top-level group (leave out `parent`). It starts with its parent's rules (a top-level one with only its owner's); give `view` to narrow who sees it (it can only narrow), and `add` or `manage` to say who may add or manage there.
 
   ```text
-  (obj{ name, parent, about?, view?, add?, manage? … }) => obj{ id, name, parent?, about?, owner, level, path, items, proposals, rules?, newStatus?, sweep?, wellKnown … }
+  (obj{ name, parent?, about?, view?, add?, manage? … }) => obj{ id, name, parent?, about?, owner, level, path, items, proposals, rules?, newStatus?, sweep?, wellKnown … }
   ```
 - `hub/ctx_group_update`: Change a context group the person manages: its name, description, parent, owner, rules (view, add, manage), what new items there start as (`newStatus`), or its sweep (`sweep: { every: days, options }`, null for none).
 
@@ -13200,7 +13200,7 @@ type CodeTokenKind = 'plain' | 'comment' | 'string' | 'number' | 'keyword' | 'li
 
 interface · `import { FrameProps } from '@fnloom/sdk'`
 
-Props of the app's page frame: the title, a line about the page, and how wide it sits; slots `actions` and `crumb`.
+Props of the app's page frame: the title, a line about the page, and how wide it sits (`wide`, the default, and `full` take the whole width; `readable` centres a form or prose); slots `actions` and `crumb`.
 
 ```ts
 interface FrameProps { title: string; description?: string; width?: 'readable' | 'wide' | 'full'; keepTitle?: boolean }

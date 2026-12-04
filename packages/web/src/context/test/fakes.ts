@@ -66,7 +66,7 @@ export function fakeContextApi(graph = fixtureGraph(), who: ReviewWho = { actor:
       answerPlan: fakeCaller<'answerPlan'>((args) => answer(() => plans.answer(args, who.actor))),
       groups: fakeCaller<'contextGroups'>(() => answer(() => ({ groups: owners.groups }))),
       addGroup: fakeCaller<'addContextGroup'>((args) => answer(() => {
-        const made = { id: 'grp_new', name: args.name, parent: args.parent, owner: who.actor, level: 'manage' as const, path: [args.name], items: 0, proposals: 0, wellKnown: false };
+        const made = { id: 'grp_new', name: args.name, ...(args.parent === undefined ? {} : { parent: args.parent }), owner: who.actor, level: 'manage' as const, path: [args.name], items: 0, proposals: 0, wellKnown: false };
         owners.groups = [...owners.groups, made];
         return made;
       })),

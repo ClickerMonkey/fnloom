@@ -490,22 +490,32 @@ export class ContextOwnership {
     return { groups: views };
   }
 
-  /** `hub/ctx_group_add`: a group under one this person manages, starting with the parent's rules. */
+  /**
+   * `hub/ctx_group_add`: a group under one this person manages, starting with the parent's rules; or, with no parent, a
+   * top-level group, which only admins make (the hub's own top-level groups are theirs to manage too), starting as
+   * only its owner's.
+   */
   async addGroup(args: ContextGroupAddArgs, who: Asking): Promise<ContextGroupView> {
     const asker = await this.asker(who);
-    const parent = asker.group(args.parent);
-    if (parent === undefined) throw reject(404, 'NO_GROUP', `there is no context group ${args.parent}`);
-    if (!levelReaches(asker.level(args.parent), 'manage') && !ownGroup(args.parent, asker)) throw reject(403, 'NO_MANAGE', `only a manager of ${await this.#pathText(args.parent)} can add a group under it`);
+    const parent = args.parent === undefined ? undefined : asker.group(args.parent);
+    if (args.parent === undefined) {
+      if (!asker.admin) throw reject(403, 'NO_MANAGE', 'only an admin can add a top-level group; add one under a group you manage instead');
+    } else {
+      if (parent === undefined) throw reject(404, 'NO_GROUP', `there is no context group ${args.parent}`);
+      if (!levelReaches(asker.level(args.parent), 'manage') && !ownGroup(args.parent, asker)) throw reject(403, 'NO_MANAGE', `only a manager of ${await this.#pathText(args.parent)} can add a group under it`);
+    }
     await this.#onlyOwnRules(args);
-    await this.ensureGroup(args.parent);
+    if (args.parent !== undefined) await this.ensureGroup(args.parent);
     const at = this.#deps.clock();
     const id: ContextGroupId = `grp_${(this.#deps.random ?? secureRandom)().slice(0, 16)}`;
+    const onlyOwner: ShareRule = { visibility: 'private', with: [] };
+    const start = parent ?? { view: onlyOwner, add: onlyOwner, manage: onlyOwner };
     const record: ContextGroupRecord = {
-      id, name: args.name.trim(), parent: args.parent, ...(args.about === undefined ? {} : { about: args.about }), owner: who.actor,
-      view: args.view ?? parent.view, add: args.add ?? parent.add, manage: args.manage ?? parent.manage, createdBy: who.actor, createdAt: at, updatedAt: at,
+      id, name: args.name.trim(), ...(args.parent === undefined ? {} : { parent: args.parent }), ...(args.about === undefined ? {} : { about: args.about }), owner: who.actor,
+      view: args.view ?? start.view, add: args.add ?? start.add, manage: args.manage ?? start.manage, createdBy: who.actor, createdAt: at, updatedAt: at,
     };
     await this.#deps.store.table('contextGroups').put(record);
-    this.#deps.log.info('context.group.added', { id, parent: args.parent, by: who.actor });
+    this.#deps.log.info('context.group.added', { id, ...(args.parent === undefined ? {} : { parent: args.parent }), by: who.actor });
     this.#deps.onGroupChanged?.({ by: who.actor, group: id, action: 'added' });
     return this.#groupView(id, who);
   }

@@ -148,6 +148,6 @@ onErrorCaptured((error) => {
 <style scoped>
 .system-page { min-height: 100%; display: flex; flex-direction: column; }
 .system-page > * { flex: 1 1 auto; min-width: 0; }
-.waiting { padding: var(--space-5); max-width: 960px; width: 100%; margin: 0 auto; }
+.waiting { padding: var(--space-5); width: 100%; }
 .centre { display: grid; place-items: center; padding: var(--space-5); }
 </style>

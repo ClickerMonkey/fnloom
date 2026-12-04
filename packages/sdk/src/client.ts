@@ -186,7 +186,7 @@ export interface LoadStateProps { loading: boolean; problem: string; ready: bool
 export interface ReasoningProps { text: string; thinking: boolean; open: boolean }
 /** Props of the chat's typing dots. */
 export interface TypingProps { label?: string }
-/** Props of the app's page frame: the title, a line about the page, and how wide it sits; slots `actions` and `crumb`. */
+/** Props of the app's page frame: the title, a line about the page, and how wide it sits (`wide`, the default, and `full` take the whole width; `readable` centres a form or prose); slots `actions` and `crumb`. */
 export interface FrameProps { title: string; description?: string; width?: 'readable' | 'wide' | 'full'; keepTitle?: boolean }
 
 /**

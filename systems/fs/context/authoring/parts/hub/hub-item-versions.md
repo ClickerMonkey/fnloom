@@ -7,7 +7,7 @@ summary: "The hub contract: hub/item_versions, hub/resource_convert, hub/resourc
 question: "What do the hub fns hub/item_versions, hub/resource_convert, hub/resource_import, hub/resource_rename, hub/resource_delete, hub/ctx_from_resource and 42 more do, and what do they take?"
 when: "When a system or its agents call the hub fns hub/item_versions, hub/resource_convert, hub/resource_import, hub/resource_rename, hub/resource_delete, hub/ctx_from_resource and 42 more."
 askedBy: "system"
-lastModified: "2026-12-02"
+lastModified: "2026-12-04"
 parent: "fs/authoring.hub"
 next: "fs/authoring.hub.hub-ctx-sweep"
 fns: ["fs/read", "fs/write", "fs/edit", "fs/bash"]
@@ -393,10 +393,10 @@ niche: "developer"
   ```text
   (obj) => obj{ groups … }
   ```
-- `hub/ctx_group_add`: Make a context group under one the person manages. It starts with its parent's rules; give `view` to narrow who sees it (it can only narrow), and `add` or `manage` to say who may add or manage there.
+- `hub/ctx_group_add`: Make a context group under one the person manages, or, for an admin, a top-level group (leave out `parent`). It starts with its parent's rules (a top-level one with only its owner's); give `view` to narrow who sees it (it can only narrow), and `add` or `manage` to say who may add or manage there.
 
   ```text
-  (obj{ name, parent, about?, view?, add?, manage? … }) => obj{ id, name, parent?, about?, owner, level, path, items, proposals, rules?, newStatus?, sweep?, wellKnown … }
+  (obj{ name, parent?, about?, view?, add?, manage? … }) => obj{ id, name, parent?, about?, owner, level, path, items, proposals, rules?, newStatus?, sweep?, wellKnown … }
   ```
 - `hub/ctx_group_update`: Change a context group the person manages: its name, description, parent, owner, rules (view, add, manage), what new items there start as (`newStatus`), or its sweep (`sweep: { every: days, options }`, null for none).
 

@@ -124,7 +124,6 @@
   /* Layout. */
   --sidebar: 272px;
   --sidebar-collapsed: 64px;
-  --content: 1080px;
   --readable: 72ch;
   --topbar: 56px;
   --safe-top: env(safe-area-inset-top, 0px);
