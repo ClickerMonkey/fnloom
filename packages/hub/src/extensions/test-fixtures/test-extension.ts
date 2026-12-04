@@ -131,8 +131,13 @@ export function testExtension(publicKey: string, record: Recorded, options: { re
         record.keys.push({ endpoint: request.endpoint, from: request.from });
         if (key !== 'tst_good') return undefined;
         const admin = (await hub.store.table('actors').find({ where: { kind: 'user' }, limit: 1 })).items[0];
-        return admin?.kind === 'user' ? { user: { id: admin.id, kind: 'user', name: admin.name, email: admin.email, role: admin.role }, scopes: ['hubCapabilities', 'setHub*'], key: 'key1' } : undefined;
+        // the role it claims is the hub's to check: it reads the account again
+        return admin?.kind === 'user' ? { user: { id: admin.id, kind: 'user', name: admin.name, email: admin.email, role: 'member' }, scopes: ['hubCapabilities', 'setHub*', 'signOut', 'me', 'refresh'], key: 'key1' } : undefined;
       },
+    }), () => ({
+      // a key sign-in whose capability the license doesn't grant: its keys are refused
+      name: 'test-keys-off', prefix: 'off_', capability: 'telemetry.export',
+      verify: () => { throw new Error('never asked while its capability is off'); },
     })],
     // a listener for every auditable event
     events: () => ({

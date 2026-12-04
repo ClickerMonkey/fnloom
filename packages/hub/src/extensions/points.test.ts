@@ -196,6 +196,13 @@ describe('extension points', () => {
     await expect(api().call('hubCapabilities', key('tst_wrong'))).rejects.toMatchObject({ status: 401 });
     // a token without the prefix is a JWT, checked as before
     await expect(api().call('hubCapabilities', key('not-a-jwt'))).rejects.toMatchObject({ status: 401 });
+    // the sign-in slice never takes a key, whatever its scopes
+    for (const endpoint of ['me', 'signOut'] as const) await expect(api().call(endpoint, key('tst_good'))).rejects.toMatchObject({ status: 403 });
+    // the public sign-in calls never read a bearer token: a key with them is no sign-in
+    await expect(api().call('refresh', { refresh: 'x' }, key('tst_good'))).rejects.toMatchObject({ status: 401 });
+    // a key sign-in whose capability is off: refused before it is asked
+    await expect(api().call('hubCapabilities', key('off_anything'))).rejects.toMatchObject({ status: 401 });
+    record.keys.splice(4);
     expect(record.keys).toEqual([{ endpoint: 'hubCapabilities', from: '127.0.0.1' }, { endpoint: 'setHubName', from: '127.0.0.1' }, { endpoint: 'budgets', from: '127.0.0.1' }, { endpoint: 'hubCapabilities', from: '127.0.0.1' }]);
   });
 });

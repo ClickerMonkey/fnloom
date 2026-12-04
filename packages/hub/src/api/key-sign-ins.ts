@@ -6,8 +6,10 @@
  *
  * What the hub promises: a key goes only to the key sign-in whose prefix it has, and only while that sign-in's
  * capability is on (off, the key is refused); a key is read only from the `Authorization` header, never from a URL;
- * a call outside the key's `scopes` is refused (403) before any handler runs; the client's address is passed in, for
- * the key sign-in's own records. How keys are made, kept (hashed), shown once, revoked and counted is the extension's.
+ * a call outside the key's `scopes` is refused (403) before any handler runs, and so is any call of the sign-in slice
+ * (signing in, refreshing, making the first admin, redeeming a sign-in: a key never makes sign-in tokens); the account
+ * is read again from the hub's own records on every call, so one turned off (or kept out on a hub for one person) is
+ * refused and a changed role applies at once; the client's address is passed in, for the key sign-in's own records. How keys are made, kept (hashed), shown once, revoked and counted is the extension's.
  */
 import type { CapabilityName, UserView } from '@fnloom/core';
 
@@ -44,8 +46,8 @@ export interface KeySignIn {
   verify(key: string, request: KeyRequest): Promise<KeyCredential | undefined>;
 }
 
-/** A key prefix: letters, digits and `_`, ending in `_`, so a JWT (which starts with `ey`) can never have one. */
-export const KEY_PREFIX = /^[A-Za-z][A-Za-z0-9]{1,15}_$/;
+/** A key prefix: letters and digits ending in `_`, never starting with `ey` (every JWT does), so a JWT can never have one. */
+export const KEY_PREFIX = /^(?![Ee][Yy])[A-Za-z][A-Za-z0-9]{1,15}_$/;
 
 /** Whether an endpoint name is in a key's scopes. */
 export function inScopes(scopes: readonly string[], endpoint: string): boolean {

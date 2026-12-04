@@ -314,8 +314,11 @@ long-lived keys automation calls the web API with (a service account's, say). A 
 header that starts with a key sign-in's `prefix` (letters and digits ending in `_`, so never a JWT; prefixes may not
 overlap) goes to its `verify`, never to the JWT check, and only while its `capability` is on (else 401). `verify`
 answers `{ user, scopes, key }` (the account the call runs as, the endpoint names it may call with `*` patterns, the
-key's id) or nothing (401). A call outside the scopes is refused (403) before any handler runs. Keys are never read
-from a URL, can't make sign-in tokens, and open no live events. Making, hashing, showing once, revoking, last-used
+key's id) or nothing (401). A call outside the scopes is refused (403) before any handler runs, and so is every call
+of the sign-in slice (`me`, `signOut`, …): a key is never a sign-in. The account is read again from the hub's records
+on every call (turned off, or kept out on a hub for one person: 401; its role as stored, not as `verify` said). A
+prefix may not start with `ey` (every JWT does). Keys are never read from a URL, can't make sign-in tokens, and open
+no live events. Making, hashing, showing once, revoking, last-used
 times and seats are the extension's.
 
 ### Rows in the hub's database (`extensionRows`)

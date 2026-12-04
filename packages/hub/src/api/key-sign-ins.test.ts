@@ -18,6 +18,9 @@ describe('key sign-ins', () => {
 
   it('refuse a prefix a JWT could have or two that overlap', () => {
     expect(() => new KeySignIns([keys('ey')], () => true)).toThrow(/prefix/);
+    // every JWT starts with ey, in any case: no prefix may
+    for (const prefix of ['ey_', 'eyJ_', 'EY_', 'eyabc_']) expect(() => new KeySignIns([keys(prefix)], () => true), prefix).toThrow(/prefix/);
+    expect(() => new KeySignIns([keys('key_')], () => true)).not.toThrow();
     expect(() => new KeySignIns([keys('fl_'), keys('fl_')], () => true)).toThrow(/two use/);
   });
 

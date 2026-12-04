@@ -13,7 +13,8 @@ import { reject } from '@ayepi/core';
 import { telemetry } from '@ayepi/otel/server';
 import { plugin } from '@ayepi/plugin';
 import { limiter, type RateLimitResult } from '@ayepi/rate';
-import { authSlice, AccessClaims, AuthSessionId, hubAuth, SIGN_IN_HANDOFF_COOKIE, tel, type TryLimit } from '@fnloom/core';
+import { authSlice, AccessClaims, AuthSessionId, hubAuth, SIGN_IN_HANDOFF_COOKIE, tel, UserView, type TryLimit } from '@fnloom/core';
+import { PeopleRules } from '../../access/people.ts';
 import type { HubServices } from '../../boot/index.ts';
 import { ACCESS_TOKEN } from '../auth.ts';
 import { clientAddress, limitKey } from '../client-address.ts';
@@ -29,6 +30,9 @@ export interface AuthPluginOptions {
   /** Extensions' key sign-ins (`api/key-sign-ins.ts`): a bearer token with one's prefix is a key, never a JWT. None when absent. */
   readonly keySignIns?: KeySignIns;
 }
+
+/** The sign-in slice's endpoints: none of them takes a key. */
+const AUTH_ENDPOINTS: ReadonlySet<string> = new Set(Object.keys(authSlice.endpoints));
 
 /** The bound `hubAuth` middleware. */
 type BoundAuth = ReturnType<typeof bearerAuth.server<typeof hubAuth>>;
@@ -46,17 +50,26 @@ function withKeys(hub: HubServices, jwt: BoundAuth, keys: KeySignIns): BoundAuth
     const token = header?.startsWith('Bearer ') === true ? header.slice(7).trim() : undefined;
     const one = token === undefined ? undefined : keys.for(token);
     if (one === undefined || token === undefined) return jwt.impl(io);
-    if (!keys.on(one)) throw reject(401, 'KEY_OFF', 'Keys aren’t taken on this hub now.');
+    if (!keys.on(one)) throw reject(401, 'KEY_OFF', 'This hub can’t take that kind of key right now: its license doesn’t include it.');
     const endpoint = io.route.name;
+    // the sign-in slice is about sign-in sessions: never for a key, whatever its scopes (its public calls, signing in
+    // and refreshing, never read a bearer token at all)
+    if (AUTH_ENDPOINTS.has(endpoint)) throw reject(403, 'KEY_NOT_FOR_SIGN_IN', 'A key can’t be used to sign in or for a sign-in’s own calls.');
     const from = await clientAddress(io.req, hub.store).catch(() => undefined);
     const credential = await one.verify(token, { endpoint, ...(from === undefined ? {} : { from }) });
     if (credential === undefined) throw reject(401, 'KEY_REFUSED', 'That key isn’t valid: it may be revoked, expired or mistyped.');
     if (!inScopes(credential.scopes, endpoint)) throw reject(403, 'KEY_SCOPE', `This key may not call ${endpoint}.`);
+    // the account as the hub's own records have it now, as a sign-in's is read on every call
+    const actor = await hub.store.table('actors').get(credential.user.id);
+    if (actor?.kind !== 'user' || actor.disabled || !(await new PeopleRules({ store: hub.store, capabilities: hub.capabilities }).maySignIn(actor.id))) {
+      throw reject(401, 'KEY_REFUSED', 'That key\u2019s account can\u2019t use the hub now.');
+    }
+    const user = UserView.parse(actor);
     const now = Math.floor(hub.clock() / 1000);
     // a key's calls carry no sign-in session: the claims name one no sign-in has, so session reads find nothing
-    const claims = { actor: credential.user.id, session: AuthSessionId.parse(`aus_key_${credential.key}`), version: 1 };
+    const claims = { actor: user.id, session: AuthSessionId.parse(`aus_key_${credential.key}`), version: 1 };
     return io.next({
-      user: credential.user, jwt: { ...claims, iat: now, exp: now + 60 },
+      user, jwt: { ...claims, iat: now, exp: now + 60 },
       signToken: () => { throw reject(403, 'KEY_NO_TOKENS', 'A key can’t make sign-in tokens.'); },
     });
   };
