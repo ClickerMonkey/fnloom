@@ -115,7 +115,7 @@ type PreviewAnswer = {
       grants?: {
         hub: ("search" | "embed" | "fns" | "settings" | "state" | "resources" | "approvals" | "connections" | "decide" | "data" | "runs" | "ai" | "vault")[];
         models?: {
-          roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+          roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
           models?: string[] | undefined;
           perRun?: number | undefined;
           perDay?: number | undefined;
@@ -385,7 +385,7 @@ type PreviewAnswer = {
       promptExamples?: number | undefined;
       group?: string | undefined;
       flags?: boolean | undefined;
-      roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+      roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
       live?: {
         every: number;
       } | undefined;
@@ -656,7 +656,7 @@ type PreviewAnswer = {
     grants?: {
       hub: ("search" | "embed" | "fns" | "settings" | "state" | "resources" | "approvals" | "connections" | "decide" | "data" | "runs" | "ai" | "vault")[];
       models?: {
-        roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+        roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
         models?: string[] | undefined;
         perRun?: number | undefined;
         perDay?: number | undefined;

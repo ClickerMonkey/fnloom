@@ -28,6 +28,7 @@ import type { ModelDefault } from '../execution/model-defaults.ts';
 import type { KeySignIn } from '../api/key-sign-ins.ts';
 import type { LogTransportFactory, MetricsExporter } from '../telemetry/index.ts';
 import type { ScheduledJob } from '../jobs/index.ts';
+import type { SourceKindDriver } from '../sources/kinds.ts';
 import type { FileRoute } from '../api/serve.ts';
 import type { MarketplaceSource } from '../marketplace/index.ts';
 import type { ExtensionHubFn } from './hub-fns.ts';
@@ -109,6 +110,11 @@ export interface HubExtension {
   };
   /** Scheduled jobs. */
   readonly jobs?: ReadonlyArray<(context: ExtensionContext) => ScheduledJob>;
+  /**
+   * Kinds of context source (`sources/kinds.ts`): a cloud service's listing, downloads and change feed (Google Drive,
+   * SharePoint, GitLab, Dropbox). A kind with a capability is offered only while that capability is on.
+   */
+  readonly sourceKinds?: ReadonlyArray<(context: ExtensionContext) => SourceKindDriver>;
   /** Web API slices (`@ayepi/plugin` plugins), installed after the hub's and merged into its spec and docs. */
   readonly apiSlices?: ReadonlyArray<(context: ExtensionContext) => AnyPlugin>;
   /** HTTP routes outside the web API (a `/metrics` endpoint, a webhook), tried after the hub's own. */

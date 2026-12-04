@@ -345,6 +345,7 @@ cluster shares (Postgres); keep to your extension's name in `extension`. Example
 | `model.call` | a model call ended, or a hook refused it | `call` (absent when refused before its records), `modality`, `provider`, `model`, `status` (`done`, `failed`, `aborted`, `refused`), `cost`, `tokens`, `run`, `purpose`, `refused` |
 | `mcp.call` | an MCP client called a fn | `mcp`, `fn`, `actor`, `run` or `refused` |
 | `context.decision` | context proposals decided, or items' status set | `by`, `on` (`proposals`, `status`), `decision` (`accept`, `reject`, `approve`, `hide`, `restore`, `confirm_removal`), `items` |
+| `source.audit` | a context source was created, changed, synced, re-evaluated, paused, resumed, rolled back or removed; a person included or excluded files; or files were removed | `id`, `source`, `at`, `by`, `action`, `path`, `note` (one line) |
 
 Pairing a system (a phone scanning its code, an admin approving it) signs no person in: the admin's approval is an
 `admin.action`.
@@ -384,7 +385,8 @@ Pairing a system (a phone scanning its code, an admin approving it) signs no per
 
 `ScheduledJob` (`jobs/index.ts`): `{ name, every, runAtStart?, onHold?, run(signal, { key, attempt }) }`. Jobs run
 from when the hub listens until it stops taking requests; a run never overlaps the last; one that throws is logged.
-The hub's own are `content.uploads.sweep` and `license.check`. The scheduler is `RunningHub.extensions.jobs`.
+The hub's own are `content.uploads.sweep`, `license.check` and `context.sources.sync` (context sources that are due). The
+scheduler is `RunningHub.extensions.jobs`.
 
 Jobs run on the job queue backend's ports, so when several hubs share the data (an update starting the new version
 beside the old, replicas) each occurrence runs on one hub only. Occurrences are aligned to the clock (every `every` ms
@@ -394,6 +396,17 @@ stopped part-way (its hub stopping, or handing the job to another hub) runs agai
 then finishes (`onHold: 'finish'`, the default; at a stop, for most of `FNLOOM_SHUTDOWN_TIMEOUT`, then it is stopped)
 or is stopped through its signal and run again on another hub (`'handoff'`). A job stopped part-way is never
 recorded as done for its key. `runNow` runs nothing while the hub holds.
+
+### Context source kinds (`sourceKinds`)
+
+`SourceKindDriver` (`sources/kinds.ts`, exported from `fnloom/extend`): a kind of context source the hub lists itself,
+such as a cloud drive. `{ kind, label, about, listing: 'hub', schedules, capability?, open(source, { upload, cursor,
+read }, signal), watch?(source, changed) }`. `open` returns a session: `list(signal)` yields pages of `{ path, dir?,
+size, modified?, hash?, externalId? }` and the change token to keep (`cursor`); `incremental: true` says the listing
+holds only changes, so nothing unlisted is taken as gone; `read(file, signal)` gives a file's bytes. `watch` (live
+sync) subscribes to the service's change feed and calls `changed` on each change. The ledger, the rules, deciding,
+imports, removal and permissions are the hub's: a driver only lists and reads. A kind with a `capability` is offered
+only while that capability is on; the built-in kinds are `zip`, `files` and `local-folder`.
 
 ### Web API slices (`apiSlices`)
 

@@ -22,13 +22,14 @@ import type {
   ActorId, ContentRef, ContextFromResourceArgs, ContextFromResourceResult, ContextItemView, ContextLink, ContextQuery, ContextRecord, ConvertedVersion,
   DeclarableRelation, FormKind, FormRecord, LinkTarget, LlmContentPart, MadeFormKind, ModelCallId, ModelInfo, Page, QualifiedName, RememberArgs, UpdateMemoryArgs,
   ResourceForms, ResourceImportArgs, ResourcePage, ResourceQuery, ResourceReadArgs, ResourceReadResult, ResourceRecord, ResourceSource, ResourceUri, RunId, Section, SectionKey,
-  SessionId, ContextProposalId, ForgetResult, RememberResult,
+  SessionId, ContextProposalId, ForgetResult, RememberResult, ContextGroupId, ContextSourceId, NewContextStatus,
 } from '@fnloom/core';
 import type { PrimaryText } from '../index/index.ts';
 import type { ContextQuestions } from '../questions/index.ts';
 import type { ContextOwnership } from '../context-owners/service.ts';
 import type { ContextSweeper } from '../context-owners/sweep.ts';
 import type { ContextFolders } from '../context-owners/folder.ts';
+import type { ContextSources } from '../sources/service.ts';
 
 /** Who asks, so reads and writes are checked and attributed (and model-made forms are charged to the run). */
 export interface Asking {
@@ -161,8 +162,20 @@ export interface ImageQuestions {
 }
 
 /** Context made from resources, memory, and the context list as people browse it. */
+/** Where a context source puts the items it makes: its group and owner, the source, and what new items start as. */
+export interface ContextPlace {
+  readonly group: ContextGroupId;
+  readonly owner: ActorId;
+  readonly source: ContextSourceId;
+  readonly newStatus?: NewContextStatus | undefined;
+}
+
 export interface ContextLibrary {
-  fromResource(args: ContextFromResourceArgs, who: Asking): Promise<ContextFromResourceResult>;
+  /**
+   * Make context from a resource. `place` (a context source's import) puts the items in its group, owned by its owner,
+   * with the source in their origin and its status for new items.
+   */
+  fromResource(args: ContextFromResourceArgs, who: Asking, place?: ContextPlace): Promise<ContextFromResourceResult>;
   remember(args: RememberArgs, who: Asking): Promise<RememberResult>;
   /** Edit a memory its author wrote: text, title and any context option (tied fns are its `decl.fns`). */
   update(args: UpdateMemoryArgs, who: Asking): Promise<{ name: QualifiedName; applied?: boolean | undefined; proposal?: ContextProposalId | undefined }>;
@@ -196,6 +209,8 @@ export interface ResourceServices {
   readonly sweep: ContextSweeper;
   /** A group as a context folder: export and import (`context-owners/folder.ts`). */
   readonly folders: ContextFolders;
+  /** Context sources: files imported as context into a group, decided file by file and kept in step (`sources/`). */
+  readonly sources: ContextSources;
   /** Questions about images for models that can't see them. */
   readonly images: ImageQuestions;
 }

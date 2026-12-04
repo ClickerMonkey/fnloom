@@ -205,7 +205,7 @@ type FnDecl = {
   promptExamples?: number | undefined;
   group?: string | undefined;
   flags?: boolean | undefined;
-  roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+  roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
   live?: {
     every: number;
   } | undefined;

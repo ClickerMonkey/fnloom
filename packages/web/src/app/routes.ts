@@ -333,6 +333,8 @@ export async function notificationTarget(link: NotificationLink, sessionOf: Sess
   if ('models' in link) { const { tab, ...query } = link.models; return links.models(ModelsTab.safeParse(tab).data ?? 'providers', query); }
   if ('budget' in link) { return links.limits(); }
   if ('vault' in link) { return links.vaultEntry(link.vault, link.target === undefined || link.target === 'hosts' ? {} : { set: link.target }); }
+  // a context source, open on the Context page's Sources tab
+  if ('source' in link) { return links.context({ tab: 'sources', source: link.source }); }
   // the Context page (its Review tab) or one item's page
   if ('context' in link) {
     const item = QualifiedName.safeParse(link.context);

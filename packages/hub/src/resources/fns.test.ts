@@ -9,6 +9,7 @@ import { registerResourceFns, type ReachScope } from './fns.ts';
 import { HubImageQuestions } from './images.ts';
 import type { ResourceServices } from './index.ts';
 import { bytes, madePdf, resourcesRig, statOf } from './testing.ts';
+import { fake } from '../api/testing/rig.ts';
 
 /** The resource fns this module implements. */
 const NAMES = [
@@ -32,7 +33,7 @@ async function started(scope: () => ReachScope | undefined = () => undefined, ac
   const resources = await resourcesRig({ sectionShape: { minChars: 0, maxChars: 100_000 } });
   const services: ResourceServices = {
     library: resources.library, forms: resources.forms, reader: resources.reader, context: resources.context, questions: resources.questions,
-    owners: resources.owners, sweep: resources.sweep, folders: resources.folders,
+    owners: resources.owners, sweep: resources.sweep, folders: resources.folders, sources: fake<ResourceServices['sources']>('sources'),
     content: { parts: () => Promise.resolve([{ type: 'text', content: 'the text', name: 'a.md' }]) },
     images: new HubImageQuestions({ forms: resources.forms, content: resources.content, models: resources.models }),
   };

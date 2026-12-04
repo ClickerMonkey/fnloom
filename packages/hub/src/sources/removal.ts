@@ -1,0 +1,140 @@
+/**
+ * Absolute removal: what a context source does when a file it imported is excluded (by anyone), goes away at the
+ * source, or the source is removed. Nothing is hidden or kept for revert:
+ * - its context items are deleted with their edges (made, learned and authored, both ways), their index entries and
+ *   their history (`contextChanges`), so revert can't bring the text back;
+ * - open proposals naming any of them lapse (expired, with a note);
+ * - its hub resource goes with its sections and their index entries, its forms, and its stored bytes once nothing else
+ *   keeps them (the content store holds each content once, shared by everything with the same bytes).
+ * The caller keeps the one-line audit note.
+ */
+import type { Logger } from '@ayepi/log';
+import { HUB_RESOURCE_ROOT, type ActorId, type ContextRecord, type QualifiedName, type ResourceUri } from '@fnloom/core';
+import type { ContentStore } from '../api/index.ts';
+import type { ContextGraph } from '../contextor/index.ts';
+import type { Indexer } from '../index/index.ts';
+import { sectionIndexKey } from '../index/indexer.ts';
+import type { HubStore } from '../store/index.ts';
+import { allRows, rows } from '../store/rows.ts';
+import { HUB_SYSTEM } from '../catalog/availability.ts';
+
+/** What removal uses. */
+export interface RemovalDeps {
+  readonly store: HubStore;
+  readonly graph: () => Pick<ContextGraph, 'links' | 'backlinks' | 'remove' | 'replaceResourceLinks'>;
+  readonly indexer: () => Pick<Indexer, 'remove'>;
+  readonly content: Pick<ContentStore, 'remove'>;
+  readonly clock: () => number;
+  readonly log: Logger;
+  /** Told about each item removed (browsers refresh). */
+  readonly onContext?: (name: QualifiedName) => void;
+  readonly onResource?: (uri: ResourceUri) => void;
+}
+
+/** What one removal took away. */
+export interface Removed {
+  readonly items: number;
+  readonly proposals: number;
+  readonly resources: number;
+  readonly bytes: number;
+}
+
+/** Absolute removal of items and resources. */
+export class AbsoluteRemoval {
+  readonly #deps: RemovalDeps;
+
+  constructor(deps: RemovalDeps) {
+    this.#deps = deps;
+  }
+
+  /** Remove items and the resources they were made from, for good. */
+  async remove(input: { readonly items: readonly QualifiedName[]; readonly resources: readonly ResourceUri[]; readonly by: ActorId; readonly why: string }): Promise<Removed> {
+    const items = await this.#items(input.items);
+    const proposals = await this.#lapse(new Set(input.items), input.why);
+    const { resources, bytes } = await this.#resources(input.resources);
+    this.#deps.log.info('sources.removed', { items, proposals, resources, bytes, by: input.by });
+    return { items, proposals, resources, bytes };
+  }
+
+  /** Delete the items: edges, index entries, history and rows. */
+  async #items(names: readonly QualifiedName[]): Promise<number> {
+    const { store, graph, indexer } = this.#deps;
+    let removed = 0;
+    for (const name of names) {
+      await graph().replaceResourceLinks(name, []);
+      for (const edge of await graph().links(name)) await graph().remove(edge);
+      for (const edge of await graph().backlinks({ kind: 'context', name })) await graph().remove(edge);
+      for (const change of await allRows(store.table('contextChanges'), { where: { name } })) await store.table('contextChanges').remove(change.id);
+      if (await store.table('context').remove(name)) removed += 1;
+    }
+    if (names.length > 0) await indexer().remove('context', names);
+    for (const name of names) this.#deps.onContext?.(name);
+    return removed;
+  }
+
+  /** Open proposals that name a removed item lapse. */
+  async #lapse(names: ReadonlySet<string>, why: string): Promise<number> {
+    if (names.size === 0) return 0;
+    const table = this.#deps.store.table('contextProposals');
+    let lapsed = 0;
+    for await (const proposal of rows(table, { where: { status: 'open' } })) {
+      if (!proposal.items.some((item) => names.has(item))) continue;
+      await table.put({ ...proposal, status: 'expired', decidedAt: this.#deps.clock(), note: `An item it names was removed: ${why}`.slice(0, 500) });
+      lapsed += 1;
+    }
+    return lapsed;
+  }
+
+  /** Delete the resources, their sections, index entries and forms, and their bytes once nothing else keeps them. */
+  async #resources(uris: readonly ResourceUri[]): Promise<{ resources: number; bytes: number }> {
+    const { store, graph, indexer } = this.#deps;
+    const hashes = new Set<string>();
+    let resources = 0;
+    for (const uri of uris) {
+      if (!uri.startsWith(HUB_RESOURCE_ROOT)) continue;
+      const record = await store.table('resources').get(uri);
+      if (record === undefined) continue;
+      // links other items drew to it go with it
+      for (const edge of await graph().backlinks({ kind: 'resource', uri })) await graph().remove(edge);
+      const sections = await allRows(store.table('sections'), { where: { uri } });
+      await store.tx(async (tx) => {
+        for (const section of sections) await tx.table('sections').remove(section);
+        await tx.table('resources').remove(uri);
+      });
+      if (sections.length > 0) await indexer().remove('section', sections.map((section) => sectionIndexKey(uri, section.key)));
+      if (record.raw !== undefined) hashes.add(record.raw.hash);
+      resources += 1;
+      this.#deps.onResource?.(uri);
+    }
+    return { resources, bytes: await this.#bytes(hashes) };
+  }
+
+  /** Delete forms and bytes of hashes no hub resource keeps any more. */
+  async #bytes(hashes: ReadonlySet<string>): Promise<number> {
+    if (hashes.size === 0) return 0;
+    const { store, content } = this.#deps;
+    const kept = new Set<string>();
+    for await (const record of rows(store.table('resources'), { where: { system: HUB_SYSTEM } })) {
+      if (record.raw !== undefined && hashes.has(record.raw.hash)) kept.add(record.raw.hash);
+    }
+    let removed = 0;
+    for (const hash of hashes) {
+      if (kept.has(hash)) continue;
+      for (const form of await allRows(store.table('forms'), { where: { hash } })) {
+        await store.table('forms').remove(form);
+        if (form.content.hash !== hash) await content.remove?.(form.content.hash);
+      }
+      if (await content.remove?.(hash) === true) removed += 1;
+    }
+    return removed;
+  }
+}
+
+/** The items made from a resource (a source's file), read from the rows that name it as their origin. */
+export async function itemsFrom(store: HubStore, uri: ResourceUri): Promise<ContextRecord[]> {
+  const out: ContextRecord[] = [];
+  for await (const record of rows(store.table('context'), { where: { system: HUB_SYSTEM } })) {
+    if (record.origin?.type === 'resource' && record.origin.uri === uri) out.push(record);
+  }
+  return out;
+}

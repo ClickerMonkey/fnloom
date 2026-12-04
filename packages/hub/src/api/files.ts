@@ -188,6 +188,11 @@ export class FileContentStore implements ContentStore {
     return removed;
   }
 
+  async remove(hash: string): Promise<boolean> {
+    if (!CONTENT_HASH.test(hash)) { return false; }
+    return this.#o.files.delete(contentKey(hash));
+  }
+
   async presignDownload(ref: ContentRef, name: string): Promise<string> {
     const safe = name.replace(/[/\\]/g, '_').trim() || ref.hash;
     return this.#o.presign.presignDownload(`${contentKey(ref.hash)}/${safe}`, { expiresIn: this.#seconds() });

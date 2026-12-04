@@ -38,7 +38,7 @@ import { maySee } from '../context-owners/rights.ts';
 import { sha256Hex } from '../link/keys.ts';
 import type { HubStore } from '../store/index.ts';
 import type { ResourcesEnv } from './env.ts';
-import type { Asking, ContextLibrary, FormService, ResourceReader } from './index.ts';
+import type { Asking, ContextLibrary, ContextPlace, FormService, ResourceReader } from './index.ts';
 import { CHARS_PER_TOKEN, estimateTokens } from './rules.ts';
 
 /** The name prefixes of memory and of context made from resources (both reserved system names). */
@@ -116,7 +116,7 @@ export class StoreContextLibrary implements ContextLibrary {
     this.#o = options;
   }
 
-  async fromResource(input: ContextFromResourceArgs, who: Asking): Promise<ContextFromResourceResult> {
+  async fromResource(input: ContextFromResourceArgs, who: Asking, place?: ContextPlace): Promise<ContextFromResourceResult> {
     const args = ContextFromResourceArgs.parse(input);
     guardReach(args, true, who);
     const { store, graph, indexer, log } = this.#o;
@@ -125,7 +125,7 @@ export class StoreContextLibrary implements ContextLibrary {
     const chosen = args.sections === undefined ? sections : sections.filter((section) => args.sections?.includes(section.key) === true);
     if (args.sections !== undefined && chosen.length === 0) { throw reject(404, 'NO_SECTION', `${args.uri} has none of the sections ${args.sections.join(', ')}`); }
     const origin = (section?: SectionKey): ContextOrigin => ({
-      type: 'resource', uri: args.uri, version: primary.stat.version, copy: args.copy, ...(section === undefined ? {} : { section }),
+      type: 'resource', uri: args.uri, version: primary.stat.version, copy: args.copy, ...(section === undefined ? {} : { section }), ...(place === undefined ? {} : { source: place.source }),
     });
     const parent = madeName(RESOURCE, primary.stat.name, args.uri);
     const items: Made[] = [];
@@ -151,7 +151,8 @@ export class StoreContextLibrary implements ContextLibrary {
     const removing = gone.filter((record) => record.origin?.type === 'resource' && record.origin.section !== undefined && !kept.has(record.origin.section));
     const dropped = gone.filter((record) => !removing.includes(record)).map((record) => record.name);
     // what new items start as: the Documents group's own policy, else the hub's setting
-    const fresh = (await this.#o.owners?.().group(WELL_KNOWN_GROUPS.documents))?.newStatus ?? (await readNewContextStatus(store)).value;
+    // a source's import: the source's own policy, else its group's
+    const fresh = place?.newStatus ?? (await this.#o.owners?.().group(place?.group ?? WELL_KNOWN_GROUPS.documents))?.newStatus ?? (await readNewContextStatus(store)).value;
     const modified = primary.stat.modifiedAt ?? this.#o.clock();
     let links = 0;
     const written: ContextRecord[] = [];
@@ -161,6 +162,8 @@ export class StoreContextLibrary implements ContextLibrary {
         ...item.record, decl: carriedDecl(existing, item.record.decl), ...statusOnWrite(existing, fresh), ...carriedFields(existing),
         // whoever made it owns it (the hub remaking live context keeps the owner it had)
         ...(existing?.owner === undefined && who.actor !== this.#o.hubActor ? { owner: who.actor, createdBy: who.actor } : {}),
+        // a source's import lives in the source's group and belongs to its owner
+        ...(place === undefined ? {} : { group: place.group, owner: place.owner, createdBy: place.owner }),
         lastModified: item.record.decl.lastModified ?? modified,
       };
       written.push(await store.table('context').put(record));

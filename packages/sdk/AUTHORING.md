@@ -8008,7 +8008,8 @@ This is the hub contract as the SDK declares it now:
       sweep_check,
       sweep_write,
       compact,
-      image
+      image,
+      source_pick
     }
   }) => obj{ role, choice?, from, resolved?, fallback? … }
   ```
@@ -20660,7 +20661,7 @@ type HubModelInfo = {
   name: string;
   capabilities: string[];
   tier: "flagship" | "efficient" | "legacy" | "experimental";
-  roles: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[];
+  roles: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[];
   contextWindow?: number | undefined;
   pricing?: {
     input: number;
@@ -20794,7 +20795,7 @@ type ApprovalPreview = {
     grants?: {
       hub: ("search" | "embed" | "fns" | "settings" | "state" | "resources" | "approvals" | "connections" | "decide" | "data" | "runs" | "ai" | "vault")[];
       models?: {
-        roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+        roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
         models?: string[] | undefined;
         perRun?: number | undefined;
         perDay?: number | undefined;
@@ -20971,7 +20972,7 @@ type ApprovedRun = {
       grants?: {
         hub: ("search" | "embed" | "fns" | "settings" | "state" | "resources" | "approvals" | "connections" | "decide" | "data" | "runs" | "ai" | "vault")[];
         models?: {
-          roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+          roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
           models?: string[] | undefined;
           perRun?: number | undefined;
           perDay?: number | undefined;
@@ -21122,7 +21123,7 @@ type PairingGrantRequest = {
     grants?: {
       hub: ("search" | "embed" | "fns" | "settings" | "state" | "resources" | "approvals" | "connections" | "decide" | "data" | "runs" | "ai" | "vault")[];
       models?: {
-        roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+        roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
         models?: string[] | undefined;
         perRun?: number | undefined;
         perDay?: number | undefined;
@@ -22111,7 +22112,7 @@ grants gets the base only. The hub refuses (and logs as a `RefusalRecord`) anyth
 type SystemGrants = {
   hub: ("search" | "embed" | "fns" | "settings" | "state" | "resources" | "approvals" | "connections" | "decide" | "data" | "runs" | "ai" | "vault")[];
   models?: {
-    roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+    roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
     models?: string[] | undefined;
     perRun?: number | undefined;
     perDay?: number | undefined;
@@ -22245,7 +22246,7 @@ type PreviewAnswer = {
       grants?: {
         hub: ("search" | "embed" | "fns" | "settings" | "state" | "resources" | "approvals" | "connections" | "decide" | "data" | "runs" | "ai" | "vault")[];
         models?: {
-          roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+          roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
           models?: string[] | undefined;
           perRun?: number | undefined;
           perDay?: number | undefined;
@@ -22515,7 +22516,7 @@ type PreviewAnswer = {
       promptExamples?: number | undefined;
       group?: string | undefined;
       flags?: boolean | undefined;
-      roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+      roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
       live?: {
         every: number;
       } | undefined;
@@ -22786,7 +22787,7 @@ type PreviewAnswer = {
     grants?: {
       hub: ("search" | "embed" | "fns" | "settings" | "state" | "resources" | "approvals" | "connections" | "decide" | "data" | "runs" | "ai" | "vault")[];
       models?: {
-        roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+        roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
         models?: string[] | undefined;
         perRun?: number | undefined;
         perDay?: number | undefined;
@@ -23122,7 +23123,7 @@ type RunRequest = {
         grants?: {
           hub: ("search" | "embed" | "fns" | "settings" | "state" | "resources" | "approvals" | "connections" | "decide" | "data" | "runs" | "ai" | "vault")[];
           models?: {
-            roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+            roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
             models?: string[] | undefined;
             perRun?: number | undefined;
             perDay?: number | undefined;
@@ -23701,7 +23702,7 @@ type FnDecl = {
   promptExamples?: number | undefined;
   group?: string | undefined;
   flags?: boolean | undefined;
-  roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+  roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
   live?: {
     every: number;
   } | undefined;
@@ -24197,7 +24198,7 @@ type Manifest = {
     promptExamples?: number | undefined;
     group?: string | undefined;
     flags?: boolean | undefined;
-    roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+    roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
     live?: {
       every: number;
     } | undefined;
@@ -24468,7 +24469,7 @@ type Manifest = {
   grants?: {
     hub: ("search" | "embed" | "fns" | "settings" | "state" | "resources" | "approvals" | "connections" | "decide" | "data" | "runs" | "ai" | "vault")[];
     models?: {
-      roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+      roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
       models?: string[] | undefined;
       perRun?: number | undefined;
       perDay?: number | undefined;
@@ -24704,7 +24705,7 @@ type ManifestPatch = {
       promptExamples?: number | undefined;
       group?: string | undefined;
       flags?: boolean | undefined;
-      roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+      roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
       live?: {
         every: number;
       } | undefined;
@@ -25468,7 +25469,7 @@ type ModelForwardResult = ({
 const, type · declared in `packages/core/src/model-calls.ts`
 
 ```ts
-type ModelRole = "metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image";
+type ModelRole = "metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick";
 ```
 
 ### From `packages/core/src/model-names.ts`
@@ -26001,7 +26002,7 @@ type Approval = {
       grants?: {
         hub: ("search" | "embed" | "fns" | "settings" | "state" | "resources" | "approvals" | "connections" | "decide" | "data" | "runs" | "ai" | "vault")[];
         models?: {
-          roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+          roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
           models?: string[] | undefined;
           perRun?: number | undefined;
           perDay?: number | undefined;
@@ -26498,7 +26499,7 @@ type FnRecord = {
     promptExamples?: number | undefined;
     group?: string | undefined;
     flags?: boolean | undefined;
-    roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+    roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
     live?: {
       every: number;
     } | undefined;

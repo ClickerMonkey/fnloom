@@ -347,7 +347,8 @@ niche: "developer"
       sweep_check,
       sweep_write,
       compact,
-      image
+      image,
+      source_pick
     }
   }) => obj{ role, choice?, from, resolved?, fallback? … }
   ```

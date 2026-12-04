@@ -43,7 +43,7 @@ grants gets the base only. The hub refuses (and logs as a `RefusalRecord`) anyth
 type SystemGrants = {
   hub: ("search" | "embed" | "fns" | "settings" | "state" | "resources" | "approvals" | "connections" | "decide" | "data" | "runs" | "ai" | "vault")[];
   models?: {
-    roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[] | undefined;
+    roles?: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[] | undefined;
     models?: string[] | undefined;
     perRun?: number | undefined;
     perDay?: number | undefined;

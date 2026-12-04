@@ -149,6 +149,7 @@ export function testExtension(publicKey: string, record: Recorded, options: { re
       'model.call': (data) => { record.audit.push({ event: 'model.call', data }); },
       'mcp.call': (data) => { record.audit.push({ event: 'mcp.call', data }); },
       'context.decision': (data) => { record.audit.push({ event: 'context.decision', data }); },
+      'source.audit': (data) => { record.audit.push({ event: 'source.audit', data }); },
     }),
     telemetry: {
       exporters: [() => ({ name: 'test-exporter', start: (telemetry) => { record.telemetry = telemetry; record.stages.push('exporter.start'); }, stop: () => { record.stages.push('exporter.stop'); } })],

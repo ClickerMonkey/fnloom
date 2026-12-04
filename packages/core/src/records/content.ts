@@ -192,6 +192,8 @@ export const NotificationLink = z.union([
   z.object({ context: z.string(), tab: z.enum(['review', 'history']).optional() }),
   /** Admin › Budgets, where a budget (its id) is raised: one the hub's own work reached. */
   z.object({ budget: z.string().min(1) }),
+  /** A context source on the Context page's Sources tab (`context-sources.ts`): one that paused at its budget, or holds files. */
+  z.object({ source: z.string().regex(/^csr_.+$/) }),
 ]);
 export type NotificationLink = z.infer<typeof NotificationLink>;
 

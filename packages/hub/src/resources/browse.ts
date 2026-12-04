@@ -58,6 +58,7 @@ export function groupOf(record: ResourceRecord, grouping: ResourceGrouping, cont
           return { value: `web:${host}`, label: host };
         }
         case 'run': return { value: `run:${source.fn}`, label: source.fn };
+        case 'source': return { value: `source:${source.source}`, label: 'A context source' };
       }
       break;
     }

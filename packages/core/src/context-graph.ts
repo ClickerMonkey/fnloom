@@ -35,7 +35,11 @@ export const ContextOrigin = z.discriminatedUnion('type', [
   /** Written by a person or an agent (`hub/remember`), for a scope. Named `memory/<slug>-<hash>`. */
   z.object({ type: z.literal('memory'), scope: MemoryScope, author: ActorId, run: RunId.optional() }),
   /** Made from a resource or one of its sections (`hub/ctx_from_resource`). Named `resource/<slug>-<hash>`. */
-  z.object({ type: z.literal('resource'), uri: ResourceUri, section: SectionKey.optional(), version: z.string(), copy: ContextCopy }),
+  z.object({
+    type: z.literal('resource'), uri: ResourceUri, section: SectionKey.optional(), version: z.string(), copy: ContextCopy,
+    /** The context source that imported the resource (`context-sources.ts`), when one did. */
+    source: z.string().regex(/^csr_.+$/).optional(),
+  }),
 ]);
 export type ContextOrigin = z.infer<typeof ContextOrigin>;
 export type ContextOriginType = ContextOrigin['type'];

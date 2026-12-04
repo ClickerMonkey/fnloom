@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { client } from '@ayepi/core';
-import { ActorId, exportLicenseKey, HubMcpId, hubWebSpec, PERSONAL_CAPABILITIES, signLicense, VaultName, VaultUseId, type HubWebSpec } from '@fnloom/core';
+import { ActorId, ContextSourceId, exportLicenseKey, SourceAuditId, HubMcpId, hubWebSpec, PERSONAL_CAPABILITIES, signLicense, VaultName, VaultUseId, type HubWebSpec } from '@fnloom/core';
 import { AUDIT_EVENTS, type AuditEventName } from '../bus.ts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SETUP_FILE } from '../api/auth.ts';
@@ -137,7 +137,7 @@ describe('extension points', () => {
   it('starts its exporter, adds its job and model-call hook, its marketplace source and its log transport', async () => {
     expect(record.stages).toContain('exporter.start');
     expect(record.telemetry).toBe(running().services.telemetry);
-    expect(running().extensions.jobs.names()).toEqual(['content.uploads.sweep', 'license.check', 'test.job']);
+    expect(running().extensions.jobs.names()).toEqual(['content.uploads.sweep', 'license.check', 'context.sources.sync', 'test.job']);
     await running().extensions.jobs.runNow('test.job');
     expect(record.jobs).toHaveLength(1);
     expect(running().extensions.modelHooks.names()).toEqual(['vault.mask', 'test-policy', 'budget', 'records']);
@@ -182,6 +182,7 @@ describe('extension points', () => {
     bus.publish('model.call', { modality: 'chat', provider: 'p', model: 'm', status: 'refused', cost: 0, tokens: 0, refused: 'not here' });
     bus.publish('mcp.call', { mcp: HubMcpId.parse('mcp_1'), fn: 'hub/search_fns', actor: tokens.user.id, refused: 'rate' });
     bus.publish('context.decision', { by: tokens.user.id, on: 'status', decision: 'hide', items: [{ id: 'notes/a', status: 'hidden' }] });
+    bus.publish('source.audit', { id: SourceAuditId.parse('sau_1'), source: ContextSourceId.parse('csr_1'), at: 1, by: tokens.user.id, action: 'paused', note: 'Paused.' });
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(new Set(record.audit.map((one) => one.event))).toEqual(new Set(Object.keys(AUDIT_EVENTS)));
     await expect(api().call('hubCapabilities', as)).resolves.toMatchObject({ seats: 10, notices: [] });

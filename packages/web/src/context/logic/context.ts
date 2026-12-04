@@ -17,7 +17,7 @@ import type { IconName, Outcome, Tone } from '../../ui/index.ts';
  * The Context page's tabs: every item, and Review (admins). Plans (`hub/ctx_plan`) join here as `plans` when they
  * land: add the value, its tab in `ContextPage.vue`'s `tabs`, and its panel in the page's tab slot.
  */
-export const ContextTab = z.enum(['items', 'review', 'plans']);
+export const ContextTab = z.enum(['items', 'review', 'plans', 'sources']);
 export type ContextTab = z.infer<typeof ContextTab>;
 
 /** The `/context` page's query: the list's written query (`origin:memory tabs`), its advanced search options, the tab, and the dialogs open over it. */
@@ -31,6 +31,8 @@ export const ContextBrowseQuery = z.object({
   remember: z.literal('1'),
   /** The "make context from a resource" dialog. */
   from: z.literal('1'),
+  /** The Sources tab's open source (`csr_…`). */
+  source: z.string().regex(/^csr_.+$/),
 }).partial();
 export type ContextBrowseQuery = z.infer<typeof ContextBrowseQuery>;
 

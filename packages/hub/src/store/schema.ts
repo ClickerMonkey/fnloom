@@ -110,6 +110,11 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   contextGroups: [['parent']],
   contextProposals: [['status', 'createdAt'], ['group', 'status']],
   contextChanges: [['name', 'number'], ['run']],
+  // context sources: a group's sources and the due ones, a source's ledger by decision, import state and content, its syncs and audit
+  contextSources: [['group'], ['nextSync']],
+  sourceFiles: [['source', 'decision'], ['source', 'import'], ['source', 'hash'], ['import']],
+  sourceSyncs: [['source', 'number']],
+  sourceAudit: [['source', 'at']],
   extensionRows: [['extension', 'collection', 'at']],
   // context costs: shares by group, source, owner, item and person over time, a line's shares, a receipt's; the rollup by day
   modelCallShares: [['at'], ['group', 'at'], ['source', 'at'], ['owner', 'at'], ['item', 'at'], ['actor', 'at'], ['ledger'], ['call'], ['receipt']],

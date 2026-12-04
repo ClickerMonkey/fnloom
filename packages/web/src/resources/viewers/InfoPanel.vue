@@ -22,6 +22,7 @@ const source = computed(() => {
     case 'upload': return 'An upload';
     case 'web': return `The web: ${from.finalUrl ?? from.url}${from.rendered ? ' (rendered)' : ''}`;
     case 'run': return `A run of ${from.fn}`;
+    case 'source': return 'A context source';
   }
 });
 const facts = computed(() => [
