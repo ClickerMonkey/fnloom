@@ -83,6 +83,8 @@ jobs:
             .release/*.tgz
             .release/release.json
           if-no-files-found: error
+          # .release starts with a dot, and upload-artifact skips hidden folders unless asked
+          include-hidden-files: true
           retention-days: 7
 
   publish:
