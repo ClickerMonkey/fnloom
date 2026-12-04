@@ -235,12 +235,20 @@ export function buildSystems(options: SystemsOptions) {
      * records of the one api instance (before systems connect).
      */
     async migrate(): Promise<number> {
+      const migrated = await this.migrateData();
+      await this.reconcile();
+      return migrated;
+    },
+    /** The data part of `migrate`: build 1's rows onto instances, api instances onto services (a data step, run once). */
+    async migrateData(): Promise<number> {
       const migrated = await migrateLegacyInstances(store, log);
       const api = await migrateApiServices({ store, vault: options.secrets, log, clock });
-      // rows a killed hub left saying connected: nothing is connected yet at boot
+      return migrated + api.services + api.removed;
+    },
+    /** Rows a killed hub left saying connected: nothing is connected to this hub yet at its start (every start). */
+    async reconcile(): Promise<void> {
       const stale = await instances.reconcile();
       if (stale.length > 0) { log.info('link.status.reconciled', { disconnected: stale.map((ref) => `${ref.system}@${ref.instance}`) }); }
-      return migrated + api.services + api.removed;
     },
     /** Start following the bus (indexing) and the embedders. */
     start(): void {

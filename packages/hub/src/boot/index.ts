@@ -24,6 +24,7 @@ import type {
 } from '../chat/index.ts';
 import type { AgentLoop, Ledger, LimitResolver, LlmGateway, PolicyEngine, ProviderService, RunService } from '../execution/index.ts';
 import type { HubCompactor } from '../execution/compaction.ts';
+import type { Intake, RunHosts } from '../execution/ports.ts';
 import type { Embedders, Indexer, Search, Suggester } from '../index/index.ts';
 import type { ImageEmbeddingSettings } from '../index/image-setting.ts';
 import type { EmbedderSettings } from '../index/embedder-setting.ts';
@@ -97,6 +98,8 @@ export interface HubServices {
     readonly policies: PolicyEngine; readonly handlers: HandlerAnswers; readonly providers: ProviderService;
     /** Chat compaction (`execution/compaction.ts`). */
     readonly compaction: HubCompactor;
+    /** Holding and resuming the run and model-call queues (several hubs on one queue). */
+    readonly intake: Intake;
   };
   readonly chat: {
     readonly sessions: SessionService; readonly turns: TurnService; readonly reply: ReplyRule; readonly enrich: MessageEnricher;
@@ -198,6 +201,10 @@ export interface ModuleContext {
    * contract, and execution implements them beside the hub's own fns. None when absent.
    */
   readonly extensionFns?: Pick<ExtensionHubFns, 'decls' | 'register'>;
+  /** This hub among the hubs on the same data (`updates/ownership.ts`): runs carry its boot; absent: one hub (tests). */
+  readonly hubHost?: (RunHosts & { alive(boot: string): Promise<boolean>; readonly lease: number }) | undefined;
+  /** Events other hubs on the same data published (`bus/relay.ts`); absent: one hub. */
+  readonly remoteBus?: Pick<EventBus, 'subscribe'> | undefined;
 }
 
 /** Builds one module. Synchronous: anything slow goes in its hooks. */
@@ -220,6 +227,13 @@ export interface RunningHub {
     readonly marketplace: Marketplace;
     readonly modelHooks: ModelCallHooks;
   };
+  /** This hub process's boot id (its runs carry it, `updates/ownership.ts`). */
+  readonly boot: string;
+  /**
+   * Taking work. `hold` stops claiming scheduled job firings and leasing runs and model calls at once (another hub on
+   * the same data takes them; what runs here finishes); `resume` takes work again. A stop holds first.
+   */
+  readonly intake: Intake;
   stop(): Promise<void>;
 }
 

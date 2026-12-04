@@ -19,6 +19,43 @@ import { TABLE_DEFS, TABLE_NAMES, tableIndexes, tableLayout } from './schema.ts'
 import { DriverTable } from './table.ts';
 import { SqlRecordQueries, type RecordQueries } from './records.ts';
 import { SqlListQueries, type ListQueries } from './lists.ts';
+import { createAuxTable } from './auxTables.ts';
+import type { HubMetaPort } from './hub-meta.ts';
+
+/** The `_hub` rows on a driver's connection; the table is made the first time it is used (before `migrate`, for the start's checks). */
+class DriverHubMeta implements HubMetaPort {
+  readonly #scope: Scope;
+  readonly #sql: StoreSql;
+  #ready: Promise<void> | undefined;
+
+  constructor(scope: Scope, sql: StoreSql) {
+    this.#scope = scope;
+    this.#sql = sql;
+  }
+
+  #ensure(): Promise<void> {
+    this.#ready ??= createAuxTable(this.#scope.db, '_hub', this.#sql).catch((error: unknown) => { this.#ready = undefined; throw error; });
+    return this.#ready;
+  }
+
+  async get(key: string): Promise<string | undefined> {
+    await this.#ensure();
+    const row = await this.#scope.db.selectFrom('_hub').select('value').where('key', '=', key).executeTakeFirst();
+    return row?.value;
+  }
+
+  async set(key: string, value: string): Promise<void> {
+    await this.#ensure();
+    await this.#sql.upsert(this.#scope.db, { table: '_hub', key: 'key', rows: [{ key, value }], conflict: { update: ['value'] } });
+  }
+
+  async list(prefix: string): Promise<ReadonlyArray<{ key: string; value: string }>> {
+    await this.#ensure();
+    // a range on the key, not `like` (a prefix may hold `_` or `%`)
+    const rows = await this.#scope.db.selectFrom('_hub').select(['key', 'value']).where('key', '>=', prefix).where('key', '<', `${prefix}￿`).orderBy('key').execute();
+    return rows.filter((row) => row.key.startsWith(prefix));
+  }
+}
 
 /** What every scope of one store shares. */
 interface Shared {
@@ -40,6 +77,7 @@ export class DriverStore implements HubStore {
   readonly recordQueries: RecordQueries;
   readonly lists: ListQueries;
   readonly ports: AyepiPorts;
+  readonly meta: HubMetaPort;
   /** Hybrid (vector + text) search over this store's indexes. */
   readonly search: HybridSearch;
   readonly #shared: Shared;
@@ -53,6 +91,7 @@ export class DriverStore implements HubStore {
     this.recordQueries = new SqlRecordQueries(scope, shared.sql);
     this.lists = new SqlListQueries(scope, shared.sql);
     this.ports = shared.connection.ports(scope);
+    this.meta = new DriverHubMeta(scope, shared.sql);
     this.search = new HybridSearch(this, shared.tuning);
   }
 
@@ -92,6 +131,14 @@ export class DriverStore implements HubStore {
       });
     }
     log.info('store.migrated', { tables: TABLE_NAMES.length, changed: changes.length, embedders: indexes.embedders, rebuiltVectors: indexes.rebuiltVectors });
+  }
+
+  /** Copy the whole database to a file while it runs, when the driver can (SQLite's `VACUUM INTO`); false when it can't. */
+  async backup(file: string): Promise<boolean> {
+    const { connection } = this.#shared;
+    if (connection.backup === undefined) return false;
+    await connection.backup(file);
+    return true;
   }
 
   async close(): Promise<void> {

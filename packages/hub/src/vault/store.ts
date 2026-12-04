@@ -9,7 +9,7 @@
  * the connection module seals itself). Reads are untouched.
  */
 import type { RowOf, TableName } from '@fnloom/core';
-import type { AyepiPorts, HubQueue, HubStore, HubTable, TextIndex } from '../store/index.ts';
+import type { AyepiPorts, HubPubSub, HubQueue, HubStore, HubTable, TextIndex } from '../store/index.ts';
 import type { VaultGuard } from './guard.ts';
 
 /** Tables whose rows are never masked. */
@@ -53,6 +53,14 @@ function guardedText(text: TextIndex, guard: VaultGuard): TextIndex {
 }
 
 /** The ayepi ports with the guard in front of every job a queue takes (a job queue backend's as well as the store's). */
+/** A pub/sub whose messages are masked before they are published (they may be written to the database). */
+function guardedPubSub(pubsub: HubPubSub, guard: VaultGuard): HubPubSub {
+  return {
+    publish: (message) => pubsub.publish(guard.maskText(message, 'bus')),
+    subscribe: (listener) => pubsub.subscribe(listener),
+  };
+}
+
 export function guardedPorts(ports: AyepiPorts, guard: VaultGuard): AyepiPorts {
   const queues = new Map<string, HubQueue>();
   const queueOf = (name: string): HubQueue => {
@@ -64,6 +72,8 @@ export function guardedPorts(ports: AyepiPorts, guard: VaultGuard): AyepiPorts {
     work: { ...ports.work, queue: guardedQueue(ports.work.queue, guard) },
     queue: queueOf,
     rate: ports.rate,
+    // live events written for other processes on the same database: a vault value in one is masked before it is stored
+    ...(ports.bus === undefined ? {} : { bus: guardedPubSub(ports.bus, guard) }),
   };
 }
 
@@ -88,6 +98,9 @@ export function guardedStore(store: HubStore, guard: VaultGuard): HubStore {
     get recordQueries() { return store.recordQueries; },
     get lists() { return store.lists; },
     ports,
+    // bookkeeping and backups hold no secrets a run wrote
+    meta: store.meta,
+    ...(store.backup === undefined ? {} : { backup: (file: string) => store.backup?.(file) ?? Promise.resolve(false) }),
     migrate: () => store.migrate(),
     close: () => store.close(),
   };

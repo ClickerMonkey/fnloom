@@ -14,6 +14,7 @@ import type { Server as NetServer } from 'node:net';
 import type { AnySpec, Server, WsConn } from '@ayepi/core';
 import type { Logger } from '@ayepi/log';
 import { createRequestListener, routeUpgrades, upgradeHandler, type UpgradeHandler } from '@ayepi/node';
+import { parseUiVersion, UI_OUTDATED, UI_VERSION_HEADER, uiVerdict, uiVersionHeader, type HubUiInfo, type UiVerdict } from '@fnloom/core';
 import { dualServer, type DualServer, type TlsSource } from './dual.ts';
 import { secureFileResponse, secureResponse, type FileRoute } from './serve.ts';
 
@@ -64,6 +65,22 @@ export interface HttpFrontOptions {
   readonly tls?: TlsSource;
   readonly clock: () => number;
   readonly log: Logger;
+  /**
+   * The version handshake with the web app (core's `uiVerdict`): every `/api` answer says which hub this is
+   * (`x-fnloom-hub`), and a window whose web API generation the hub no longer accepts gets `409 ui-outdated` (and its
+   * socket is refused) instead of half-working. Absent: no handshake.
+   */
+  readonly ui?: HubUiInfo;
+}
+
+/** The header every `/api` answer carries: `<version>;<apiEpoch>;<build>` of the hub. */
+export const HUB_VERSION_HEADER = 'x-fnloom-hub';
+/** The header saying what a window should do when it isn't the hub's own build: `reload-offered` or `reload-needed`. */
+export const UI_VERDICT_HEADER = 'x-fnloom-ui-verdict';
+
+/** The verdict for a request: from its header, or for a socket its `ui` query parameter. */
+export function requestVerdict(ui: HubUiInfo, header: string | string[] | null | undefined): UiVerdict {
+  return uiVerdict(parseUiVersion(Array.isArray(header) ? header[0] : header), ui);
 }
 
 /** The HTTP and WebSocket front. */
@@ -79,7 +96,12 @@ export class HttpFront {
     this.#o = options;
     this.#web = createRequestListener(options.web);
     this.#mcp = createRequestListener(options.mcp);
-    const browser = upgradeHandler(options.web, { heartbeat: options.heartbeat, clock: options.clock, closeAt: (req) => this.#closeAt(req), maxPayload: options.maxMessage.browser });
+    const ui = options.ui;
+    const browser = upgradeHandler(options.web, {
+      heartbeat: options.heartbeat, clock: options.clock, closeAt: (req) => this.#closeAt(req), maxPayload: options.maxMessage.browser,
+      // a window from an app this hub no longer speaks to reloads instead of opening a socket it would misread
+      ...(ui === undefined ? {} : { admit: (req: Request) => Promise.resolve(requestVerdict(ui, new URL(req.url).searchParams.get('ui')) !== 'reload-needed') }),
+    });
     const gate = options.linkGate;
     const systems = upgradeHandler(options.link, { heartbeat: options.heartbeat, maxPayload: options.maxMessage.link, ...(gate === undefined ? {} : { admit: (req: Request) => gate.admit(req) }) });
     gate?.bind((conn, code, reason) => { systems.close(conn, code, reason); });
@@ -146,6 +168,17 @@ export class HttpFront {
         return;
       }
       if (path === API_PREFIX || path.startsWith(`${API_PREFIX}/`)) {
+        const ui = this.#o.ui;
+        if (ui !== undefined) {
+          res.setHeader(HUB_VERSION_HEADER, uiVersionHeader(ui));
+          const verdict = requestVerdict(ui, req.headers[UI_VERSION_HEADER]);
+          if (verdict !== 'ok') res.setHeader(UI_VERDICT_HEADER, verdict);
+          if (verdict === 'reload-needed') {
+            res.writeHead(409, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+              .end(JSON.stringify({ error: { code: UI_OUTDATED, message: 'This window is from an older version of fnloom. Reload it to keep going.' } }));
+            return;
+          }
+        }
         req.url = `${path.slice(API_PREFIX.length) || '/'}${url.search}`;
         this.#web(req, res);
         return;

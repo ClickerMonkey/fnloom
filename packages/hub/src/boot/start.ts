@@ -22,6 +22,13 @@ import { contextOf, extensionParts, extensionViews, ExtensionBundleRoute, LICENS
 import type { HubExtension } from '../extensions/index.ts';
 import { ExtensionHubFns, NO_EXTENSION_HUB_FNS } from '../extensions/hub-fns.ts';
 import { JobScheduler } from '../jobs/index.ts';
+import { BusRelay } from '../bus/relay.ts';
+import { crossHubEvents } from '../api/events.ts';
+import { HubMeta } from '../store/hub-meta.ts';
+import { backupBeforeMigrate } from '../updates/backup.ts';
+import { HubHost, NamedLeases } from '../updates/ownership.ts';
+import { hubUiInfo } from '../updates/version.ts';
+import { existsSync } from 'node:fs';
 import { Marketplace, publicIndexSource } from '../marketplace/index.ts';
 import { createTelemetry } from '../telemetry/index.ts';
 import { instrumentHub, observeHttp } from '../telemetry/instrument.ts';
@@ -116,6 +123,9 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
   const bus = new MemoryEventBus((event, error) => { log.error('bus.listener.failed', { event }, error); });
   const modules = replacedModules(options.modules, extensions.loaded, log);
 
+  // a database that exists before this start is copied before a new version's migrations change it
+  const dbFile = settings.hubEnv.FNLOOM_DB_FILE;
+  const existed = settings.extensionsEnv.FNLOOM_STORE !== 'sqlite' || (dbFile !== ':memory:' && dbFile !== '' && existsSync(dbFile));
   const opened = await storeFactory(settings, modules, points((e) => e.storeDrivers), has)({
     // vector tables are sized by the embedder's declaration once the index knows it (`vectors.ensure`)
     file: settings.hubEnv.FNLOOM_DB_FILE, now: clock, log,
@@ -125,7 +135,18 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
   /** Once the lifecycle starts, stopping it closes the store and the log. */
   let lifecycleOwns = false;
   try {
+    // `_hub`: refuse data a newer hub wrote that this one can't read; copy the database when the version changed
+    const meta = store.meta === undefined ? undefined : new HubMeta(store.meta, { version: HUB_INFO.version, clock, log });
+    await meta?.assertReadable();
+    if (existed && settings.updatesEnv.FNLOOM_BACKUPS && meta !== undefined) {
+      const { FNLOOM_BACKUP_KEEP: keep, FNLOOM_BACKUP_DAYS: days } = settings.updatesEnv;
+      await backupBeforeMigrate({
+        backup: store.backup === undefined ? undefined : (file) => store.backup?.(file) ?? Promise.resolve(false),
+        dir: join(settings.hubEnv.FNLOOM_DATA, 'backups'), from: await meta.lastVersion(), to: HUB_INFO.version, keep, days, clock, log,
+      });
+    }
     await store.migrate();
+    await meta?.recordStart();
     const keys = await loadKeys(settings, options.keyMaker ?? { secret: randomSecret, vapid: generateVapidKeys });
     const identity = await readHubIdentity(store, settings.hubEnv.FNLOOM_NAME, HUB_INFO.version);
     const hubActor = await ensureHubActor(store, clock, identity.name);
@@ -145,6 +166,11 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     }, points((e) => e.filesStores), has);
     // the job queue backend (`FNLOOM_QUEUE`): the store's own ports, or an extension's, with the vault's guard in front
     const jobQueue = await openJobQueue({ settings, store, log }, points((e) => e.queueBackends), has, vaultGuard);
+    // this hub among the hubs on the same data (an update beside the old version, replicas): runs carry its boot, its
+    // live events reach the others' windows, and named leases keep one-at-a-time work to one hub
+    const hubHost = new HubHost({ kv: store.ports.work.store, version: HUB_INFO.version, lease: settings.updatesEnv.FNLOOM_HUB_LEASE, clock, log });
+    const leases = new NamedLeases(jobQueue.ports.work.store, hubHost.boot, settings.updatesEnv.FNLOOM_HUB_LEASE);
+    const relay = new BusRelay({ bus, pubsub: store.ports.bus, boot: hubHost.boot, events: crossHubEvents(), log });
     const telemetry = createTelemetry();
     const modelHooks = new ModelCallHooks();
     const files = new NamedContentFiles(contentFiles.files);
@@ -152,7 +178,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
 
     const base: BaseServices = { settings, log, clock, bus, store, capabilities, telemetry };
     const api = apiServices(base, {
-      keys, files, guard: vaultGuard, presign: mounted.presign, pushSender: options.pushSender ?? webPushSender({ ...keys.vapid, subject: settings.pushEnv.FNLOOM_VAPID_SUBJECT }),
+      keys, files, guard: vaultGuard, eventsBus: relay.merged, presign: mounted.presign, pushSender: options.pushSender ?? webPushSender({ ...keys.vapid, subject: settings.pushEnv.FNLOOM_VAPID_SUBJECT }),
       identityProviders: extensions.loaded.flatMap((one) => (one.extension.identityProviders ?? []).map((make) => ({ make, settings: one.settings }))),
     });
     // the hub fns extensions add (`HubExtension.hubFns`), checked again against the hub's own names; a fn whose
@@ -164,6 +190,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     const { hub, builds, context } = assemble(base, api, modules, {
       peers: systems, hubActor, systemTokens: new JwtSystemTokens({ secret: keys.jwtSecret, ttl: settings.authEnv.FNLOOM_ACCESS_TTL }), vaultGuard,
       modelHooks, ...(jobQueue.ports === store.ports ? {} : { jobQueue: jobQueue.ports }), extensionFns,
+      hubHost, ...(relay.on ? { remoteBus: relay.remote } : {}),
     });
     // what each extension adds once the hub's services exist (their factories read services lazily)
     const added = extensionParts(extensions.loaded, hub);
@@ -176,7 +203,17 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     const hubFns = new Set((await hubManifest(extensionFns.decls())).fns.map((fn) => `${HUB_SYSTEM}/${fn.name}`));
     const stopInstruments = instrumentHub(telemetry, { bus, queue: () => jobQueue.ports.work.queue, clock, version: HUB_INFO.version, hubFns });
     const marketplace = new Marketplace([publicIndexSource({ url: settings.extensionsEnv.FNLOOM_MARKETPLACE_URL, clock }), ...added.marketplaceSources], has);
-    const jobs = new JobScheduler(log);
+    // scheduled jobs on the job queue's ports: each occurrence fires on one hub of those sharing the data
+    const jobs = new JobScheduler(log, {
+      ports: { queue: jobQueue.ports.queue('jobs'), store: jobQueue.ports.work.store, pubsub: jobQueue.ports.work.pubsub }, leases, clock,
+    });
+    /** Taking work: a hub asked to hold (a stop, or another hub taking over) claims no firings and leases nothing new. */
+    const intake = {
+      hold: (): void => { jobs.hold(); hub.execution.intake.hold(); },
+      resume: (): void => { jobs.resume(); hub.execution.intake.resume(); },
+      held: (): boolean => jobs.held || hub.execution.intake.held(),
+    };
+    let stopRelay: (() => void) | undefined;
     jobs.add({
       name: 'content.uploads.sweep', every: settings.httpEnv.FNLOOM_PRESIGN_TTL,
       run: async () => {
@@ -236,6 +273,8 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
       observe: observeHttp(telemetry),
       tls: api.https,
       tokenExpiry: (token) => accessTokenExpiry(token, keys.jwtSecret),
+      // which hub this is, for the web app; a window too old for this hub reloads instead of half-working
+      ui: hubUiInfo(HUB_INFO.version, webDist(settings)),
     });
     const onError = (error: unknown, phase: string, plugin: string): void => { log.warn('plugin.teardown.failed', { phase, plugin }, error); };
     const webHost = createPluginHost(web, { onError });
@@ -251,6 +290,8 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
       {
         name: COMPONENTS.store, deps: [COMPONENTS.log],
         post: async () => {
+          stopRelay?.();
+          await hubHost.stop();
           for (const stop of stopAudit) stop();
           stopInstruments();
           contentFiles.close();
@@ -277,6 +318,8 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
         name: COMPONENTS.http, deps: [COMPONENTS.work],
         up: async () => {
           port = await front.listen(port, settings.hubEnv.FNLOOM_HOST);
+          await hubHost.start(port);
+          stopRelay = relay.start();
           jobs.start();
           for (const exporter of added.exporters) { await exporter.start(telemetry); }
           api.https.listening(port);
@@ -286,7 +329,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
           log.info('hub.listening', { port, host: settings.hubEnv.FNLOOM_HOST, version: HUB_INFO.version, https: api.https.enabled() ? api.https.source : 'off' });
         },
         pre: async () => {
-          jobs.stop();
+          await jobs.stop();
           for (const exporter of added.exporters) {
             try { await exporter.stop?.(); } catch (error) { log.warn('telemetry.exporter.stop.failed', { exporter: exporter.name }, error); }
           }
@@ -305,11 +348,14 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
       {
         name: COMPONENTS.installed, deps: [COMPONENTS.links], post: installed.post,
         up: async () => { await hub.link.supervisor.startAll(); await installed.up(); },
-        pre: async () => { await installed.pre(); await hub.link.supervisor.stopAll('shutdown'); },
+        // stopping starts by taking no new work: no job firings, no leases on runs or model calls
+        pre: async () => { intake.hold(); await installed.pre(); await hub.link.supervisor.stopAll('shutdown'); },
       },
     ];
     for (const component of components) { lc.register(component); }
     lifecycleOwns = true;
+    // say this hub is running before its work starts, so another hub never takes its runs as a gone hub's
+    await hubHost.start();
     try {
       await lc.up();
     } catch (error) {
@@ -319,6 +365,8 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     const running: RunningHub = {
       services: hub,
       extensions: { loaded: extensions.loaded, jobs, marketplace, modelHooks },
+      boot: hubHost.boot,
+      intake,
       get port() { return port; },
       get url() { return `http://127.0.0.1:${port}`; },
       stop: async () => {

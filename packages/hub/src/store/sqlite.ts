@@ -34,23 +34,27 @@ export function connectSqlite(options: StoreOptions): StoreConnection {
   database.pragma(`busy_timeout = ${tuning.FNLOOM_DB_BUSY_TIMEOUT}`);
   if (onDisk) database.pragma('journal_mode = WAL');
   database.pragma('synchronous = NORMAL');
+  const poll = tuning.FNLOOM_PUBSUB_POLL === 0 || !onDisk ? false : tuning.FNLOOM_PUBSUB_POLL;
   const portOptions: SqliteOptions = options.now === undefined ? { prefix: PORT_PREFIX } : { prefix: PORT_PREFIX, now: options.now };
   const raw: RawPorts = {
     database,
     options: portOptions,
     queue: sqliteQueue(database, portOptions),
     store: sqliteStore(database, { ...portOptions, sweepEvery: tuning.FNLOOM_KV_SWEEP_EVERY }),
-    // one process: messages stay in memory and never touch the database
-    pubsub: sqlitePubSub(database, { ...portOptions, poll: false }),
+    // with polling on, other processes on the same file hear the queue's wake-ups and cancels (and the bus relay its
+    // own channel); off, this is the only process and messages stay in memory
+    pubsub: sqlitePubSub(database, { ...portOptions, poll }),
+    ...(poll === false ? {} : { bus: sqlitePubSub(database, { ...portOptions, prefix: `${PORT_PREFIX}bus_`, poll }) }),
     rate: sqliteRateStore(database, { prefix: PORT_PREFIX, sweepEvery: tuning.FNLOOM_KV_SWEEP_EVERY }),
   };
   const root = openKysely(database);
+  const rootScope = new RootScope(root);
   /** Named queues, shared by every scope of the store so each is made once. */
   const named = new Map<string, SqliteQueue>();
   /** Each embedder's table size, as made in the database (grows as `vectors.ensure` makes tables). */
   const dimensions = new Map(Object.entries(options.dimensions ?? {}));
   return {
-    root: new RootScope(root),
+    root: rootScope,
     text: (scope) => new SqliteTextIndex(scope),
     vectors: (scope) => new SqliteVectorIndex(scope, dimensions, log),
     ports: (scope) => new ScopedPorts(raw, scope, named),
@@ -59,8 +63,17 @@ export function connectSqlite(options: StoreOptions): StoreConnection {
       const rebuiltVectors = await createVectorTables(scope, dimensions, log);
       return { embedders: [...dimensions.keys()], rebuiltVectors };
     },
+    // a consistent copy while the hub runs: `VACUUM INTO` reads one snapshot and never blocks readers (an in-memory
+    // database has none to keep)
+    ...(onDisk ? {
+      backup: async (file: string) => {
+        mkdirSync(dirname(file), { recursive: true });
+        await rootScope.exclusive(() => { database.prepare('VACUUM INTO ?').run(file); });
+      },
+    } : {}),
     close: async () => {
       raw.pubsub.close();
+      raw.bus?.close();
       await root.destroy();
     },
   };

@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { LINK_PROTOCOL, PACKAGE_MANIFEST_FILE, type InstallSource, type InstalledSystem, type SystemPackageManifest } from '@fnloom/core';
+import { LINK_PROTOCOLS, PACKAGE_MANIFEST_FILE, type InstallSource, type InstalledSystem, type ProtocolRange, type SystemPackageManifest } from '@fnloom/core';
 import { PackageError, checkManifest } from './package/format.ts';
 import { readPackage, unzip, writeTree } from './package/index.ts';
 
@@ -40,7 +40,7 @@ export interface ZipSource {
 const run = promisify(execFile);
 
 /** Read and check a folder's `system.json`: it parses and speaks this hub's link protocol. */
-export async function readManifest(dir: string, protocol: number = LINK_PROTOCOL): Promise<SystemPackageManifest> {
+export async function readManifest(dir: string, protocol: number | ProtocolRange = LINK_PROTOCOLS): Promise<SystemPackageManifest> {
   const { manifest, problems } = checkManifest(new Uint8Array(await readFile(join(dir, PACKAGE_MANIFEST_FILE))), protocol);
   if (manifest === undefined || problems.length > 0) { throw new PackageError(problems); }
   return manifest;

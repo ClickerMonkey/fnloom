@@ -57,6 +57,11 @@ export interface ApiParts {
   readonly tls?: TlsFolder;
   /** Identity providers extensions add, after the public `password`, each with its extension's settings. */
   readonly identityProviders?: ReadonlyArray<{ readonly make: IdentityProviderFactory; readonly settings: Readonly<Record<string, object>> }>;
+  /**
+   * The bus browsers hear: this hub's events and other hubs' on the same data (`bus/relay.ts`), so a window on this hub
+   * sees work another hub does. This hub's own bus when absent.
+   */
+  readonly eventsBus?: EventBus;
 }
 
 /** The api module's services, with the concrete classes boot also drives (making the admin, sweeping uploads). */
@@ -96,7 +101,7 @@ export function apiServices(base: BaseServices, parts: ApiParts): ApiServices {
       store, sender: parts.pushSender, publicKey: parts.keys.vapid.publicKey, identity,
       onError: (error, subscription) => { log.warn('push.failed', { push: subscription.id, user: subscription.user }, error); },
     }),
-    relay: new BusEventRelay({ bus, store, ...(parts.guard === undefined ? {} : { guard: parts.guard }) }),
+    relay: new BusEventRelay({ bus: parts.eventsBus ?? bus, store, ...(parts.guard === undefined ? {} : { guard: parts.guard }) }),
     secrets: new AesSecretVault({ store, box: new SecretBox(parts.keys.secretKey, previousKeys(settings.authEnv.FNLOOM_SECRET_KEY_PREVIOUS)), clock }),
     https: new HubHttps({
       store, clock, folder: parts.tls ?? new TlsFolder(join(settings.hubEnv.FNLOOM_DATA, 'tls')), on: settings.httpEnv.FNLOOM_HTTPS, hubUrl: settings.hubEnv.FNLOOM_URL,

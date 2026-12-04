@@ -40,6 +40,32 @@ export interface ExecutionBase {
   readonly random?: IdRandom | undefined;
   readonly store: HubStore;
   readonly bus: EventBus;
+  /**
+   * Which hub runs what, when several run on the same data (`updates/ownership.ts`): runs are stamped with this hub's
+   * boot, and restart recovery only takes runs that are this hub's or whose hub is gone. Absent (tests): one hub.
+   */
+  readonly host?: RunHosts | undefined;
+}
+
+/** Taking work: a hub asked to hold leases no new runs or model calls (other hubs on the same queue take them). */
+export interface Intake {
+  hold(): void;
+  resume(): void;
+  held(): boolean;
+}
+
+/** Run ownership as execution uses it. */
+export interface RunHosts {
+  /** This hub process's boot id, stamped on the runs it makes and runs. */
+  readonly boot: string;
+  /** Whether this hub may recover a run: its own, one from before hosts, or one whose hub is gone; one hub wins each. */
+  claim(run: { readonly id: string; readonly host?: string | undefined }): Promise<boolean>;
+  /** Whether the run's hub is this one or gone (without taking it). */
+  mine(run: { readonly id: string; readonly host?: string | undefined }): Promise<boolean>;
+  /** Take a queued run to run it, so two hubs that both dequeued it never both run it; false: another hub just did. */
+  take(run: string): Promise<boolean>;
+  /** Let go of `take` once the run's new status is stored. */
+  taken(run: string): Promise<void>;
 }
 
 /** What execution needs from the other modules, by the interface that provides it. */

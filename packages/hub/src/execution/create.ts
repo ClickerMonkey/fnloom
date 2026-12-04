@@ -25,7 +25,12 @@ import { HubPolicyEngine } from './policies.ts';
 import { StoredProviders, type ProviderSource, type SeedKeys } from './providers.ts';
 import { JoinedProviderSource, offeredBy, SystemProviderSource } from '../models/remote.ts';
 import type { ProviderService } from './index.ts';
-import type { ExecutionDeps, LlmEngine } from './ports.ts';
+import type { ExecutionDeps, Intake, LlmEngine, RunHosts } from './ports.ts';
+import type { EventBus } from '../bus.ts';
+import { rows } from '../store/rows.ts';
+
+/** How often waits on runs another hub may settle are checked against the store (ms). */
+const WAITER_CHECK = 2_000;
 import { ExecutionQueues, type QueuePorts } from './queues.ts';
 import { HubRunService } from './runs.ts';
 import { LedgerSpend } from './spend.ts';
@@ -82,6 +87,10 @@ export interface ExecutionInput extends ExecutionDeps, Pick<AgentLoopDeps, 'enri
   readonly hubActor?: ActorId | undefined;
   /** The model-call hooks extensions added (`model-hooks.ts`); only the built-ins when absent. */
   readonly modelHooks?: ModelCallHooks | undefined;
+  /** Run ownership with whether a hub is alive (`updates/ownership.ts`); absent: one hub, as in tests. */
+  readonly host?: (RunHosts & { alive(boot: string): Promise<boolean>; readonly lease: number }) | undefined;
+  /** Events other hubs on the same data published (`bus/relay.ts`): their runs settling wake this hub's waits. */
+  readonly remoteBus?: Pick<EventBus, 'subscribe'> | undefined;
 }
 
 /** The execution services every other module sees. */
@@ -103,6 +112,7 @@ export interface ExecutionModule extends ExecutionServices {
    */
   start(): Promise<void>;
   stop(): Promise<void>;
+  readonly intake: Intake;
 }
 
 /** Build the execution module. */
@@ -135,6 +145,32 @@ export function createExecution(input: ExecutionInput): ExecutionModule {
   const handlers = new HandlerRelay({ ...input, runs });
   const relay = new ChildRelay(input);
   const stops: Array<() => void> = [];
+  const host = input.host;
+  /**
+   * Several hubs on the same data: runs of a hub that went away (no word from it for a lease) are taken over, as a
+   * start would: its waiting agent runs re-armed, its hub runs and the runs of systems connected here sent again.
+   */
+  const takeOver = async (): Promise<void> => {
+    if (host === undefined || queues.held) return;
+    const gone = new Map<string, boolean>();
+    const isGone = async (boot: string): Promise<boolean> => {
+      const known = gone.get(boot);
+      if (known !== undefined) return known;
+      const dead = !await host.alive(boot);
+      gone.set(boot, dead);
+      return dead;
+    };
+    const systems = new Set<string>();
+    let waiting = false;
+    for await (const run of rows(input.store.table('runs'), { where: { status: { in: ['running', 'queued', 'waiting'] } } })) {
+      if (run.host === undefined || run.host === host.boot || !await isGone(run.host)) continue;
+      if (run.status === 'waiting') waiting = true;
+      else if (run.system === HUB_SYSTEM || input.link.connection(run.system) !== undefined) systems.add(run.system);
+    }
+    const foreign = (run: { readonly host?: string | undefined }): boolean => run.host !== undefined && run.host !== host.boot && gone.get(run.host) === true;
+    if (waiting) await agents.recover(foreign);
+    for (const system of systems) await runs.resend(system, foreign);
+  };
 
   return {
     runs, agents, llm, limits, ledger, policies, handlers, hubFns, providers, compaction: agents.compaction,
@@ -159,6 +195,17 @@ export function createExecution(input: ExecutionInput): ExecutionModule {
       await agents.recover();
       await runs.resend(HUB_SYSTEM);
       await runs.watchDeadlines();
+      if (host !== undefined) {
+        // a run this hub waits on may settle on another hub: its event wakes the wait, and a slow poll backs it up
+        if (input.remoteBus !== undefined) {
+          stops.push(input.remoteBus.subscribe('run.update', ({ run }) => { void runs.checkWaiter(run).catch(() => undefined); }));
+        }
+        const waiters = setInterval(() => { void runs.checkWaiters().catch((error: unknown) => { input.log.warn('run.waiters.check-failed', { error: messageOf(error) }); }); }, WAITER_CHECK);
+        waiters.unref();
+        const sweep = setInterval(() => { void takeOver().catch((error: unknown) => { input.log.warn('run.take-over.failed', { error: messageOf(error) }); }); }, host.lease);
+        sweep.unref();
+        stops.push(() => { clearInterval(waiters); clearInterval(sweep); });
+      }
       input.log.info('execution.started', {});
     },
     async stop() {
@@ -167,6 +214,7 @@ export function createExecution(input: ExecutionInput): ExecutionModule {
       await queues.stop();
       input.log.info('execution.stopped', {});
     },
+    intake: { hold: () => { queues.hold(); }, resume: () => { queues.resume(); }, held: () => queues.held },
   };
 }
 
@@ -267,7 +315,7 @@ export function executionModule(options: {
    */
   readonly hubFns?: (module: ExecutionModule, hub: HubServices, extensionFns: ModuleContext['extensionFns']) => void;
 } = {}): ModuleFactory<'execution'> {
-  return ({ hub, hubActor, modelHooks, jobQueue, extensionFns }) => {
+  return ({ hub, hubActor, modelHooks, jobQueue, extensionFns, hubHost, remoteBus }) => {
     const settings = { queue: hub.settings.queueEnv, model: hub.settings.modelEnv, execution: hub.settings.executionEnv };
     const module = createExecution({
       settings,
@@ -298,6 +346,9 @@ export function executionModule(options: {
       // the job queue backend's ports (`FNLOOM_QUEUE`), the store's own by default
       ports: jobQueue ?? hub.store.ports,
       llm: options.llm?.(hub) ?? { stored: new JoinedProviderSource([storedProviders(hub, hubActor), systemProviders(hub)]) },
+      // several hubs on the same data: runs carry this hub's boot, and recovery takes only its own or a gone hub's
+      host: hubHost,
+      remoteBus,
     });
     options.hubFns?.(module, hub, extensionFns);
     return {

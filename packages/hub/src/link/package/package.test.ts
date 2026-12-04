@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { crc32 } from 'node:zlib';
 import { ActorId, InstanceName, LINK_PROTOCOL, PACKAGE_FORMAT, SystemName, type SystemDataExport, type SystemPackageManifest } from '@fnloom/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { checkManifest } from './format.ts';
 import { EXPORT_FILES, PackageError, pathProblems, readExport, readPackage, readTree, sealExport, sealPackage, sha256, unzip, writeTree, zip, ZipError, type ZipEntry } from './index.ts';
 
 const text = (s: string) => new TextEncoder().encode(s);
@@ -140,3 +141,17 @@ function storedZip(files: readonly ZipEntry[]): Uint8Array {
   return new Uint8Array(Buffer.concat([...parts, directory, end]));
 }
 
+
+describe('the link protocols a package may speak', () => {
+  const manifestBytes = (protocol: number): Uint8Array => new TextEncoder().encode(JSON.stringify({
+    format: PACKAGE_FORMAT, name: 'notes', version: '1.0.0', description: 'Notes.', protocol, hub: '>=0.8.0 <1.0.0', server: { entry: 'server/main.js' },
+  }));
+
+  it('takes any protocol in the hub\'s range, and says the range when it refuses one', () => {
+    expect(checkManifest(manifestBytes(LINK_PROTOCOL)).problems).toEqual([]);
+    expect(checkManifest(manifestBytes(2), { min: 1, max: 2 }).problems).toEqual([]);
+    expect(checkManifest(manifestBytes(3), { min: 1, max: 2 }).problems).toEqual(['it speaks link protocol 3; this hub speaks 1–2']);
+    expect(checkManifest(manifestBytes(2), 1).problems).toEqual(['it speaks link protocol 2; this hub speaks 1']);
+    expect(checkManifest(manifestBytes(1)).manifest?.hub).toBe('>=0.8.0 <1.0.0');
+  });
+});

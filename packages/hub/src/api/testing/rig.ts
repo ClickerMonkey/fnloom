@@ -251,7 +251,11 @@ export function fakeServices(fakes: Fakes = {}): Pick<HubServices, ModuleKey> {
       // every /link upgrade is taken
       gate: { admit: () => Promise.resolve(true), bind: () => undefined, helloed: () => undefined, linked: () => undefined, ...fakes.link?.gate },
     }),
-    execution: group('execution', keysOf<HubServices['execution']>({ runs: true, agents: true, llm: true, limits: true, ledger: true, policies: true, handlers: true, providers: true, compaction: true }), fakes.execution),
+    execution: group('execution', keysOf<HubServices['execution']>({ runs: true, agents: true, llm: true, limits: true, ledger: true, policies: true, handlers: true, providers: true, compaction: true, intake: true }), {
+      // a stopping hub holds its queues first: the fake takes no work anyway
+      intake: { hold: () => undefined, resume: () => undefined, held: () => false },
+      ...fakes.execution,
+    }),
     chat: group('chat', keysOf<HubServices['chat']>({
       sessions: true, turns: true, reply: true, enrich: true, state: true, deliveries: true, undo: true, mentions: true, presence: true, notifications: true, approvers: true, suggestions: true, compare: true,
     }), fakes.chat),

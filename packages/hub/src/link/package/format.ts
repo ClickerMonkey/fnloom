@@ -8,7 +8,7 @@
 import { sha256Hex } from '../keys.ts';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { LINK_PROTOCOL, PACKAGE_MANIFEST_FILE, PackagePath, SystemPackageManifest } from '@fnloom/core';
+import { LINK_PROTOCOLS, PACKAGE_MANIFEST_FILE, PackagePath, SystemPackageManifest, type ProtocolRange } from '@fnloom/core';
 import type { ZipEntry } from './zip.ts';
 
 /** Why a package (or a data export) was refused, with every problem found. */
@@ -47,7 +47,7 @@ export function sealPackage(manifest: SystemPackageManifest, files: readonly Zip
 }
 
 /** Check a package's entries and return its manifest and files; refused with every problem found. */
-export function readPackage(entries: readonly ZipEntry[], protocol: number = LINK_PROTOCOL): CheckedPackage {
+export function readPackage(entries: readonly ZipEntry[], protocol: number | ProtocolRange = LINK_PROTOCOLS): CheckedPackage {
   const problems = entries.flatMap((e) => pathProblems(e.path));
   const manifestEntry = entries.find((e) => e.path === PACKAGE_MANIFEST_FILE);
   if (manifestEntry === undefined) { throw new PackageError([...problems, `there is no ${PACKAGE_MANIFEST_FILE}`]); }
@@ -78,10 +78,13 @@ export function readPackage(entries: readonly ZipEntry[], protocol: number = LIN
  * Parse a `system.json` and check it speaks this hub's link protocol: the manifest when it parses, and every problem
  * found. The one manifest check, for zips (`readPackage`) and installed folders (`readManifest`).
  */
-export function checkManifest(bytes: Uint8Array, protocol: number = LINK_PROTOCOL): { manifest: SystemPackageManifest | undefined; problems: string[] } {
+export function checkManifest(bytes: Uint8Array, protocol: number | ProtocolRange = LINK_PROTOCOLS): { manifest: SystemPackageManifest | undefined; problems: string[] } {
+  const range = typeof protocol === 'number' ? { min: protocol, max: protocol } : protocol;
+  const speaks = range.min === range.max ? String(range.max) : `${String(range.min)}–${String(range.max)}`;
   const parsed = SystemPackageManifest.safeParse(parseJson(bytes));
   if (!parsed.success) { return { manifest: undefined, problems: parsed.error.issues.map((i) => `${PACKAGE_MANIFEST_FILE} ${i.path.join('.') || '(root)'}: ${i.message}`) }; }
-  const problems = parsed.data.protocol === protocol ? [] : [`it speaks link protocol ${parsed.data.protocol}; this hub speaks ${protocol}`];
+  const ok = parsed.data.protocol >= range.min && parsed.data.protocol <= range.max;
+  const problems = ok ? [] : [`it speaks link protocol ${String(parsed.data.protocol)}; this hub speaks ${speaks}`];
   return { manifest: parsed.data, problems };
 }
 

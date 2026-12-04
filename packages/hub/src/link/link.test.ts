@@ -100,6 +100,24 @@ describe('pairing with a code', () => {
   });
 });
 
+describe('link protocols and the SDK version', () => {
+  it('refuses a system that speaks no protocol the hub does, saying which, and agrees on the newest both speak', async () => {
+    const future = new FakeSystem(rig.app, 'shop', shopManifest);
+    future.speaks = { protocol: 9 };
+    future.open();
+    expect(await statusOf(future.hello())).toEqual({ status: 426, code: 'LINK_PROTOCOL' });
+    expect(rig.records.some((record) => record.msg === 'link.protocol.refused')).toBe(true);
+
+    // a range that reaches this hub's protocol connects with it, and the hub keeps the SDK version it was built with
+    const system = new FakeSystem(rig.app, 'shop', shopManifest);
+    await pairDirectly(rig, system);
+    system.speaks = { protocol: 9, protocols: { min: 1, max: 9 }, sdk: '0.9.0' };
+    const welcome = await system.connect();
+    expect(welcome).toMatchObject({ protocol: 1 });
+    expect(await rig.store.table('instances').get(main('shop'))).toMatchObject({ sdk: '0.9.0', protocol: 1 });
+  });
+});
+
 describe('pairing with a token', () => {
   it('approves at once and uses the token up', async () => {
     const { token, expiresAt } = await rig.pairing.createToken({ name: SHOP, expiresIn: 30_000, by: ADMIN });

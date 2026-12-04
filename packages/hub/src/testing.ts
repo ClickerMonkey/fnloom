@@ -99,6 +99,7 @@ export class FaultyStore implements HubStore {
   get recordQueries(): RecordQueries { return this.#store.recordQueries; }
   get lists(): ListQueries { return this.#store.lists; }
   get ports(): AyepiPorts { return this.#store.ports; }
+  get meta(): HubStore['meta'] { return this.#store.meta; }
 
   table<K extends TableName>(name: K): HubTable<K> {
     return new FaultyTable(this.#store.table(name), () => this.#failing.delete(name));

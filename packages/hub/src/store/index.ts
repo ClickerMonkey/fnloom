@@ -16,6 +16,7 @@ import type { StoreTuning } from './env.ts';
 import type { ScalarKey } from './schema.ts';
 import type { RecordQueries } from './records.ts';
 import type { ListQueries } from './lists.ts';
+import type { HubMetaPort } from './hub-meta.ts';
 
 export type { RecordCount, RecordFind, RecordFound, RecordQueries } from './records.ts';
 export type { ListColumn, ListFind, ListFound, ListQueries } from './lists.ts';
@@ -189,6 +190,11 @@ export interface HubPubSub extends PubSub {
 export interface AyepiPorts {
   /** The default work queue, the key/value store and pub/sub, to spread into `createWork`. */
   readonly work: { queue: HubQueue; store: HubKeyValue; pubsub: HubPubSub };
+  /**
+   * The channel the hub's live events cross processes on (`bus/relay.ts`): its own, so the work engine never parses
+   * them. Absent when this database has one process (SQLite with polling off): the relay then stays off.
+   */
+  readonly bus?: HubPubSub | undefined;
   /** A named queue in the same table, for a work type that should not share the default one. */
   queue(name: string): HubQueue;
   readonly rate: HubRateStore;
@@ -210,6 +216,16 @@ export interface HubStore {
   /** A list's filters, sort and page run in SQL over one table (`lists.ts`). */
   readonly lists: ListQueries;
   readonly ports: AyepiPorts;
+  /**
+   * The hub's bookkeeping about its data (`_hub`: its generation, the versions that ran on it, the data steps that
+   * ran). Absent on a store that keeps none (a test double), which then runs every data step at every start.
+   */
+  readonly meta?: HubMetaPort | undefined;
+  /**
+   * Copy the whole database to a file while the hub runs, when the driver can (SQLite); false when it can't (the
+   * deployment backs it up itself). Absent on a store that can't.
+   */
+  backup?(file: string): Promise<boolean>;
   /** Create or upgrade tables. Safe to run on every start. */
   migrate(): Promise<void>;
   close(): Promise<void>;

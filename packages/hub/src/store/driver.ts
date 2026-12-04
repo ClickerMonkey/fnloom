@@ -73,6 +73,11 @@ export interface StoreConnection {
   ports(scope: Scope): AyepiPorts;
   /** Make the indexes' own tables (inside `migrate`'s transaction); the embedders whose vectors were dropped and remade. */
   migrateIndexes(scope: Scope): Promise<{ readonly embedders: readonly string[]; readonly rebuiltVectors: readonly string[] }>;
+  /**
+   * Copy the whole database to a new file, consistently, while it runs (SQLite: `VACUUM INTO`). Absent for a driver
+   * whose database the hub can't copy itself (Postgres: the deployment's own backup does it, before an update).
+   */
+  backup?(file: string): Promise<void>;
   close(): Promise<void>;
 }
 

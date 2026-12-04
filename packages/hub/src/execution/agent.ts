@@ -329,7 +329,7 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
     if (state.pending.length === 0) {
       this.#queue(job.run, state.iteration);
     } else {
-      const waiting = await this.#deps.store.table('runs').update(job.run.id, { status: 'waiting' });
+      const waiting = await this.#deps.store.table('runs').update(job.run.id, { status: 'waiting', ...(this.#deps.host === undefined ? {} : { host: this.#deps.host.boot }) });
       void this.#await(waiting, state);
     }
     return 'detached';
@@ -353,7 +353,7 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
     signal.addEventListener('abort', stop, { once: true });
     this.#iterating.set(id, controller);
     try {
-      if (run.status === 'waiting') await store.table('runs').update(id, { status: 'running' });
+      if (run.status === 'waiting') await store.table('runs').update(id, { status: 'running', ...(this.#deps.host === undefined ? {} : { host: this.#deps.host.boot }) });
       return await this.#iterate(run, state, controller.signal);
     } catch (error) {
       if (controller.signal.aborted) return 'done';
@@ -673,7 +673,8 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
         return call.run === undefined || !fn.success ? [] : [{ run: call.run, fn: fn.data }];
       }));
       const next: AgentState = { ...state, iteration: state.iteration + 1, pending, anchor: at + made.index, ...this.#saved(conversation) };
-      await store.table('runs').update(run.id, { status: 'waiting', resume: Json.parse(next) });
+      // the hub that ran this iteration watches its calls
+      await store.table('runs').update(run.id, { status: 'waiting', resume: Json.parse(next), ...(this.#deps.host === undefined ? {} : { host: this.#deps.host.boot }) });
       if (session === undefined) this.#progress(run, next.iteration - (next.from ?? 0), payload.maxIterations, `Asking ${[...new Set(pending.map((call) => call.fn))].join(', ')}…`);
       void this.#await(run, next);
       return 'waiting-for-tools';
@@ -921,9 +922,18 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
     this.#deps.log.info('agent.reported-back', { run: run.id, fn: run.fn, parent: parent.id, status: settled.status, followUp: turn ?? null });
   }
 
-  /** Re-arm the wait of every agent run that was waiting for its tools (after a restart). */
-  async recover(): Promise<void> {
-    for await (const run of rows(this.#deps.store.table('runs'), { where: { status: 'waiting', kind: AGENT_KIND } })) void this.#await(run, stateOf(run));
+  /**
+   * Re-arm the wait of every agent run that was waiting for its tools (after a restart). Another running hub's agent
+   * runs are its own to watch; a gone hub's are taken over by one hub, which stamps them as its own.
+   */
+  async recover(only?: (run: Run) => boolean): Promise<void> {
+    const { store, host } = this.#deps;
+    for await (const found of rows(store.table('runs'), { where: { status: 'waiting', kind: AGENT_KIND } })) {
+      if (only !== undefined && !only(found)) continue;
+      if (host !== undefined && !await host.claim(found)) continue;
+      const run = host === undefined || found.host === host.boot ? found : await store.table('runs').update(found.id, { host: host.boot });
+      void this.#await(run, stateOf(run));
+    }
   }
 
   /**

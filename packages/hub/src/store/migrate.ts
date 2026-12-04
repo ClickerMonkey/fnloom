@@ -43,9 +43,10 @@ export interface TableChange {
   readonly indexesDropped: readonly string[];
 }
 
-/** Create the meta table. */
+/** Create the meta tables: `_tables`, and `_hub` (the data's generation, versions and data steps, `hub-meta.ts`). */
 export async function ensureMeta(db: Db, dialect: Pick<StoreSql, 'columnTypes' | 'generatedKey'>): Promise<void> {
   await createAuxTable(db, META_TABLE, dialect);
+  await createAuxTable(db, '_hub', dialect);
 }
 
 /** Bring one table up to its plan. Run inside a transaction. Returns what changed (nothing, when it was current). */

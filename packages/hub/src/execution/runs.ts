@@ -411,7 +411,7 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
       createdAt: clock(),
     };
     const text = await this.#wording.text(run, { status: 'queued' }, fn);
-    await store.table('runs').insert(text === undefined ? run : { ...run, text });
+    await store.table('runs').insert(this.#hosted(text === undefined ? run : { ...run, text }));
     this.#handlers.set(id, handlers);
     const settled = this.#waitFor(run);
     this.#publish(run, statusUpdate('queued', text));
@@ -774,7 +774,7 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
       cost: 0, totalCost: 0, priority: parent?.priority ?? turn.limits.priority, background: false, attempt: 1, errors: [], stateChanges: [], createdAt: clock(),
     };
     const text = await this.#wording.text(run, { status: 'awaiting-approval' }, fn);
-    await store.table('runs').insert(text === undefined ? run : { ...run, text });
+    await store.table('runs').insert(this.#hosted(text === undefined ? run : { ...run, text }));
     if (parent === undefined) await store.table('turns').update(turn.id, { root: id });
     this.#publish(run, statusUpdate('awaiting-approval', text));
     this.#deps.log.info('run.proposed', { run: id, fn: name, parent: parent?.id ?? null, approver: input.approver });
@@ -845,7 +845,7 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
       actor: turn.actor, caller: turn.actor, args: {}, status: 'running', allowed: { cancel: false, pause: false, background: false },
       cost: 0, totalCost: 0, priority: turn.limits.priority, background: false, attempt: 1, errors: [], stateChanges: [], createdAt: clock(),
     };
-    await store.table('runs').insert(run);
+    await store.table('runs').insert(this.#hosted(run));
     await store.table('turns').update(turn.id, { root: id });
     return run;
   }
@@ -896,6 +896,20 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
   }
 
   async #execute(id: RunId, signal: AbortSignal): Promise<void> {
+    const { store } = this.#deps;
+    const queued = await store.table('runs').get(id);
+    if (queued?.status !== 'queued' || queued.awaitingSystem === true) return;
+    // two hubs on one queue: a run queued twice (a resend after its hub went away) runs once
+    const host = this.#deps.host;
+    if (host !== undefined && !await host.take(id)) return;
+    try {
+      await this.#executeTaken(id, signal);
+    } finally {
+      await host?.taken(id);
+    }
+  }
+
+  async #executeTaken(id: RunId, signal: AbortSignal): Promise<void> {
     const { store, catalog, queues } = this.#deps;
     const queued = await store.table('runs').get(id);
     if (queued?.status !== 'queued' || queued.awaitingSystem === true) return;
@@ -1111,6 +1125,8 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
     const { store, catalog, clock } = this.#deps;
     for await (const run of rows(store.table('runs'), { where: { status: { in: ['running', 'waiting'] } } })) {
       if (this.#deadlines.armed(run.id)) continue;
+      // another running hub watches its own runs' deadlines
+      if (this.#deps.host !== undefined && !await this.#deps.host.mine(run)) continue;
       const [turn, fn] = await Promise.all([store.table('turns').get(run.turn), catalog.fn(run.fn)]);
       if (turn === undefined || fn === undefined) continue;
       this.#watch(run, turn, fn, runDeadline(run.startedAt ?? clock(), turn, fn));
@@ -1271,9 +1287,13 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
    * Agent runs are skipped: they come back through their LLM jobs (which the work queue delivers again) and
    * `HubAgentLoop.recover`, and queuing one again would run an iteration twice.
    */
-  async resend(system: string): Promise<void> {
+  async resend(system: string, only?: (run: Run) => boolean): Promise<void> {
     const { store, log } = this.#deps;
-    for await (const run of rows(store.table('runs'), { where: { status: { in: ['running', 'queued'] } } })) {
+    for await (const found of rows(store.table('runs'), { where: { status: { in: ['running', 'queued'] } } })) {
+      if (found.system !== system || (only !== undefined && !only(found))) continue;
+      // runs another running hub has are its own to send; a gone hub's are taken over by one hub
+      const run = await this.#claim(found);
+      if (run === undefined) continue;
       // a run made while its system was away hasn't been put through the policies: it looks now, and is never queued
       // as it is; one whose wait a restart cut short fails, saying so (its caller is gone with the old hub)
       if (run.awaitingSystem === true && run.status === 'queued') {
@@ -1504,6 +1524,29 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
     }
   }
 
+  /**
+   * Another hub may have settled a run this hub waits for (its child ran there): read it again, and answer its waiters
+   * when it has settled. Called when another hub's run event arrives, and every few seconds while there are waiters.
+   */
+  async checkWaiter(id: RunId): Promise<void> {
+    const entry = this.#waiters.get(id);
+    if (entry === undefined) return;
+    const run = await this.#deps.store.table('runs').get(id);
+    if (run === undefined || this.#waiters.get(id) !== entry) return;
+    if (isSettled(run.status)) {
+      this.#waiters.delete(id);
+      entry.resolve(settledOf(run.outcome, run.id));
+    } else if (run.background) {
+      this.#waiters.delete(id);
+      entry.resolve({ status: 'background', run: run.id });
+    }
+  }
+
+  /** Check every waiter against the store (`checkWaiter`). */
+  async checkWaiters(): Promise<void> {
+    for (const id of [...this.#waiters.keys()]) await this.checkWaiter(id);
+  }
+
   #waitFor(run: Run): Promise<RunSettled> {
     if (isSettled(run.status)) return Promise.resolve(settledOf(run.outcome, run.id));
     if (run.background) return Promise.resolve({ status: 'background', run: run.id });
@@ -1563,12 +1606,36 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
     await this.#deps.turns.settle(run.turn, status);
   }
 
+  /** A new run stamped with this hub (`Run.host`), when hubs are told apart. */
+  #hosted(run: Run): Run {
+    const host = this.#deps.host;
+    return host === undefined ? run : { ...run, host: host.boot };
+  }
+
+  /**
+   * The run, if this hub may recover it (its own, from before hosts, or its hub is gone), stamped as this hub's; else
+   * undefined (another running hub has it, or another hub just took it over).
+   */
+  async #claim(run: Run): Promise<Run | undefined> {
+    const host = this.#deps.host;
+    if (host === undefined) return run;
+    if (!await host.claim(run)) return undefined;
+    return run.host === host.boot ? run : this.#deps.store.table('runs').update(run.id, { host: host.boot });
+  }
+
+  /** Recover the runs of a hub that has gone (another hub's lease lapsed): resend its system runs that wait, as at a start. */
+  async takeOver(systems: readonly string[]): Promise<void> {
+    for (const system of systems) await this.resend(system);
+  }
+
   /** Move a run to a new status (with what changes alongside), worded for its phase, stored and published. */
   async #moveTo(run: Run, patch: Partial<Run> & Pick<Run, 'status'>, fn?: FnRecord): Promise<Run> {
     // a declined run carries who declined it and why, so a system that proposed it hears the reason
     const declined = patch.outcome?.status === 'cancelled' && patch.outcome.error?.code === DECLINED_CODE ? patch.outcome.error.message : undefined;
     const text = declined === undefined ? await this.#wording.text(run, patch, fn) : { phase: 'failed' as const, one: declined, many: declined };
-    const updated = await this.#deps.store.table('runs').update(run.id, text === undefined ? patch : { ...patch, text });
+    // a run going on (queued, running, waiting) is this hub's from now on; a settled one keeps who ran it
+    const host = this.#deps.host === undefined || isSettled(patch.status) ? {} : { host: this.#deps.host.boot };
+    const updated = await this.#deps.store.table('runs').update(run.id, text === undefined ? { ...patch, ...host } : { ...patch, ...host, text });
     this.#publish(updated, statusUpdate(updated.status, text));
     return updated;
   }

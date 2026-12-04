@@ -17,7 +17,7 @@ import { reject as refuse, spec, type HandlerFor, type ImplFor, type WsConn } fr
 import type { Logger } from '@ayepi/log';
 import { telemetry } from '@ayepi/otel/server';
 import { plugin } from '@ayepi/plugin';
-import { hubLinkSpec, linkSession, linkTel, type AutoPairGrant, type Hello, type InstanceRef, type LinkLimits, type LinkSession, type Welcome } from '@fnloom/core';
+import { agreedProtocol, hubLinkSpec, LINK_PROTOCOLS, linkSession, protocolText, linkTel, type AutoPairGrant, type Hello, type InstanceRef, type LinkLimits, type LinkSession, type Welcome } from '@fnloom/core';
 import type { Catalog } from '../catalog/index.ts';
 import { messageOf } from '../catalog/scope.ts';
 import type { StoreConfigService } from './config.ts';
@@ -197,6 +197,13 @@ export class LinkHandshake {
     const peer = conn === undefined ? undefined : this.#options.links.peer(conn);
     if (conn === undefined || peer === undefined) { throw refuse(400, 'NOT_A_LINK', 'hello must come over the link socket'); }
     this.#options.gate?.helloed(conn);
+    // a system whose link protocols this hub doesn't speak is told so (and why), never left half-connected
+    if (agreedProtocol(hello) === undefined) {
+      const theirs = protocolText(hello.protocols ?? { min: hello.protocol, max: hello.protocol });
+      const ours = protocolText(LINK_PROTOCOLS);
+      this.#options.log.warn('link.protocol.refused', { system: hello.name, theirs, ours, sdk: hello.sdk ?? null });
+      throw refuse(426, 'LINK_PROTOCOL', `${hello.name} speaks link protocol ${theirs}; this hub speaks ${ours}. Rebuild it with an @fnloom/sdk that matches this hub.`);
+    }
     if (!isPublicKey(hello.publicKey)) { throw refuse(400, 'BAD_KEY', 'the public key must be Ed25519, SPKI DER in base64'); }
     const known = await this.#options.pairing.known(hello);
     if (known !== undefined) { return this.#challenge(conn, { hello, ref: known.instance }); }
@@ -262,7 +269,11 @@ export class LinkHandshake {
     const store = await this.#options.stores?.welcome(record);
     links.establish(conn, session);
     this.#options.gate?.linked(conn);
-    await instances.sync(ref, { version: hello.version, lastSeenAt: clock(), address: await this.#options.address(conn.req) });
+    const protocol = agreedProtocol(hello);
+    await instances.sync(ref, {
+      version: hello.version, lastSeenAt: clock(), address: await this.#options.address(conn.req),
+      ...(hello.sdk === undefined ? {} : { sdk: hello.sdk }), ...(protocol === undefined ? {} : { protocol }),
+    });
     // a system that says how many copies it runs (`system.json`) keeps it on its row, for the admin pages
     const system = await instances.syncSystem(ref.system, hello.instances === undefined ? {} : { instances: hello.instances });
     const current = sendManifest ? await config.current(ref.system, ref.instance) : await config.applyPending(ref, system.actor);
@@ -275,6 +286,7 @@ export class LinkHandshake {
       limits,
       ...(autoPair === undefined ? {} : { autoPair }),
       ...(store === undefined ? {} : { store }),
+      ...(protocol === undefined ? {} : { protocol }),
     };
   }
 

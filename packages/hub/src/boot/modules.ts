@@ -59,7 +59,7 @@ import { registerDataFns } from '../data/fns.ts';
 import { registerTableFns, tableServiceOf } from '../tables/fns.ts';
 import type { TableService } from '../tables/index.ts';
 import { migrateWidgets } from '../tables/migrate.ts';
-import { migrateFnNames } from '../store/migrate-fn-names.ts';
+import { dataStep, fnNamesStep, HUB_DATA_STEPS, runDataSteps } from '../store/data-steps.ts';
 import { connectionsModule } from '../connections/create.ts';
 import { fnsModule } from '../fns/create.ts';
 
@@ -127,10 +127,14 @@ function systemsModules(seams: ModuleSeams): Pick<HubModules, 'catalog' | 'link'
       // build 5's fn versions and build 7's type versions move into the one history table before anything imports, and
       // build 8's hub widgets become the widgets system's
       const up = async (): Promise<void> => {
-        await migrateOldVersions(context.hub.store, context.hub.log);
-        await migrateWidgets(context.hub.store, context.hub.log);
-        // the one fn name: stored tool calls and renamed fns, before anything reads them
-        await migrateFnNames(context.hub.store, context.hub.log);
+        const { store, log, clock } = context.hub;
+        // each runs once and is recorded in `_hub` (`store/data-steps.ts`), so later starts don't rescan the tables
+        await runDataSteps(store, log, [
+          dataStep(HUB_DATA_STEPS.fnVersions, () => migrateOldVersions(store, log)),
+          dataStep(HUB_DATA_STEPS.widgets, () => migrateWidgets(store, log)),
+          // the one fn name: stored tool calls and renamed fns, before anything reads them
+          fnNamesStep(store, log),
+        ], { version: HUB_INFO.version, clock });
         await catalog.indexStoredFns();
         await importHubContract(catalog, context.hub.log, context.extensionFns?.decls() ?? []);
         // a role set or cleared turns the fns that need it on or off
@@ -148,7 +152,14 @@ function systemsModules(seams: ModuleSeams): Pick<HubModules, 'catalog' | 'link'
         services: { connections, pairing, config, supervisor, admin, resources, output, packages, instances: router, autoPairs, tokens: context.systemTokens, lifecycle, grants, gate, stores, moves, storeBackups },
         hooks: {
           // build 1's single-instance rows move onto instances before any system can connect
-          work: { up: async () => { await systems.migrate(); } },
+          work: {
+            up: async () => {
+              await runDataSteps(hub.store, hub.log, [
+                dataStep(HUB_DATA_STEPS.legacyInstances, () => systems.migrateData()),
+              ], { version: HUB_INFO.version, clock: hub.clock });
+              await systems.reconcile();
+            },
+          },
           links: { up: () => { systems.start(); return Promise.resolve(); }, pre: () => systems.stop() },
         },
         linkPlugins: [systems.plugin, systems.storesPlugin, linkServicesPlugin({

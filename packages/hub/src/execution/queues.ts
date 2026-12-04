@@ -83,6 +83,8 @@ export class ExecutionQueues {
   readonly #work;
   readonly #runWork;
   readonly #llmWork;
+  /** Holding: the engine takes no new work (in-flight work keeps its leases and finishes). */
+  #held = false;
 
   constructor(deps: Pick<ExecutionBase, 'settings' | 'log'>, ports: QueuePorts, handlers: QueueHandlers) {
     this.#deps = deps;
@@ -116,6 +118,9 @@ export class ExecutionQueues {
       pubsub: ports.work.pubsub,
       autoStart: false,
       pollInterval: execution.FNLOOM_QUEUE_POLL,
+      // a hub asked to hold (an update moving work to another hub, a stop) leases nothing new; other hubs on the
+      // same queue take it. Work it already holds keeps its leases and heartbeats until it finishes.
+      backpressure: () => (this.#held ? execution.FNLOOM_QUEUE_POLL : 0),
       logWith: (add, inner) => deps.log.logWith(add, inner),
       onError: (error, phase) => { deps.log.warn('work.engine', { phase, error: error instanceof Error ? error.message : String(error) }); },
     });
@@ -153,6 +158,25 @@ export class ExecutionQueues {
 
   start(): void {
     this.#work.start();
+  }
+
+  /** Stop leasing new runs and model calls (other hubs on the same queue take them); work in flight carries on. */
+  hold(): void {
+    if (this.#held) return;
+    this.#held = true;
+    this.#deps.log.info('queues.held', {});
+  }
+
+  /** Lease again after a hold. */
+  resume(): void {
+    if (!this.#held) return;
+    this.#held = false;
+    this.#deps.log.info('queues.resumed', {});
+  }
+
+  /** Whether the queues are holding. */
+  get held(): boolean {
+    return this.#held;
   }
 
   stop(): Promise<void> {

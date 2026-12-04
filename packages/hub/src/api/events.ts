@@ -86,6 +86,14 @@ function routedEvents(): HubEventName[] {
   return Object.keys(ROUTES).filter((name): name is HubEventName => name in ROUTES);
 }
 
+/**
+ * The bus events that cross to other hubs on the same data (`bus/relay.ts`): every event browsers hear, and a sign-out
+ * (`access.ended`), so a person signed out on one hub loses their windows on every hub.
+ */
+export function crossHubEvents(): HubEventName[] {
+  return [...routedEvents(), 'access.ended'];
+}
+
 /** Who a socket listens as: the person and the sign-in its token belongs to. */
 export interface Listener {
   readonly user: ActorId;

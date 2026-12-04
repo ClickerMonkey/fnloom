@@ -2,7 +2,8 @@
  * The ayepi ports (`@ayepi/sqlite`) on the store's connection, behind the store's gate. The sqlite ports drive the
  * connection synchronously, so on the store they wait for it (`Scope.exclusive`) and never land inside a
  * transaction that another caller left open across an `await`; on a transaction's store they run inside it. The
- * pub/sub never touches the database (the hub is one process), so it needs no gate.
+ * pub/sub writes to the database only when polling is on (`FNLOOM_PUBSUB_POLL`: other processes read it), and then
+ * waits for the connection like any write.
  */
 import type { RateLimitResult, RateLimitRule } from '@ayepi/rate';
 import { type SqliteDeadLetter, type SqliteOptions, type SqlitePubSub, type SqliteQueue, type SqliteStore, sqliteQueue } from '@ayepi/sqlite';
@@ -10,7 +11,7 @@ import type { SqliteRateStore } from '@ayepi/sqlite/rate';
 import type { PulledWork, PushOptions } from '@ayepi/work';
 import type BetterSqlite3 from 'better-sqlite3';
 import type { Scope } from './db.ts';
-import type { AyepiPorts, HubKeyValue, HubQueue, HubRateStore } from './index.ts';
+import type { AyepiPorts, HubKeyValue, HubPubSub, HubQueue, HubRateStore } from './index.ts';
 
 /** The table prefix of every ayepi port. */
 export const PORT_PREFIX = 'ayepi_';
@@ -124,12 +125,37 @@ export class GatedRateStore implements HubRateStore {
   }
 }
 
+/**
+ * A sqlite pub/sub behind the gate: with polling on, a publish writes the message to the database for other processes,
+ * so it waits for the connection like any write (and runs inside a transaction's scope). Subscribers hear this
+ * process's messages at once and other processes' on the next poll.
+ */
+export class GatedPubSub implements HubPubSub {
+  readonly #pubsub: SqlitePubSub;
+  readonly #scope: Scope;
+
+  constructor(pubsub: SqlitePubSub, scope: Scope) {
+    this.#pubsub = pubsub;
+    this.#scope = scope;
+  }
+
+  publish(message: string): Promise<void> {
+    return this.#scope.exclusive(() => { this.#pubsub.publish(message); });
+  }
+
+  subscribe(listener: (message: string) => void): () => void {
+    return this.#pubsub.subscribe(listener);
+  }
+}
+
 /** The raw sqlite ports, made once per store. */
 export interface RawPorts {
   readonly database: BetterSqlite3.Database;
   readonly queue: SqliteQueue;
   readonly store: SqliteStore;
   readonly pubsub: SqlitePubSub;
+  /** The hub's live events between processes (`bus/relay.ts`); absent when polling is off (one process). */
+  readonly bus?: SqlitePubSub | undefined;
   readonly rate: SqliteRateStore;
   /** The options every port was made with (prefix, clock). */
   readonly options: SqliteOptions;
@@ -137,7 +163,8 @@ export interface RawPorts {
 
 /** The ports of one scope: the store's (gated) or a transaction's (run inside it). */
 export class ScopedPorts implements AyepiPorts {
-  readonly work: { queue: HubQueue; store: HubKeyValue; pubsub: SqlitePubSub };
+  readonly work: { queue: HubQueue; store: HubKeyValue; pubsub: HubPubSub };
+  readonly bus: HubPubSub | undefined;
   readonly rate: HubRateStore;
   readonly #raw: RawPorts;
   readonly #scope: Scope;
@@ -148,7 +175,8 @@ export class ScopedPorts implements AyepiPorts {
     this.#raw = raw;
     this.#scope = scope;
     this.#named = named;
-    this.work = { queue: new GatedQueue(raw.queue, scope), store: new GatedStore(raw.store, scope), pubsub: raw.pubsub };
+    this.work = { queue: new GatedQueue(raw.queue, scope), store: new GatedStore(raw.store, scope), pubsub: new GatedPubSub(raw.pubsub, scope) };
+    this.bus = raw.bus === undefined ? undefined : new GatedPubSub(raw.bus, scope);
     this.rate = new GatedRateStore(raw.rate, scope);
   }
 

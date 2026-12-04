@@ -56,7 +56,7 @@ describe('scheduled jobs', () => {
     release();
     await expect(first).resolves.toBe(true);
     expect(runs).toBe(1);
-    jobs.stop();
+    await jobs.stop();
   });
 });
 

@@ -1,5 +1,6 @@
 /**
- * The store's own bookkeeping tables: what the migrations made (`_tables`), each embedder's vector table and size
+ * The store's own bookkeeping tables: what the migrations made (`_tables`), the data's generation, versions and data
+ * steps (`_hub`), each embedder's vector table and size
  * (`_vectors`), and the text index (`_text_docs` mapping items to rowids, `_text_fts` holding their text). Each has
  * one zod schema, the single source of truth: Kysely sees these tables through `AuxDb`, derived from the schemas, so
  * their column names and cell types are checked; their `create table` columns come from the same schemas. Renaming a
@@ -15,6 +16,9 @@ import { layoutOf } from './schema.ts';
 /** A row of `_tables`: one per hub table the store made, with the columns and indexes it made last time (JSON text). */
 export const TableMeta = z.object({ name: z.string(), columns: z.string(), indexes: z.string() });
 export type TableMeta = z.infer<typeof TableMeta>;
+/** A row of `_hub`: the hub's bookkeeping about its data (`hub-meta.ts`), JSON text by key. */
+export const HubMetaRow = z.object({ key: z.string(), value: z.string() });
+export type HubMetaRow = z.infer<typeof HubMetaRow>;
 /** A row of `_vectors`: one per embedder, naming its `vec0` table and the size its vectors were made at. */
 export const VectorMeta = z.object({ embedder: z.string(), table: z.string(), dimensions: z.number().int() });
 export type VectorMeta = z.infer<typeof VectorMeta>;
@@ -29,6 +33,7 @@ export const TextFts = z.object({ rowid: z.number().int(), text: z.string() });
  */
 export const AUX_TABLES = {
   _tables: { row: TableMeta, key: 'name' } satisfies AuxTableDef<typeof TableMeta>,
+  _hub: { row: HubMetaRow, key: 'key' } satisfies AuxTableDef<typeof HubMetaRow>,
   _vectors: { row: VectorMeta, key: 'embedder' } satisfies AuxTableDef<typeof VectorMeta>,
   _text_docs: { row: TextDoc, key: 'id', generated: true, unique: [['kind', 'key']] } satisfies AuxTableDef<typeof TextDoc>,
 } as const;
