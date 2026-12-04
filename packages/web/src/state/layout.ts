@@ -37,6 +37,10 @@ const SavedLayout = z.object({
    * was set in shows it narrower (`panelWidthIn`). A bad entry drops them all, never the rest of the layout.
    */
   panelWidths: z.record(z.string(), z.number().int().min(PANEL_WIDTH.min)).optional().catch(undefined),
+  /** The Context page's group tree width. */
+  contextTreeWidth: z.number().int().min(TREE_WIDTH.min).max(TREE_WIDTH.max).optional().catch(undefined),
+  /** Each person's last "Just this group" choice on the Context page, by person id (off until they turn it on). */
+  contextJust: z.record(z.string(), z.boolean()).optional().catch(undefined),
 });
 
 /** The width below which the sidebar becomes a drawer, in px. The shell's styles key off the class it sets. */
@@ -80,6 +84,25 @@ export class LayoutStore {
 
   set treeWidth(treeWidth: number) {
     this.#saved.value = { ...this.#saved.value, treeWidth };
+  }
+
+  /** The Context page's group tree width in px (wide screens). */
+  get contextTreeWidth(): number {
+    return this.#saved.value.contextTreeWidth ?? TREE_WIDTH.reset;
+  }
+
+  set contextTreeWidth(contextTreeWidth: number) {
+    this.#saved.value = { ...this.#saved.value, contextTreeWidth };
+  }
+
+  /** Whether a person last chose "Just this group" on the Context page (off by default: a group shows everything under it). */
+  contextJust(person: string | undefined): boolean {
+    return person === undefined ? false : this.#saved.value.contextJust?.[person] ?? false;
+  }
+
+  setContextJust(person: string | undefined, just: boolean): void {
+    if (person === undefined) { return; }
+    this.#saved.value = { ...this.#saved.value, contextJust: { ...this.#saved.value.contextJust, [person]: just } };
   }
 
   /** How wide a kind of chat side panel was set, in px (its default until it is dragged). */

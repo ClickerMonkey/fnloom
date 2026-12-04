@@ -10,6 +10,7 @@ import type { Connection, Hub } from './client.ts';
 import { notificationsApi, userEvents, type NotificationsApi, type UserEvents } from './notifications.ts';
 import { resourceEvents, resourcesApi, type ResourceEvents, type ResourcesApi } from '../resources/api/resources.ts';
 import { contextApi, contextEvents, type ContextApi, type ContextEvents } from '../context/api/context.ts';
+import { insightApi, traceEvents, type InsightApi, type TraceEvents } from '../context/api/insight.ts';
 import { fnsApi, type FnsApi } from '../fns/api.ts';
 import { graphApi, type GraphApi } from '../graph/api/graph.ts';
 import { dataApi, type DataApi } from '../data/api.ts';
@@ -36,6 +37,8 @@ export interface Api {
   readonly resources: ResourcesApi;
   readonly resourceEvents: ResourceEvents;
   readonly context: ContextApi;
+  readonly insight: InsightApi;
+  readonly traceEvents: TraceEvents;
   readonly fns: FnsApi;
   readonly graph: GraphApi;
   /** The data system, widgets' row actions and items' version history (build 8). */
@@ -65,6 +68,8 @@ export function createApi(hub: Hub, me: () => ActorId | undefined): Api {
     resources: resourcesApi(hub),
     resourceEvents: resourceEvents(events),
     context: contextApi(hub),
+    insight: insightApi(hub),
+    traceEvents: traceEvents(events),
     fns: fnsApi(hub),
     graph: graphApi(hub),
     data: dataApi(hub),

@@ -558,6 +558,7 @@ top of the admin area (with the hub's notices). The rest of the app carries on.
 | `addAdminPage` | an admin page; `nav: { label, icon, group }` joins an admin nav group (`systems`, `fns`, `models`, `people`, `rules`, `activity`, `mcps`), or none for a group of its own at the end | `/admin/<path>` | `extension:<name>:admin:<id>` |
 | `addSettingsSection` | a Settings tab after the app's own (`adminOnly`) | `/settings/<id>` | `extension:<name>:settings:<id>` |
 | `addPeopleTab` | a tab on the admin People page | `/admin/people/<id>` | `extension:<name>:people:<id>` |
+| `addContextTab` | fills a Context page tab (`tab: 'contributors'` or `'sources'`); its component gets `{ group, scope }` | `/context?tab=<tab>` | |
 | `addToSlot(name, entry)` | a component in a named slot | | |
 
 Each takes an `id` (lower case, digits, dashes; unique per kind), an optional `order` (lower first, ties in registration
@@ -571,6 +572,11 @@ and:
 - `api.call(endpoint, body?, { method })`: an endpoint of the hub's web API by name (the extension's own slice, which
   `api.hub` doesn't know), over HTTP as the signed-in person; an expired sign-in is renewed once; a refusal throws an
   `ExtensionCallError` with the hub's `status`, `code` and words.
+
+**Context page tabs** (`addContextTab`): the page decides when a tab shows (by the person's level in the group shown;
+for every group, admins). The component gets the group shown (`undefined` for every group) and the `scope` its reads
+take (`ContextScopeQuery`: the group, and `justThisGroup`); `api.call('contextContributors', { ...scope, days })`
+gives the contributor measures. Without an extension's component the open app says what the tab would hold.
 
 **The People page** (`/admin/people`) shows only the tabs extensions add (`addPeopleTab`), opening the first; with none
 (a hub for one person) it isn't in the admin nav. The password sign-in limits and proxy setting are the hub's own, in

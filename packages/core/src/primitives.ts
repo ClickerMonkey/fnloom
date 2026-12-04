@@ -72,6 +72,10 @@ export const ID_PREFIXES = {
   compaction: 'cmp',
   /** One import or sync of context, with what it cost (`context-costs.ts`). */
   contextReceipt: 'crc',
+  /** A context trace, a person's answer feedback, and a group's test question (`context-trace.ts`, `context-insight.ts`). */
+  contextTrace: 'ctr',
+  contextFeedback: 'cfb',
+  contextTest: 'ctq',
 } as const;
 
 /** The kinds of id. */

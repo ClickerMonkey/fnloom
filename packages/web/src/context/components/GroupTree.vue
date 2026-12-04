@@ -19,8 +19,10 @@ const props = withDefaults(defineProps<{
   problem?: string;
   /** Whether the person may add a top-level group (admins). */
   topLevel?: boolean;
-}>(), { loading: false, problem: '', topLevel: false });
-const emit = defineEmits<{ select: [group: string]; manage: [group: ContextGroupId]; add: [parent: ContextGroupId | undefined] }>();
+  /** Show Plans beside Every group (`plans` when chosen; `selected` is `#plans` while it shows). */
+  plans?: boolean;
+}>(), { loading: false, problem: '', topLevel: false, plans: false });
+const emit = defineEmits<{ select: [group: string]; manage: [group: ContextGroupId]; add: [parent: ContextGroupId | undefined]; plans: [] }>();
 
 const folded = ref<ReadonlySet<ContextGroupId>>(new Set());
 const rows = computed(() => groupRows(props.groups, folded.value));
@@ -46,6 +48,9 @@ function fold(id: ContextGroupId): void {
     </div>
     <button type="button" class="row all" :class="{ on: selected === '' }" data-testid="group-all" @click="emit('select', '')">
       <UiIcon name="layers" :size="14" /><span class="name">Every group</span>
+    </button>
+    <button v-if="plans" type="button" class="row all" :class="{ on: selected === '#plans' }" data-testid="group-plans" @click="emit('plans')">
+      <UiIcon name="tree" :size="14" /><span class="name">Plans</span>
     </button>
     <p v-if="problem !== ''" class="problem" role="alert">{{ problem }}</p>
     <p v-else-if="loading && groups.length === 0" class="dim">Loading…</p>

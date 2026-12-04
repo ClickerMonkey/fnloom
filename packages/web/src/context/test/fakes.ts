@@ -2,10 +2,12 @@
  * Test doubles for the context pages: callers answering from the in-memory graph (`ContextGraphDouble`, which the
  * mock hub answers from too), a context-event channel a test pushes into, and the store built on them.
  */
-import { ContextProposalId, IDS, QualifiedName } from '@fnloom/core';
+import { ContextFeedbackId, ContextProposalId, ContextTestId, IDS, QualifiedName, type ContextTraceId, type TraceStep } from '@fnloom/core';
 import { fakeCaller } from '../../test/fakes.ts';
 import type { ContextEvents } from '../api/context.ts';
 import { ContextStore } from '../state/context.ts';
+import { ContextInsightStore } from '../state/insight.ts';
+import { InsightDouble } from './insight.ts';
 import { ContextGraphDouble, fixtureGraph, T_CONTEXT } from './graph.ts';
 import { reviewSamples, type ReviewWho } from './review.ts';
 import { PlanDouble } from './plans.ts';
@@ -13,6 +15,7 @@ import { OwnersDouble, sampleHistory } from './owners.ts';
 
 export { contextLink, contextRecord, fixtureGraph, T_CONTEXT } from './graph.ts';
 export { reviewSamples } from './review.ts';
+export { InsightDouble, sampleTrace } from './insight.ts';
 export { OwnersDouble, sampleGroups, sampleHistory, sampleProposals } from './owners.ts';
 
 /** The fixture graph with the Review samples (duplicates, contradictions, waiting items, splits, metadata and history). */
@@ -98,4 +101,35 @@ export function fakeContext(graph = fixtureGraph(), who?: ReviewWho) {
   const events = fakeContextEvents();
   const context = new ContextStore({ api, events: events.events });
   return { context, api, state, events, plans, owners };
+}
+
+/** The insight store on the insight double (`InsightDouble`), its trace steps through a channel a test pushes into. */
+export function fakeInsight(now: () => number = Date.now) {
+  const double = new InsightDouble(now);
+  const listeners = new Set<(trace: ContextTraceId, step: TraceStep) => void>();
+  const emit = (trace: ContextTraceId, step: TraceStep): void => { for (const listener of listeners) { listener(trace, step); } };
+  const api = {
+    trace: fakeCaller<'traceContext'>((args) => answer(() => double.test(args ?? {}, emit))),
+    traces: fakeCaller<'contextTraces'>(() => answer(() => double.list())),
+    traceOne: fakeCaller<'contextTrace'>((args) => answer(() => double.one(args.id))),
+    costs: fakeCaller<'contextCosts'>((args) => answer(() => double.costs(args))),
+    activity: fakeCaller<'contextActivity'>(() => answer(() => double.activity())),
+    health: fakeCaller<'contextHealth'>(() => answer(() => double.health())),
+    usage: fakeCaller<'contextUsage'>((args) => answer(() => ({ items: double.usage(args.names) }))),
+    vote: fakeCaller<'voteAnswer'>((args) => answer(() => ({ id: ContextFeedbackId.parse('cfb_new'), items: args.vote === 'down' ? [QualifiedName.parse('memory/holiday-pay')] : [] }))),
+    feedback: fakeCaller<'contextFeedback'>(() => answer(() => ({ items: double.feedback }))),
+    feedbackReviewed: fakeCaller<'feedbackReviewed'>(() => answer(() => ({ ok: true }))),
+    tests: fakeCaller<'contextTests'>(() => answer(() => ({ tests: double.tests }))),
+    saveTest: fakeCaller<'saveContextTest'>((args) => answer(() => {
+      const made = { id: ContextTestId.parse(`ctq_${String(double.tests.length + 1)}`), group: args.group, question: args.question, expected: args.expected, by: IDS.actor.parse('act_admin'), createdAt: now() };
+      double.tests.push(made);
+      return made;
+    })),
+    removeTest: fakeCaller<'removeContextTest'>(() => answer(() => ({ removed: true }))),
+    runTests: fakeCaller<'runContextTests'>(() => answer(() => ({ tests: double.tests }))),
+    contributors: fakeCaller<'contextContributors'>(() => answer(() => ({ rows: [], from: now() - 90 * 86_400_000, to: now() }))),
+    dataset: fakeCaller<'exportContextDataset'>(() => answer(() => ({ jsonl: '{"name":"memory/holiday-pay"}\n', items: 1 }))),
+  };
+  const insight = new ContextInsightStore({ api, events: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; } });
+  return { insight, api, double };
 }

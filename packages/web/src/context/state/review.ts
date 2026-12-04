@@ -33,6 +33,8 @@ export class ContextReviewStore {
   readonly saving = new Task();
   /** The entry being acted on (its kind and item), so only its buttons spin. */
   readonly busyKey = ref('');
+  /** The groups Review keeps to (the group shown and those under it); every group when undefined. */
+  readonly groups = ref<readonly string[] | undefined>(undefined);
 
   constructor(api: ReviewApi) {
     this.#api = api;
@@ -53,7 +55,8 @@ export class ContextReviewStore {
 
   /** The Review queue. */
   async loadQueue(quiet = true): Promise<void> {
-    await this.queue.load(() => this.#api.review.call({ limit: REVIEW_PAGE }), "Couldn't load Review.", quiet);
+    const groups = this.groups.value;
+    await this.queue.load(() => this.#api.review.call({ limit: REVIEW_PAGE, ...(groups === undefined ? {} : { groups: [...groups] }) }), "Couldn't load Review.", quiet);
   }
 
   /** Something changed: the counts and Review again in the background. */

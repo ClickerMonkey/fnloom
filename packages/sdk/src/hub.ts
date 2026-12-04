@@ -9,7 +9,7 @@
  * `admin`). Each such fn's args and result are its endpoint's body and response: one source of truth.
  */
 import {
-  ADMIN_TAG, adminSlice, AgentInjected, chatSlice, CONTENT_HASH_PATTERN, ChatModeConfig, contextorSlice, contextOwnersSlice, contextReviewSlice, contextSlice, ContextorConfig, type ModelRole, DETAIL_LEVELS, ERROR_CLASSES,
+  ADMIN_TAG, adminSlice, AgentInjected, chatSlice, CONTENT_HASH_PATTERN, ChatModeConfig, contextorSlice, contextInsightSlice, contextOwnersSlice, contextReviewSlice, contextSlice, ContextorConfig, type ModelRole, DETAIL_LEVELS, ERROR_CLASSES,
   graphSlice, injectionsSlice, versionsSlice, dataSlice, ContributionView, ReadTableArgs, ResultTable, RowActionsQuery, RowActionOption, mcpsSlice, metricsSlice, accessSlice, autoPairSlice, connectionsSlice, explorerSlice, suggestionsSlice, MintMcpTokenArgs, modelsSlice, OWN_TAG, packagingSlice, READ_TAG, resourcesSlice, ResourceOutlineArgs, ResourceSendArgs, ImageReadArgs, ImageReadResult, RUN_STATUSES, runsSlice,
   FnLive, GinTypeDef, LlmFnLimits, LlmFnSpec, LlmFnSaved, LlmFnTry, LlmFnTryArgs, MakeLlmArgs, LIST_NAMES, querySlice, Section, settingsSlice, systemsSlice, LlmContentPart, ModelLimits, LINK_TARGET_KINDS, type Display,
   FnBlock, FnExample, FnExamplesPage, FnExamplesQuery, FnRouting, FnSearchArgs, ModelSearchPage, CtxSearchArgs, LoadContextResult, LoadFnsResult, ContextCrawlArgs, ContextCrawlResult, CRAWL_BATCH_MAX, ContextPlanArgs, ContextPlan, ContextPlanGetArgs, ContextPlanView, ContextAnswerArgs, ContextAnswerResult, ContextPlanExpandArgs, PLAN_LIMIT_DEFAULTS, NameRefusal, ShareRule, type RegistryEffect,
@@ -146,6 +146,7 @@ export const HUB_CONTEXT_ENDPOINTS = {
   ctx_status: contextReviewSlice.endpoints.setContextStatus,
   ctx_merge: contextReviewSlice.endpoints.mergeContext,
   ctx_not_duplicate: contextReviewSlice.endpoints.notDuplicate,
+  ctx_trace: contextInsightSlice.endpoints.traceContext,
 } as const satisfies Record<string, EndpointLike>;
 
 /** A context fn's name. */
@@ -635,6 +636,12 @@ const contextFns = {
     [{ args: { name: 'fs/guide.paths', of: 'memory/project-paths-2b3c4d5e' } }],
     [],
     changes('update', 'context'),
+  ),
+  ctx_trace: readFn(
+    'Test how context would be found for a question, without loading anything into the chat: run the context search (by words and meaning, judged by the search decision when `judge` is true) and, with `crawl`, a context crawl from the best hits (or from `start`), and get back every step as a trace: each hit with its scores and whether it was kept, each item the crawl reached with how it got there, the question the decision model was asked, its yes probability against the threshold, its tokens, whether it would be loaded or why not, and what each step cost.',
+    `${CONTEXT_GROUPS_GUIDE} Use it when the person asks why an agent did or did not find some context, or how well a group's context answers a question: give the question as \`text\`, a group to keep to (\`group\`, with \`justThisGroup\` for its own items only), and \`crawl\` limits to follow links. It is a dry run: nothing is loaded, but its model calls cost money like any search, and \`explain\` adds a written reason for each decision at an extra cost. Read the trace's hits and nodes to answer; to put context in front of you, use hub/ctx_search and hub/load instead.`,
+    HUB_CONTEXT_ENDPOINTS.ctx_trace,
+    [{ args: { text: 'What is our overtime rate for holidays?', judge: true, crawl: { maxDepth: 2, maxDecisions: 64, maxTokens: 4000 } }, note: 'Search, judge the hits, and crawl two levels from the best ones.' }],
   ),
 } satisfies Record<HubContextFnName, unknown>;
 

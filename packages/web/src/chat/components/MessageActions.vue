@@ -18,6 +18,9 @@ const ACTIONS = {
   details: { icon: 'info', label: 'Details' },
   tree: { icon: 'tree', label: 'Run tree' },
   link: { icon: 'link', label: 'Copy link' },
+  crawl: { icon: 'search', label: 'Show the crawl' },
+  helpful: { icon: 'check', label: 'Helpful' },
+  unhelpful: { icon: 'x', label: 'Not helpful: show the context it used in Review' },
 } as const satisfies Record<MessageAction, { icon: IconName; label: string }>;
 
 const props = defineProps<{ actions: readonly MessageAction[] }>();

@@ -38,6 +38,12 @@ import {
   ContextStatusArgs, ContextStatusResult, NewContextStatus, NewContextStatusView,
 } from './context-questions.ts';
 import { ContextAnswerArgs, ContextAnswerResult, ContextPlanGetArgs, ContextPlansPage, ContextPlansQuery, ContextPlanView } from './context-plan.ts';
+import { ContextTrace, ContextTraceArgs, ContextTraceId, ContextTracesPage, ContextTracesQuery, TraceStep } from './context-trace.ts';
+import {
+  ContextActivityQuery, ContextActivityView, ContextCostsQuery, ContextCostsView, ContextDatasetArgs, ContextDatasetResult, ContextFeedbackArgs, ContextFeedbackId, ContextFeedbackPage,
+  ContextFeedbackQuery, ContextFeedbackResult, ContextHealthView, ContextScopeQuery, ContextTestId, ContextTestRecord, ContextTestSaveArgs, ContextTestsRunArgs, ContextTestsView,
+  ContextUsageQuery, ContextUsageView, ContributorsQuery, ContributorsView,
+} from './context-insight.ts';
 import {
   ContextBulkResult, ContextDecideArgs, ContextDecideResult, ContextEditArgs, ContextExportArgs, ContextExportResult, ContextGroupAddArgs, ContextGroupRemoveArgs, ContextGroupsQuery,
   ContextGroupTree, ContextGroupUpdateArgs, ContextGroupView, ContextHistoryPage, ContextHistoryQuery, ContextImportArgs, ContextImportResult, ContextMoveArgs, ContextOwnerSetArgs,
@@ -265,6 +271,8 @@ export const UserEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('resource'), uri: ResourceUri, forms: z.array(FormKind) }),
   /** A context item was written, linked or forgotten. */
   z.object({ type: z.literal('context'), name: QualifiedName }),
+  /** A step of a context trace this person is running (the Search tab's tree fills live). */
+  z.object({ type: z.literal('trace'), trace: ContextTraceId, step: TraceStep }),
   /** Build 8: the hub's display name changed; every open tab shows the new one. */
   z.object({ type: z.literal('identity'), identity: HubIdentity }),
 ]);
@@ -756,6 +764,35 @@ export const contextOwnersSlice = spec({
     sweepContext: { body: ContextSweepArgs, response: SweepSummary, ws: 'sweepContext' },
     exportContextGroup: { body: ContextExportArgs, response: ContextExportResult, ws: 'exportContextGroup' },
     importContextGroup: { body: ContextImportArgs, response: ContextImportResult, ws: 'importContextGroup' },
+  }),
+});
+
+/**
+ * The Context page's views into context (`core/context-insight.ts`, `core/context-trace.ts`): the context search and
+ * crawl tester and saved traces (`hub/ctx_trace`), costs, activity, freshness and coverage, usage counts, answer
+ * feedback, test questions, the contributor measures and a dataset export. Everyone signed in may call each; what they
+ * see is scoped by their level in each group (a manager sees everyone's spend and activity, anyone else their own).
+ */
+export const contextInsightSlice = spec({
+  endpoints: use(tel, hubAuth).group({
+    /** A dry run of context search and crawl, loading nothing; its steps stream to the caller as `trace` events. */
+    traceContext: { body: ContextTraceArgs, response: ContextTrace, ws: 'traceContext' },
+    contextTraces: { body: ContextTracesQuery, response: ContextTracesPage, ws: 'contextTraces' },
+    contextTrace: { body: z.object({ id: ContextTraceId }), response: ContextTrace, ws: 'contextTrace' },
+    contextCosts: { body: ContextCostsQuery, response: ContextCostsView, ws: 'contextCosts' },
+    contextActivity: { body: ContextActivityQuery, response: ContextActivityView, ws: 'contextActivity' },
+    contextHealth: { body: ContextScopeQuery, response: ContextHealthView, ws: 'contextHealth' },
+    contextUsage: { body: ContextUsageQuery, response: ContextUsageView, ws: 'contextUsage' },
+    /** A thumbs up or down on a chat answer, passed to the context items it used. */
+    voteAnswer: { body: ContextFeedbackArgs, response: ContextFeedbackResult, ws: 'voteAnswer' },
+    contextFeedback: { body: ContextFeedbackQuery, response: ContextFeedbackPage, ws: 'contextFeedback' },
+    feedbackReviewed: { body: z.object({ id: ContextFeedbackId }), response: z.object({ ok: z.boolean() }), ws: 'feedbackReviewed' },
+    contextTests: { body: ContextScopeQuery, response: ContextTestsView, ws: 'contextTests' },
+    saveContextTest: { body: ContextTestSaveArgs, response: ContextTestRecord, ws: 'saveContextTest' },
+    removeContextTest: { body: z.object({ id: ContextTestId }), response: z.object({ removed: z.boolean() }), ws: 'removeContextTest' },
+    runContextTests: { body: ContextTestsRunArgs, response: ContextTestsView, ws: 'runContextTests' },
+    contextContributors: { body: ContributorsQuery, response: ContributorsView, ws: 'contextContributors' },
+    exportContextDataset: { body: ContextDatasetArgs, response: ContextDatasetResult, ws: 'exportContextDataset' },
   }),
 });
 
@@ -1310,7 +1347,7 @@ export const extensionsSlice = mergeSpecs(
 /** The web API: every endpoint and event the browser uses, joined from the slices (a name used twice doesn't compile). */
 export const hubWebSpec = mergeSpecs(
   authSlice, chatSlice, runsSlice, findSlice, inboxSlice, contentSlice, systemsSlice, settingsSlice, adminSlice, eventsSlice,
-  resourcesSlice, contextSlice, contextReviewSlice, contextOwnersSlice, contextPlanSlice, contextorSlice, modelsSlice, metricsSlice, mcpsSlice, packagingSlice,
+  resourcesSlice, contextSlice, contextReviewSlice, contextOwnersSlice, contextPlanSlice, contextInsightSlice, contextorSlice, modelsSlice, metricsSlice, mcpsSlice, packagingSlice,
   querySlice, suggestionsSlice, autoPairSlice, imageEmbeddingSlice, embedderSlice, outsideImagesSlice, httpsSlice, compactionSlice,
   accessSlice, connectionsSlice, pickerSlice,
   approvalsSlice, registriesSlice, fnsSlice,

@@ -15,6 +15,17 @@ Chats stay quick when there is a lot of background work, and deleting a chat cle
   had queued.
 - **Groundwork for the update panel.** The hub now knows what kind of work is waiting, and for which run and chat, so a
   coming update panel can show what is still running before you update. Nothing to see yet.
+- **The Context page, group by group.** Choose a group in the tree to see its Items, Settings, Search, Sources,
+  Contributors, Review, Costs and Activity; "Just this group" leaves out the groups under it and is remembered.
+- **See how context is found.** The Search tab runs a context search and crawl as a test, loading nothing, and shows
+  every step as a tree as it happens: scores, the questions asked, yes or no against the threshold, tokens, cost, and
+  why a link was skipped, with optional written reasons (Explain). Agents' searches and crawls are kept for two weeks
+  (`FNLOOM_CONTEXT_TRACE_DAYS`) and every chat answer links to them (**Show the crawl**). Also `hub/ctx_trace`.
+- **What context costs.** Every model call spent on context now says what it was for (its group, owner, source, item,
+  kind of work and who started it), so the Costs tab can chart spend over time and break it down every way, with cost
+  per used item, receipts and CSV. Budgets can be set on a context group or a source.
+- **Usage, feedback and test questions.** Items count how often they are found, loaded, crawled and injected; a thumbs
+  down on an answer puts the context it used in Review; test questions check a group still finds what it should.
 - A data folder from 0.9.0 is brought up to date on the first start; nothing to do. Built on `@ayepi` 0.8.
 
 ## 0.9.0

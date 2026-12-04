@@ -10,6 +10,8 @@ import type { QualifiedName, ResolvedRole, ResourceUri } from '@fnloom/core';
 import { ContextOwnership } from '../context-owners/service.ts';
 import { ContextSweeper } from '../context-owners/sweep.ts';
 import { ContextFolders } from '../context-owners/folder.ts';
+import { ContextInsight } from '../context-insight/index.ts';
+import { LedgerSpend } from '../execution/spend.ts';
 import { roleModel } from '../models/roles.ts';
 import { MetadataExtractor } from '../questions/metadata.ts';
 import { HUB_SYSTEM } from '../catalog/availability.ts';
@@ -92,6 +94,13 @@ export const resourcesModule: ModuleFactory<'resources'> = ({ hub, hubActor }) =
     settings: { nearest: settings.FNLOOM_CONTEXT_SWEEP_NEAREST, max: settings.FNLOOM_CONTEXT_SWEEP_MAX, minChars: settings.FNLOOM_CONTEXT_MIN_CHARS },
   });
 
+  // the Context page's views: traces and the tester, usage counts, costs, activity, feedback, health, tests, contributors
+  const ledgerSpend = new LedgerSpend(store);
+  const insight = new ContextInsight({
+    store, clock, log, bus, catalog: () => hub.catalog, decider: () => hub.models.decider, search: () => hub.fns.search, access: (actor) => hub.access.scope(actor),
+    owners: () => owners, llm: () => hub.execution.llm, explainModel: () => hub.models.roles.resolve('metadata'), days: settings.FNLOOM_CONTEXT_TRACE_DAYS, spend: () => ledgerSpend,
+  });
+
   const indexReader: IndexReader = {
     route: (uri: ResourceUri) => {
       if (isHubUri(uri)) { return { system: HUB_SYSTEM, index: 'all' }; }
@@ -119,17 +128,24 @@ export const resourcesModule: ModuleFactory<'resources'> = ({ hub, hubActor }) =
   let stopQuestions: (() => void) | undefined;
   let stopSweep: (() => void) | undefined;
   let stopDrafts: (() => void) | undefined;
+  let pruneTraces: ReturnType<typeof setInterval> | undefined;
   return {
     services: {
-      library, forms, reader, context, questions, owners, sweep, folders: new ContextFolders({ store, owners: () => owners, clock }),
+      library, forms, reader, context, questions, owners, sweep, folders: new ContextFolders({ store, owners: () => owners, clock }), insight,
       // a model that can't see reads an image as a block it can ask about while the describe role has a model
       content: new FormMessageContent({ forms, reader, content, log, answersImages: async () => (await models.model('description')) !== undefined }),
       images: new HubImageQuestions({ forms, content, models }),
     },
     hooks: {
       work: {
-        up: () => { stop = hub.index.indexer.readWith(indexReader); stopQuestions = questions.worker.start(); stopSweep = sweep.start(); stopDrafts = drafts.start(); return Promise.resolve(); },
-        pre: () => { stop?.(); stopQuestions?.(); stopSweep?.(); stopDrafts?.(); return Promise.resolve(); },
+        up: () => {
+          stop = hub.index.indexer.readWith(indexReader); stopQuestions = questions.worker.start(); stopSweep = sweep.start(); stopDrafts = drafts.start();
+          // saved context traces past their keeping, removed every few hours
+          pruneTraces = setInterval(() => { void insight.tracer.prune().catch((error: unknown) => { log.warn('context.traces.prune-failed', { error: String(error) }); }); }, 6 * 3_600_000);
+          pruneTraces.unref();
+          return Promise.resolve();
+        },
+        pre: () => { stop?.(); stopQuestions?.(); stopSweep?.(); stopDrafts?.(); clearInterval(pruneTraces); return Promise.resolve(); },
       },
     },
   };

@@ -54,6 +54,7 @@ import { ContextGraphDouble } from '../src/context/test/graph.ts';
 import { reviewSamples } from '../src/context/test/review.ts';
 import { CROWDED_PLAN_RUN, crowdedPlan, PlanDouble, samplePlan } from '../src/context/test/plans.ts';
 import { OwnersDouble } from '../src/context/test/owners.ts';
+import { InsightDouble } from '../src/context/test/insight.ts';
 
 /** The mock hub's settings. */
 export const mockHubEnv = env({
@@ -183,6 +184,7 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
   const plans = new PlanDouble(owner(), Date.now(), planned.run);
   // the Context page's group tree: Shared and a family group under it, the person's own, and top-level groups an admin adds
   const owners = new OwnersDouble();
+  const insight = new InsightDouble(Date.now);
   plans.onChange = (run, plan) => { chat.updateResult(run, Json.parse(plan)); };
   // an older, wider plan with long option labels, listed under it on the Plans tab (its graph's labels must part)
   plans.plans.set(CROWDED_PLAN_RUN, { plan: crowdedPlan(Date.now()), createdAt: Date.now() - 9_000_000 });
@@ -482,6 +484,17 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
       contextPlan: ({ data }) => plans.get(data),
       answerPlan: ({ data }) => plans.answer(data, owner()),
       contextGroups: () => ({ groups: owners.groups }),
+      // the Context page's views: the tester (its steps streamed), saved traces, costs, activity, health, tests and feedback
+      traceContext: ({ data }) => insight.test(data, (trace, step) => { announce({ type: 'trace', trace, step }); }),
+      contextTraces: () => insight.list(),
+      contextTrace: ({ data }) => insight.one(data.id),
+      contextCosts: ({ data }) => insight.costs(data),
+      contextActivity: () => insight.activity(),
+      contextHealth: () => insight.health(),
+      contextUsage: ({ data }) => ({ items: insight.usage(data.names) }),
+      contextFeedback: () => ({ items: insight.feedback }),
+      contextTests: () => ({ tests: insight.tests }),
+      runContextTests: () => ({ tests: insight.tests }),
       // a generated proposals page never finishes (its schema nests), so the context page's Review asks the double
       contextProposals: ({ data }) => owners.page(data),
       addContextGroup: ({ data }) => {
@@ -517,6 +530,7 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
     'pick', 'accessInfo', 'access', 'setAccess', 'connectPages', 'connect', 'updateConnection', 'disconnect',
     'contexts', 'contextItem', 'remember', 'updateMemory', 'forget', 'linkContext', 'unlinkContext',
     'contextMetadata', 'setContextStatus', 'contextReview', 'mergeContext', 'notDuplicate', 'reextractContext', 'newContextStatus', 'setNewContextStatus', 'listValues', 'contextPlans', 'contextPlan', 'answerPlan', 'contextGroups', 'addContextGroup', 'contextProposals',
+    'traceContext', 'contextTraces', 'contextTrace', 'contextCosts', 'contextActivity', 'contextHealth', 'contextUsage', 'contextFeedback', 'contextTests', 'runContextTests',
     'dataSets', 'records', 'recordTable', 'record', 'saveRecord', 'updateRecord', 'removeRecord', 'recordVersions', 'rowActions', 'itemVersions',
   ] as const;
   // system names must match their pattern, which the generator can't read from a regex

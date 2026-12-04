@@ -241,7 +241,7 @@ export function registerHubContract(
   };
   registerHubFns(module.hubFns, {
     store: () => hub.store, catalog: () => hub.catalog, search: () => hub.index.search, sessions: () => hub.chat.sessions, handlers: () => module.handlers,
-    access: (actor) => hub.access.scope(actor), sharing: () => hub.access, fns: () => hub.fns, facts: () => hub.fns.facts, views: () => hub.contextor.views, mcpScope, decider: () => hub.models.decider, searchLoadMax: hub.settings.fnsEnv.FNLOOM_SEARCH_LOAD_MAX,
+    access: (actor) => hub.access.scope(actor), sharing: () => hub.access, fns: () => hub.fns, facts: () => hub.fns.facts, views: () => hub.contextor.views, mcpScope, decider: () => hub.models.decider, insight: () => hub.resources.insight, searchLoadMax: hub.settings.fnsEnv.FNLOOM_SEARCH_LOAD_MAX,
   });
   // a compacted chat's own messages: search them and read around a hit (`hub/chat_search`, `hub/chat_read`)
   registerChatFns(module.hubFns, { store: () => hub.store, search: () => hub.index.search });

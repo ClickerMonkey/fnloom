@@ -9,7 +9,7 @@ import type {
   ActorId, Approval, AuthSessionId, BudgetRule, ChatMessage, DeliveryView, FnRecord, FnStats, HandlerCall, HubMcpId, MessageId, PairingRequest, Presence, QualifiedName, ResourceChange,
   FormKind, OutputLine, ResourceRoot, ResourceUri, RunId, RunUpdate, SessionControls, SessionId, SessionSummary, StateFieldValue, SystemName, SystemStatus, Notification,
   HubIdentity, ModelRole, StreamedCite, TurnId, Compaction,
-  ZdrUse, AccessTarget, ShareRule, VaultUse, ModelCallId, Modality, Usd, ContextStatusAction,
+  ZdrUse, AccessTarget, ShareRule, VaultUse, ModelCallId, Modality, Usd, ContextStatusAction, ContextTraceId, TraceStep,
 } from '@fnloom/core';
 
 /** Every internal event, by name. */
@@ -64,6 +64,8 @@ export interface HubEvents {
   'resource.forms': { uri: ResourceUri; forms: FormKind[] };
   /** A context item was written, linked or forgotten. */
   'context.changed': { name: QualifiedName };
+  /** A step of a context trace (`core/context-trace.ts`), for the person running it: the Search tab's tree fills live. */
+  'ctx.trace.step': { trace: ContextTraceId; by: ActorId; step: TraceStep };
   'capabilities.changed': Record<string, never>;
   /** Plan item 7: an admin set or cleared a model role, so the fns that need it (`FnDecl.roles`) are worked out again. */
   'model.role.changed': { role: ModelRole };

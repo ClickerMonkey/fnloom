@@ -30,6 +30,7 @@ const WEB: Readonly<Record<string, { readonly paths: readonly string[]; readonly
   vaultClear: { paths: ['.target.group'], gate: 'vault clear: onlyOwn' },
   vaultShare: { paths: ['.change.with[]', '.see.with[]', '.use.with[]'], gate: 'vault share: onlyOwn with sharing' },
   vaultReveal: { paths: ['.target.group'], gate: 'vault reveal: onlyOwn' },
+  traceContext: { paths: ['.asPerson'], gate: 'context trace: only an admin tests as another person' },
 };
 
 /** The system link's endpoints that name an actor (a connected system asks). */

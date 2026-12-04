@@ -31,6 +31,7 @@ import type { FnView, FnViewSource } from '../contextor/index.ts';
 import { crawledContextCards, loadedContextCards, loadedFnsCards } from '../contextor/render.ts';
 import { ContextCrawler } from '../contextor/crawl.ts';
 import type { Decider } from '../models/index.ts';
+import type { ContextInsight } from '../context-insight/index.ts';
 import { fnRefusal, readsAsMissing, refusalOf, unavailableBlock } from '../contextor/views.ts';
 import { itemVersionCount, latestItemVersion } from '../catalog/versions.ts';
 import { allRows } from '../store/rows.ts';
@@ -71,6 +72,8 @@ export interface HubFnDeps {
   readonly facts: () => Pick<FnFactsService, 'registry'>;
   /** Plan item 7: the hub's decisions (the `decide` role's model), for `hub/ctx_crawl`. */
   readonly decider: () => Pick<Decider, 'model' | 'ask'>;
+  /** Context traces and usage counts (`context-insight/`): a chat's crawls and context searches are saved as traces, and what they find and load is counted. */
+  readonly insight?: () => Pick<ContextInsight, 'tracer' | 'usage'>;
   /** The scope of the hub MCP a run's caller is, so `fns_search` keeps to it (none: no MCP). */
   readonly mcpScope?: (caller: ActorId) => Promise<Pick<FnScope, 'fns' | 'context'> | undefined>;
   /** With a `load` search decision, the most kept hits of each kind `hub/fns_search` loads (`FNLOOM_SEARCH_LOAD_MAX`; 5 when not given). */
@@ -287,6 +290,7 @@ export function registerHubFns(fns: HubFns, deps: HubFnDeps): void {
     const asker = await askerOf(deps, ctx);
     const { asked, refused } = await askedContext(deps, asker, ctx, args.context);
     const { loaded, records, brought, fnsRefused } = await loadIntoSession(deps, asker, asked);
+    void deps.insight?.().usage.bump('loaded', loaded);
     return { loaded, fns: brought, fnsRefused, refused, cards: loadedContextCards(records, { added: brought, blocked: fnsRefused }, refused) };
   });
 
@@ -297,12 +301,27 @@ export function registerHubFns(fns: HubFns, deps: HubFnDeps): void {
     const model = await deps.decider().model();
     if ('problem' in model) throw new RunRefused(fnError('caller', model.problem, NO_DECISION_MODEL));
     const { asked, refused } = await askedContext(deps, asker, ctx, plan.context);
+    // the crawl's trace, saved with its run, so the chat's answer can show the crawl
+    const run = ctx.request.run;
+    const traced = deps.insight?.().tracer.realCrawl(run.user.id, { run: run.id, session: run.session, turn: run.turn, text: plan.guidance });
+    if (traced !== undefined) {
+      traced.trace.crawl = {
+        starts: [...asked], stop: { reason: 'complete' }, maxDepth: plan.maxDepth, maxDecisions: plan.maxDecisions, maxTokens: plan.maxTokens, threshold: model.threshold, model: model.model,
+        depth: 0, decisions: 0, tokens: 0, ms: 0, cost: 0,
+      };
+    }
     const outcome = await new ContextCrawler({ catalog: deps.catalog(), decider: deps.decider(), usable: (record) => mayLoad(deps, asker, record) }).crawl({
       start: asked, guidance: plan.guidance, maxDepth: plan.maxDepth, maxDecisions: plan.maxDecisions, maxTokens: plan.maxTokens,
-      model, site: { purpose: CONTEXT_CRAWL_PURPOSE, run: ctx.request.run.id, attribution: { op: 'crawl', actor: ctx.request.run.user.id } }, signal: ctx.signal,
+      model, site: { purpose: CONTEXT_CRAWL_PURPOSE, run: ctx.request.run.id, attribution: { op: 'crawl', actor: ctx.request.run.user.id } }, signal: ctx.signal, onStep: traced?.onStep,
     });
+    if (traced?.trace.crawl !== undefined) {
+      traced.trace.crawl = { ...traced.trace.crawl, stop: outcome.stop, depth: outcome.depth, decisions: outcome.decisions, tokens: outcome.tokens, cost: traced.trace.cost };
+      await deps.insight?.().tracer.save(traced.finish());
+    }
+    void deps.insight?.().usage.bump('crawled', outcome.taken.map((item) => item.name));
     // what it took loads as hub/ctx_load loads it, unless only its metadata was asked for
     const load = plan.metadataOnly ? undefined : await loadIntoSession(deps, asker, outcome.taken.map((item) => item.name));
+    if (load !== undefined) void deps.insight?.().usage.bump('loaded', load.loaded);
     const brought = load?.brought ?? [];
     const fnsRefused = load?.fnsRefused ?? [];
     const crawled = outcome.taken.map(({ record, ...item }): CrawledContext => (plan.metadataOnly || record.decl.content === undefined ? item : { ...item, content: record.decl.content }));
@@ -350,6 +369,13 @@ export function registerHubFns(fns: HubFns, deps: HubFnDeps): void {
     const page = await deps.fns().search.search({ ...query, available: query.available ?? false }, {
       actor, access, keep, forModel: true, run: ctx.request.run.id, ...(latest === undefined ? {} : { latest }),
     });
+    // a context search is saved as a trace (what it kept, what the decision dropped) and its hits counted as found
+    if (query.items?.length === 1 && query.items[0] === 'context' && (query.text ?? '').trim() !== '' && deps.insight !== undefined) {
+      const insight = deps.insight();
+      const run = ctx.request.run;
+      await insight.tracer.realSearch(actor, { run: run.id, session: run.session, turn: run.turn, text: query.text ?? '' }, page).catch(() => undefined);
+      void insight.usage.bump('searched', page.items.filter((hit) => hit.item === 'context').map((hit) => hit.name));
+    }
     // a search decision whose action is `load` has the best kept hits loaded into the chat
     // each context hit already in front of the model says so: injected into its instructions, or loaded in the chat
     // each hit without its per-index scores (`ModelSearchPage`): rank, similarity and matched say what the model needs

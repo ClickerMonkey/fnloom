@@ -4,7 +4,7 @@
  */
 export { ExtensionCallError, extensionCaller, type CallOptions } from './call.ts';
 export type {
-  AdminNavItem, Contribution, ExtensionAdminPage, ExtensionPage, ExtensionPeopleTab, ExtensionSettingsSection, PageKind, PageSource, RegisterExtension, SidebarItem,
+  AdminNavItem, ContextTabProps, Contribution, ExtensionAdminPage, ExtensionContextTab, ExtensionPage, ExtensionPeopleTab, ExtensionSettingsSection, PageKind, PageSource, RegisterExtension, SidebarItem,
   SlotEntry, SlotName, SlotProps, WebExtensionApi,
 } from './api.ts';
 export { SLOT_NAMES } from './api.ts';

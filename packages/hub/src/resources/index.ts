@@ -29,6 +29,7 @@ import type { ContextQuestions } from '../questions/index.ts';
 import type { ContextOwnership } from '../context-owners/service.ts';
 import type { ContextSweeper } from '../context-owners/sweep.ts';
 import type { ContextFolders } from '../context-owners/folder.ts';
+import type { ContextInsight } from '../context-insight/index.ts';
 
 /** Who asks, so reads and writes are checked and attributed (and model-made forms are charged to the run). */
 export interface Asking {
@@ -196,6 +197,8 @@ export interface ResourceServices {
   readonly sweep: ContextSweeper;
   /** A group as a context folder: export and import (`context-owners/folder.ts`). */
   readonly folders: ContextFolders;
+  /** The Context page's views: traces and the tester, usage, costs, activity, feedback, health, tests (`context-insight/`). */
+  readonly insight: ContextInsight;
   /** Questions about images for models that can't see them. */
   readonly images: ImageQuestions;
 }

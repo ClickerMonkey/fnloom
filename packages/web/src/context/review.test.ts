@@ -182,7 +182,7 @@ describe('the context pages, context as questions', () => {
   it('a member selects only their own memories, may only hide and restore them, and has Review without the setting', async () => {
     const { app, context, router: r } = await start('/context?tab=review', { member: true });
     // Review is everyone's (the hub scopes it to what each decides); the setting for new context is admins'
-    expect(app.findAll('[role="tab"]').map((tab) => tab.text().replace(/\d+$/, ''))).toEqual(['Items', 'Review', 'Plans']);
+    expect(app.findAll('[role="tab"]').map((tab) => tab.text().replace(/\d+$/, ''))).toEqual(['Items', 'Search', 'Review', 'All sources']);
     expect(app.find('[data-testid="context-review"]').exists()).toBe(true);
     expect(app.find('[data-testid="new-context-setting"]').exists()).toBe(false);
     expect(context.api.review.calls.length).toBeGreaterThan(0);

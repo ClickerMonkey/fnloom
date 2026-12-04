@@ -371,7 +371,7 @@ describe('context and resources', () => {
     expect(await r.store.table('sessions').get(SESSION)).toMatchObject({ context: ['fs/guide', 'fs/guide.paths', 'fs/kinds'], tools: ['fs/read'] });
     // the decide call is the crawl's: charged to its run, for its purpose
     const run = (await r.store.table('runs').find({ where: { fn: hub.fns.ctx_crawl.name }, limit: 1 })).items[0];
-    expect(sites).toEqual([{ purpose: CONTEXT_CRAWL_PURPOSE, run: run?.id }]);
+    expect(sites).toMatchObject([{ purpose: CONTEXT_CRAWL_PURPOSE, run: run?.id, attribution: { op: 'crawl' } }]);
   });
 
   it('with metadataOnly, says what a crawl would take without loading it or giving its content (plan item 7)', async () => {

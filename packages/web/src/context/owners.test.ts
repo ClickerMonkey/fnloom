@@ -188,7 +188,7 @@ describe('the pages', () => {
     const { app, router: r, context } = await start('/context');
     await app.get('[data-group="grp_family"] [data-testid="group-pick"]').trigger('click');
     await flushPromises();
-    expect(String(r.currentRoute.value.query['q'])).toContain('group:grp_family');
+    expect(r.currentRoute.value.query['group']).toBe('grp_family');
     expect(context.api.list.calls.at(-1)?.[0]).toMatchObject({ query: { filters: [{ field: 'group', op: 'is', value: 'grp_family' }] } });
   });
 

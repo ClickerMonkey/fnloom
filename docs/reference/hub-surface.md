@@ -180,7 +180,7 @@ process and imports it into its catalog at boot like any system's (`packages/hub
 context files (`packages/hub/context/`) and its fns sorted into API groups (`boot/hub-groups.ts`). Everything below is
 read from that manifest.
 
-175 fns: 62 for admins only, 83 tagged `read`, 4 never shown to the model.
+176 fns: 62 for admins only, 84 tagged `read`, 4 never shown to the model.
 
 Many of the hub's fns stand for a web endpoint: their args are the endpoint's body and their result its response, so a
 read fn and its web endpoint are one operation with one shape (the SDK's `HUB_READ_ENDPOINTS`, `ADMIN_ENDPOINTS` and
@@ -317,7 +317,7 @@ Make, check, save and remove llm fns: saved prompts with typed args and answers 
 }` |
 | `hub/make_llm` | Make (create) a new llm fn, or change one: judgement or language work the person will ask for again, written as a saved prompt with typed args, a typed answer and the fns it may call, checked and saved as hub/<name> they can call again; it gives back the new fn's name and signature. | anyone who sees it | not when a system calls it (`own`) | the model and people | `obj{request: text{minLength=1}, fn?: text}` |
 
-### Context and memory (`context`, 38)
+### Context and memory (`context`, 39)
 
 Find, read, load, drop and crawl context items, remember and forget, link context, see and switch what is injected into agents, review context (statuses, duplicates, contradictions, metadata), its groups, owners, proposals, history and sweeps, and plan: turn a request into a decision tree of questions, answer it and plan deeper.
 
@@ -383,7 +383,7 @@ Find, read, load, drop and crawl context items, remember and forget, link contex
     text: text{maxLength=200000}
   }>
 }` |
-| `hub/ctx_review` | The context Review queue, as far as the person decides it: items that may say the same as another item (possible duplicates), items whose answers disagree with another item (contradictions), new items waiting for approval, and items whose system or document dropped them, waiting for a removal to be confirmed. Each entry has the item (name, title, question, status and why, when it last changed, the start of its text), and for a duplicate or a contradiction the other item and the reason the decision model gave; the page also counts each kind. | anyone who sees it | no (`read`) | the model and people | `obj{ kinds?, systems?, limit?, cursor? … }` |
+| `hub/ctx_review` | The context Review queue, as far as the person decides it: items that may say the same as another item (possible duplicates), items whose answers disagree with another item (contradictions), new items waiting for approval, and items whose system or document dropped them, waiting for a removal to be confirmed. Each entry has the item (name, title, question, status and why, when it last changed, the start of its text), and for a duplicate or a contradiction the other item and the reason the decision model gave; the page also counts each kind. | anyone who sees it | no (`read`) | the model and people | `obj{ kinds?, systems?, groups?, limit?, cursor? … }` |
 | `hub/ctx_status` | Change the status of up to 200 context items at once, with a reason kept in each item's history: approve (an item waiting for approval goes into use), hide (switch an item off), restore (a hidden, ruled-out or pending-removal item goes back into use; for pending removal this rejects the removal) or confirm_removal (an item waiting for removal is removed for good, with its links). A manager of each item's group may do all of these; its owner may hide and restore their own. | anyone who sees it | yes, unless a policy allows | the model and people | `obj{
   names: list<text>,
   action: enum<text>{approve, hide, restore, confirm_removal},
@@ -395,6 +395,7 @@ Find, read, load, drop and crawl context items, remember and forget, link contex
   reason?: text{minLength=1, maxLength=500}
 }` |
 | `hub/ctx_not_duplicate` | Tell the hub that two context items flagged as possible duplicates are different: the flag is cleared and the pair is remembered, so the check never flags them again. | anyone who sees it | yes, unless a policy allows | the model and people | `obj{name: text, of: text}` |
+| `hub/ctx_trace` | Test how context would be found for a question, without loading anything into the chat: run the context search (by words and meaning, judged by the search decision when `judge` is true) and, with `crawl`, a context crawl from the best hits (or from `start`), and get back every step as a trace: each hit with its scores and whether it was kept, each item the crawl reached with how it got there, the question the decision model was asked, its yes probability against the threshold, its tokens, whether it would be loaded or why not, and what each step cost. | anyone who sees it | no (`read`) | the model and people | `obj{ text?, start?, group?, justThisGroup?, judge?, hits?, fromHits?, crawl?, explain?, asPerson?, label? … }` |
 | `hub/ctx_injection_set` | Switch one injected item off or back on for one agent, or move it earlier or later in that agent's instructions. Other agents keep it as they had it. | admins | yes, unless a policy allows | the model and people | `obj{
   agent: text,
   context: text,
@@ -675,7 +676,7 @@ from its own plugin (`packages/hub/src/api/web/`). Every endpoint is served on `
 the table says `GET`) and on the `/ws` socket by its `ws` id, except the ones marked "HTTP only" (a cookie, a redirect
 or a file). Event channels are on the socket only.
 
-260 endpoints and 3 event channels; 105 endpoints are for admins only, and 129 are also hub fns.
+276 endpoints and 3 event channels; 105 endpoints are for admins only, and 130 are also hub fns.
 
 **Guards.** "signed in" is the `bearerAuth` guard (a valid access token); "admin" is `adminOnly`, which refuses anyone
 who isn't an admin. Inside an endpoint the hub also applies the person's access (what they may see) and checks that
@@ -901,6 +902,27 @@ the spec (health checks, presigned files, API docs, hub MCPs, systems' client bu
 | `contextPlans` | POST | signed in | `ContextPlansQuery` | `ContextPlansPage` |  | Body: The plans list: newest first. |
 | `contextPlan` | POST | signed in | `ContextPlanGetArgs` | `ContextPlanView` |  | Body: `hub/ctx_plan_get`: a plan as it is now, or its markdown export. |
 | `answerPlan` | POST | signed in | `ContextAnswerArgs` | `ContextAnswerResult` |  | Body: `hub/ctx_answer`: answer questions of a plan, and say why ruled-out ones don't apply. |
+
+### `contextInsight`
+
+| Endpoint (ws) | HTTP | Who | Input | Output | Hub fn | What it does |
+|---|---|---|---|---|---|---|
+| `traceContext` | POST | signed in | `ContextTraceArgs` | `ContextTrace` | `hub/ctx_trace` | A dry run of context search and crawl, loading nothing; its steps stream to the caller as `trace` events. |
+| `contextTraces` | POST | signed in | `ContextTracesQuery` | `ContextTracesPage` |  | Body: `contextTraces` list: saved traces this person may see, newest first, of one group, run, chat or kind. |
+| `contextTrace` | POST | signed in | `{ id: ContextTraceId }` | `ContextTrace` |  |  |
+| `contextCosts` | POST | signed in | `ContextCostsQuery` | `ContextCostsView` |  | Body: `contextCosts`: spend in a window (`days`, ending now), scoped, bucketed and stacked; optionally one source's. |
+| `contextActivity` | POST | signed in | `ContextActivityQuery` | `ContextActivityView` |  |  |
+| `contextHealth` | POST | signed in | `ContextScopeQuery` | `ContextHealthView` |  | Body: What a view is scoped to: one group (and those under it unless `justThisGroup`), or every group the person sees. |
+| `contextUsage` | POST | signed in | `ContextUsageQuery` | `ContextUsageView` |  | Body: `contextUsage`: some items' uses over the last `days`. |
+| `voteAnswer` | POST | signed in | `ContextFeedbackArgs` | `ContextFeedbackResult` |  | A thumbs up or down on a chat answer, passed to the context items it used. |
+| `contextFeedback` | POST | signed in | `ContextFeedbackQuery` | `ContextFeedbackPage` |  |  |
+| `feedbackReviewed` | POST | signed in | `{ id: ContextFeedbackId }` | `{ ok: boolean }` |  |  |
+| `contextTests` | POST | signed in | `ContextScopeQuery` | `ContextTestsView` |  | Body: What a view is scoped to: one group (and those under it unless `justThisGroup`), or every group the person sees. |
+| `saveContextTest` | POST | signed in | `ContextTestSaveArgs` | `ContextTestRecord` |  |  |
+| `removeContextTest` | POST | signed in | `{ id: ContextTestId }` | `{ removed: boolean }` |  |  |
+| `runContextTests` | POST | signed in | `ContextTestsRunArgs` | `ContextTestsView` |  | Body: `runContextTests`: run a scope's tests (or some by id); each result says whether it got better or worse than before. |
+| `contextContributors` | POST | signed in | `ContributorsQuery` | `ContributorsView` |  |  |
+| `exportContextDataset` | POST | signed in | `ContextDatasetArgs` | `ContextDatasetResult` |  | Body: `exportContextDataset`: a scope's items as JSON lines (name, group, question, text, tags), for evaluation sets. |
 
 ### `contextor`
 

@@ -17,7 +17,7 @@ import type { IconName, Outcome, Tone } from '../../ui/index.ts';
  * The Context page's tabs: every item, and Review (admins). Plans (`hub/ctx_plan`) join here as `plans` when they
  * land: add the value, its tab in `ContextPage.vue`'s `tabs`, and its panel in the page's tab slot.
  */
-export const ContextTab = z.enum(['items', 'review', 'plans']);
+export const ContextTab = z.enum(['items', 'settings', 'search', 'sources', 'contributors', 'review', 'costs', 'activity', 'plans']);
 export type ContextTab = z.infer<typeof ContextTab>;
 
 /** The `/context` page's query: the list's written query (`origin:memory tabs`), its advanced search options, the tab, and the dialogs open over it. */
@@ -25,6 +25,12 @@ export const ContextBrowseQuery = z.object({
   q: z.string(),
   /** The tab (`items` when absent). */
   tab: ContextTab,
+  /** The group shown; every group when absent. */
+  group: z.string().min(1).max(200),
+  /** "Just this group": `1` only the group's own items, `0` the group and those under it; absent: the person's last choice. */
+  just: z.enum(['0', '1']),
+  /** A saved trace opened in the Search tab (a chat answer's "Show the crawl"). */
+  trace: z.string().min(1).max(100),
   /** The list's advanced search options, written in one line (`search-options.ts`). */
   search: z.string(),
   /** The "remember something" dialog. */

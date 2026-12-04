@@ -3,12 +3,14 @@
  * the model's cap, each call's id kept): levels with imports always pulled, one question per `choices` link, the
  * threshold, the token budget, and each reason it stops.
  */
-import { CRAWL_BATCH_MAX, ModelCallId, QualifiedName, type ContextChoice, type ModelRoleView } from '@fnloom/core';
+import { ActorId, ContextTraceId, CRAWL_BATCH_MAX, ModelCallId, QualifiedName, type ContextChoice, type ModelRoleView } from '@fnloom/core';
 import { describe, expect, it } from 'vitest';
 import { TestCatalog } from '../execution/testing.ts';
 import { HubDecider } from '../models/decide.ts';
 import type { DecisionModel, ModelSite } from '../models/index.ts';
 import { ContextCrawler, crawlTokens, type CrawlPlan } from './crawl.ts';
+import { RecordingBus } from '../testing.ts';
+import { TraceBuilder } from '../context-insight/trace.ts';
 
 const q = (name: string): QualifiedName => QualifiedName.parse(name);
 /** 400 characters: 100 tokens at the default 4 characters per token. */
@@ -217,5 +219,39 @@ describe('crawling context by decision', () => {
   it('sizes dynamic context by its summary until its system writes it', () => {
     expect(crawlTokens({ decl: { name: 'x', description: 'twelve chars', content: TEXT, imports: [], fns: [], suggestFns: [], suggest: 'both', visible: 'both', tags: [] } })).toBe(100);
     expect(crawlTokens({ decl: { name: 'x', description: 'twelve chars', imports: [], fns: [], suggestFns: [], suggest: 'both', visible: 'both', tags: [] } })).toBe(3);
+  });
+});
+
+describe('a crawl told step by step (a context trace)', () => {
+  it('builds the tree the Search tab shows: how each item was reached, the question, the verdict, its share of the cost, and why a link was skipped', async () => {
+    const catalog = graph({
+      guide: { imports: ['guide.paths'], choices: { kinds: 'the task declares a kind', tables: 'the task makes tables' } },
+      'guide.paths': {},
+      kinds: {},
+      tables: {},
+    });
+    const decide = decider({ 'fs/kinds': 0.9, 'fs/tables': 0.2 });
+    const bus = new RecordingBus();
+    const built = new TraceBuilder({ id: ContextTraceId.parse('ctr_t1'), kind: 'test', by: ActorId.parse('act_alice'), clock: () => 1_000, days: 14, bus });
+    built.trace.crawl = { starts: ['fs/guide'], stop: { reason: 'complete' }, maxDepth: 3, maxDecisions: 256, maxTokens: 10_000, threshold: 0.5, depth: 0, decisions: 0, tokens: 0, ms: 0, cost: 0 };
+    await crawler(catalog, decide).crawl(plan(['guide'], { onStep: built.onStep }));
+    const trace = built.finish();
+    expect(trace.nodes.map(({ name, via, loaded, skipped, probability, depth }) => ({ name, via, loaded, skipped, probability, depth }))).toEqual([
+      { name: 'fs/guide', via: 'start', loaded: true, skipped: undefined, probability: undefined, depth: 0 },
+      { name: 'fs/guide.paths', via: 'import', loaded: true, skipped: undefined, probability: undefined, depth: 0 },
+      { name: 'fs/tables', via: 'choice', loaded: false, skipped: 'declined', probability: 0.2, depth: 1 },
+      { name: 'fs/kinds', via: 'choice', loaded: true, skipped: undefined, probability: 0.9, depth: 1 },
+    ]);
+    const kinds = trace.nodes.find((node) => node.name === 'fs/kinds');
+    expect(kinds).toMatchObject({ choice: 'the task declares a kind', question: 'Load fs/kinds (kinds) when: the task declares a kind?', threshold: 0.5, call: 'mdl_1' });
+    // the level's one call, its cost split over its two questions by their characters
+    const tables = trace.nodes.find((node) => node.name === 'fs/tables');
+    expect((kinds?.cost ?? 0) + (tables?.cost ?? 0)).toBeCloseTo(0.01);
+    expect(trace.calls).toEqual([{ call: 'mdl_1', part: 'crawl', questions: 2, cost: 0.01, depth: 1 }]);
+    expect(trace).toMatchObject({ status: 'done', cost: 0.01, tokens: 300 });
+    // every step streamed to the person who ran it, the whole trace last
+    const steps = bus.of('ctx.trace.step');
+    expect(steps.map((event) => event.step.kind)).toEqual(['node', 'node', 'call', 'node', 'node', 'done']);
+    expect(steps.every((event) => event.by === 'act_alice' && event.trace === 'ctr_t1')).toBe(true);
   });
 });

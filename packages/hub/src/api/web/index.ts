@@ -36,6 +36,7 @@ import { reviewPlugin } from './review.ts';
 import { injectionsPlugin } from './injections.ts';
 import { contextReviewPlugin } from './context-review.ts';
 import { contextOwnersPlugin } from './context-owners.ts';
+import { contextInsightPlugin } from './context-insight.ts';
 import { contextPlansPlugin } from './context-plans.ts';
 import { identityPlugin } from './identity.ts';
 import { imageEmbeddingPlugin } from './images.ts';
@@ -133,6 +134,7 @@ export function webPlugins(hub: HubServices, options: WebPluginOptions): readonl
     contextReviewPlugin(hub, systems, ops),
     contextPlansPlugin(hub, auth),
     contextOwnersPlugin(hub, auth),
+    contextInsightPlugin(hub, auth),
     graphPlugin(auth, reads),
     identityPlugin(hub, systems),
     imageEmbeddingPlugin(hub, systems),

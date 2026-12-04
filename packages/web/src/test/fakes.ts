@@ -26,7 +26,7 @@ import { Toasts } from '../state/toasts.ts';
 import { fakeChat } from '../chat/test/fakes.ts';
 import { fakeAdmin } from '../admin/test/fakes.ts';
 import { fakeResources } from '../resources/test/fakes.ts';
-import { fakeContext } from '../context/test/fakes.ts';
+import { fakeContext, fakeInsight } from '../context/test/fakes.ts';
 import { fakeFnsApi } from '../fns/test/fakes.ts';
 import { FnInfoStore } from '../fns/state/fn-info.ts';
 import { FnNotices } from '../fns/state/fn-notices.ts';
@@ -259,6 +259,7 @@ export function fakeStores(options: { signedIn?: boolean; api?: ReturnType<typeo
   const admin = options.admin ?? fakeAdmin();
   const resources = fakeResources();
   const context = options.context ?? fakeContext();
+  const insight = fakeInsight();
   const fns = fakeFnsApi();
   const data = fakeDataApi();
   const vault = fakeVaultApi();
@@ -279,6 +280,7 @@ export function fakeStores(options: { signedIn?: boolean; api?: ReturnType<typeo
     account: new AccountStore(api.auth),
     resources: resources.resources,
     context: context.context,
+    contextInsight: insight.insight,
     fns: new FnInfoStore(fns, events.subscribe),
     fnNotices: new FnNotices(fns),
     modelNames: new ModelNamesStore(fns),
@@ -294,7 +296,7 @@ export function fakeStores(options: { signedIn?: boolean; api?: ReturnType<typeo
     install: new InstallStore(options.install ?? fakeInstall()),
     https: new HttpsStore(api.https),
   };
-  return { stores, api, events, connection, store, chat, admin, resources, context, fns, data, pages, vault };
+  return { stores, api, events, connection, store, chat, admin, resources, context, insight, fns, data, pages, vault };
 }
 
 /**

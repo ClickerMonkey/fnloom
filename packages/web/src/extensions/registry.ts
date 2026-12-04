@@ -16,7 +16,7 @@ import type { Stores } from '../state/stores.ts';
 import { pageIcon } from '../system-pages/logic.ts';
 import type { IconName } from '../ui/index.ts';
 import type {
-  Contribution, ExtensionAdminPage, ExtensionPage, ExtensionPeopleTab, ExtensionSettingsSection, PageKind, PageSource, SlotEntry, SlotName, WebExtensionApi,
+  Contribution, ExtensionAdminPage, ExtensionContextTab, ExtensionPage, ExtensionPeopleTab, ExtensionSettingsSection, PageKind, PageSource, SlotEntry, SlotName, WebExtensionApi,
 } from './api.ts';
 import { SLOT_NAMES } from './api.ts';
 import { personalCapabilities, type CapabilityView } from './capabilities.ts';
@@ -54,10 +54,11 @@ export interface Contributions {
   readonly admin: readonly Registered<ExtensionAdminPage>[];
   readonly settings: readonly Registered<ExtensionSettingsSection>[];
   readonly people: readonly Registered<ExtensionPeopleTab>[];
+  readonly context: readonly Registered<ExtensionContextTab>[];
   readonly slots: Readonly<Partial<Record<SlotName, readonly Registered<SlotEntry>[]>>>;
 }
 
-const EMPTY: Contributions = { pages: [], admin: [], settings: [], people: [], slots: {} };
+const EMPTY: Contributions = { pages: [], admin: [], settings: [], people: [], context: [], slots: {} };
 
 /** A bundle that couldn't be loaded or registered, for the admin's notice. */
 export interface ExtensionFailure {
@@ -99,6 +100,7 @@ export class Staging {
   readonly #added: { pages: Registered<ExtensionPage>[]; admin: Registered<ExtensionAdminPage>[]; settings: Registered<ExtensionSettingsSection>[]; people: Registered<ExtensionPeopleTab>[] }
     = { pages: [], admin: [], settings: [], people: [] };
   readonly #slots = new Map<SlotName, Registered<SlotEntry>[]>();
+  readonly #context: Registered<ExtensionContextTab>[] = [];
 
   constructor(extension: string, seq: () => number) {
     this.extension = extension;
@@ -147,6 +149,11 @@ export class Staging {
     this.#added.people.push(this.#registered('people', tab, `/admin/people/${tab.id}`));
   }
 
+  addContextTab(tab: ExtensionContextTab): void {
+    this.#check('context tab', tab, this.#context);
+    this.#context.push({ extension: this.extension, item: tab, routeName: '', path: '', seq: this.#seq() });
+  }
+
   addToSlot(slot: SlotName, entry: SlotEntry): void {
     if (!SLOT_NAMES.some((name) => name === slot)) { throw new Error(`there is no slot "${slot}"`); }
     const list = this.#slots.get(slot) ?? [];
@@ -157,7 +164,7 @@ export class Staging {
 
   /** What was staged, its pages first. */
   get added(): Contributions {
-    return { ...this.#added, slots: Object.fromEntries(this.#slots) };
+    return { ...this.#added, context: [...this.#context], slots: Object.fromEntries(this.#slots) };
   }
 }
 
@@ -220,6 +227,7 @@ export class Extensions {
       addAdminPage: (page) => { staging.addAdminPage(page); },
       addSettingsSection: (section) => { staging.addSettingsSection(section); },
       addPeopleTab: (tab) => { staging.addPeopleTab(tab); },
+      addContextTab: (tab) => { staging.addContextTab(tab); },
       addToSlot: (slot, entry) => { staging.addToSlot(slot, entry); },
       routeName: (kind, id) => extensionRouteName(extension.name, kind, id),
     };
@@ -248,7 +256,8 @@ export class Extensions {
       if (more.length > 0) { slots[name] = [...(slots[name] ?? []), ...more]; }
     }
     this.#contributions.value = {
-      pages: [...now.pages, ...pages], admin: [...now.admin, ...admin], settings: [...now.settings, ...settings], people: [...now.people, ...people], slots,
+      pages: [...now.pages, ...pages], admin: [...now.admin, ...admin], settings: [...now.settings, ...settings], people: [...now.people, ...people],
+      context: [...now.context, ...on(added.context)], slots,
     };
     this.#names.add(staging.extension);
     return [
@@ -278,6 +287,11 @@ export class Extensions {
   /** The People tabs, in order. */
   peopleTabs(): Registered<ExtensionPeopleTab>[] {
     return ordered(this.#contributions.value.people);
+  }
+
+  /** The components extensions fill a Context tab with, in order. */
+  contextTabs(tab: ExtensionContextTab['tab']): Registered<ExtensionContextTab>[] {
+    return ordered(this.#contributions.value.context.filter((entry) => entry.item.tab === tab));
   }
 
   /** The top-level pages, in order. */

@@ -35,6 +35,8 @@ import { InjectionSetting } from './injections.ts';
 import { VaultEntry, VaultUse, VaultValue } from '../vault.ts';
 import { ContextChangeRecord, ContextGroupRecord, ContextProposalRecord } from '../context-owners.ts';
 import { ContextReceipt, ContextSpendDay, ModelCallShare } from '../context-costs.ts';
+import { ContextTrace } from '../context-trace.ts';
+import { ContextFeedbackRecord, ContextTestRecord, ContextUsageDay } from '../context-insight.ts';
 
 /** A stored section: a resource's section at one version, with the hash of its text. */
 export const SectionRow = Section.extend({ uri: ResourceUri, version: z.string(), hash: z.string() });
@@ -173,6 +175,11 @@ export const HUB_TABLES = {
   modelCallShares: byField(ModelCallShare, 'id'),
   contextSpendDaily: byFields(ContextSpendDay, 'day', 'group', 'owner', 'source', 'op', 'model', 'actor'),
   contextReceipts: byField(ContextReceipt, 'id'),
+  // context insight: saved traces, usage per item per day, answer feedback, and test questions
+  contextTraces: byField(ContextTrace, 'id'),
+  contextUsageDaily: byFields(ContextUsageDay, 'item', 'day'),
+  contextFeedback: byField(ContextFeedbackRecord, 'id'),
+  contextTests: byField(ContextTestRecord, 'id'),
 } as const;
 
 /** The table names. */

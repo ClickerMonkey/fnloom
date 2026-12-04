@@ -11,7 +11,7 @@ import { ModelResolver } from '../execution/models.ts';
 import type { HubSettings } from '../boot/env.ts';
 import type { Search } from '../index/index.ts';
 import type { Logger } from '@ayepi/log';
-import type { ActorId, ManifestSection, ModelInfo, SystemName } from '@fnloom/core';
+import type { ActorId, ManifestSection, ModelInfo, QualifiedName, SystemName } from '@fnloom/core';
 import { openScope, type AccessScope } from '../access/index.ts';
 import type { InstanceRouter } from '../link/index.ts';
 import type { ModelRoles } from '../models/index.ts';
@@ -29,6 +29,8 @@ import { CatalogFnViews } from './views.ts';
 /** What the contextor's services are built from. */
 export interface ContextorModuleInput {
   readonly store: HubStore;
+  /** Told the items injected into an agent's instructions, once per turn (usage counts). */
+  readonly onInjected?: ((names: readonly QualifiedName[]) => void) | undefined;
   readonly catalog: Pick<Catalog, 'fn' | 'context' | 'entries' | 'signature' | 'typeClosure' | 'type' | 'modelNames' | 'availability'>;
   readonly search: Pick<Search, 'search'>;
   readonly settings: ContextorEnv;
@@ -73,6 +75,7 @@ export function createContextor(input: ContextorModuleInput): ContextorServices 
   const access = input.access ?? ((actor: ActorId) => Promise.resolve(openScope(actor)));
   const planner = new HubPromptPlanner({
     store, catalog, search, views, graph, instances, dynamic, access, settings, log, clock, limits, tokens, models: input.models, resolver, ...(input.fns === undefined ? {} : { fns: input.fns }),
+    onInjected: input.onInjected,
   });
   return { planner, limits, tokens, graph, views, dynamic };
 }
@@ -91,6 +94,7 @@ export const contextorModule: ModuleFactory<'contextor'> = ({ hub }) => ({
     settings: hub.settings.contextorEnv,
     modelSettings: hub.settings.modelEnv,
     models: () => hub.execution.llm.models(),
+    onInjected: (names) => { void hub.resources.insight.usage.bump('injected', names); },
     log: hub.log,
     clock: () => hub.clock(),
     instances: { connected: (system) => hub.link.instances.connected(system) },

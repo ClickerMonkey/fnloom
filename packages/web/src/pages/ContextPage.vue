@@ -1,34 +1,27 @@
 <script setup lang="ts">
 /**
- * Every context item the person may see (`/context`), searched, filtered and sorted by the hub with the list's query in
- * the URL (`q`: words, origin, system, tags, status, asker...), page by page. Text is the hub's one search (words, and
- * meaning when an embedder is up, which the box's placeholder says, over each item and its heading sections), best
- * first unless a sort is chosen (last modified among them), each row saying how it was found and, under it, each
- * index's scores (`FoundScores`: the combined rank, words, meaning, a niche weight, the search decision's verdict). An
- * "Advanced" disclosure holds the rest of the search's options (`SearchOptions`: match, what meaning compares, memory
- * scopes, niches, items by name, judging, rows per page), kept in the URL (`?search=`). The admin's context search
- * decision judges the search only when turned on there; what it
- * left out is listed, collapsed, under the results (`LeftOut`), and a quiet refresh never judges again. "Context"
- * (`?remember=1`) writes a memory (every other context option folded under Advanced) and "From a resource" (`?from=1`)
- * makes context from one; each opens the item it made. Live: a change to any item refreshes the list quietly.
+ * The Context page (`/context`), group first and across the whole width. On the left, the group tree (resizable, its
+ * width remembered): Every group at the top, Plans beside it, then the root groups and the groups under them. On the
+ * right, the chosen group's head (where it sits, its owner, the person's level, and "Just this group", remembered per
+ * person) and its tabs, every view a link (`?group=<id>&tab=<tab>&just=1`):
  *
- * Context as questions: quick filters by status (with how many items have each) and by who
- * asked; rows show their question, status and markers; an admin selects items (anyone else their own memories) and
- * approves, hides, restores or confirms their removal in bulk, with a reason. The Review tab (`?tab=review`, everyone,
- * its count in the tab bar) holds the setting for new context (admins), the queue of duplicates, contradictions and
- * items waiting for approval or removal that the person decides, and the proposed changes waiting for them.
+ * - **Items**: the list, its search and Advanced options, status filters and bulk bar, scoped to the group (and those
+ *   under it unless "just this group"); each row with its usage over 90 days. A dataset export of the scope.
+ * - **Settings** (managers): the group's settings as a page (rules, new-item policy, sweep, files, removal).
+ * - **Search**: the context search and crawl tester with the live tree, saved traces, side-by-side compare, the
+ *   group's test questions and the questions that found nothing.
+ * - **Sources**: what an extension or a later build fills (a read-only "All sources" list for every group).
+ * - **Contributors** (managers; every group: admins): fnloom Enterprise's measures, or what they would be.
+ * - **Review**: proposals and the review queue for the group and those under it, only what the person decides, plus
+ *   answers found unhelpful, duplicates across sources and freshness.
+ * - **Costs** (managers; every group: admins) and **Activity**.
  *
- * Context owners: the group tree beside the list (`GroupTree`) filters it to a
- * group (a `group is …` filter in the list's own query); a manager opens a group's settings (`GroupDialog`: rules,
- * new-item policy, sweep, export and import, removal) or adds a group under it; an admin also adds top-level groups. A new memory goes in a group the
- * person may add to (their own by default).
- *
- * Plans (`hub/ctx_plan`, `components/plans/`): "New plan" in the header's actions starts one in a new chat, and the
- * Plans tab (`?tab=plans`, everyone) lists them and opens one in the plan modal.
+ * A tab the person lacks the level for is hidden, never disabled (`visibleTabs`). "From a resource" (`?from=1`) and
+ * "Context" (`?remember=1`) stay in the header's actions; an admin adds top-level groups under the tree; "New plan" starts a plan in a new chat.
  */
 import type {
   ContextDecideArgs, ContextFile, ContextFromResourceArgs, ContextGroupAddArgs, ContextGroupId, ContextGroupUpdateArgs, ContextListItem, ContextMergeArgs, ContextReviewEntry,
-  ContextStatusAction, NewContextStatus, QualifiedName,
+  ContextStatusAction, Filter, NewContextStatus, QualifiedName,
 } from '@fnloom/core';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
@@ -44,6 +37,12 @@ import ReviewPanel from '../context/components/ReviewPanel.vue';
 import GroupDialog from '../context/components/GroupDialog.vue';
 import GroupTree from '../context/components/GroupTree.vue';
 import ProposalsPanel from '../context/components/ProposalsPanel.vue';
+import ActivityTab from '../context/components/insight/ActivityTab.vue';
+import CostsTab from '../context/components/insight/CostsTab.vue';
+import EditionTab from '../context/components/insight/EditionTab.vue';
+import FeedbackPanel from '../context/components/insight/FeedbackPanel.vue';
+import GroupHeader from '../context/components/insight/GroupHeader.vue';
+import SearchTab from '../context/components/insight/SearchTab.vue';
 import { addableGroups, exportText, ownGroupId } from '../context/logic/groups.ts';
 import { proposalTotal } from '../context/logic/proposals.ts';
 import StatusFilter from '../context/components/StatusFilter.vue';
@@ -55,23 +54,29 @@ import LeftOut from '../context/components/LeftOut.vue';
 import SearchOptions from '../context/components/SearchOptions.vue';
 import { listSearchOf, optionCount, readSearchOptions, withPer, writeSearchOptions, type ContextSearchOptions } from '../context/logic/search-options.ts';
 import { ContextTab, contextPlaceholder, filterOf, isFiltered, sharedFacts, sharedText, type MemoryDraft } from '../context/logic/context.ts';
-import { actionDoneText, bulkActions, fieldIs, reviewTotal, selectable, sortsByModified, withFieldIs, type Acting } from '../context/logic/review.ts';
+import { download, scopeOf, shownTab, subtree, visibleTabs, type PageTab } from '../context/logic/insight.ts';
+import { actionDoneText, bulkActions, reviewTotal, selectable, sortsByModified, type Acting } from '../context/logic/review.ts';
+import { useExtensions } from '../extensions/index.ts';
 import { useActorNames } from '../state/actor-names.ts';
+import { TREE_WIDTH } from '../state/layout.ts';
 import { hubListQuery, useListQuery } from '../state/query.ts';
 import { useStores } from '../state/stores.ts';
-import { UiButton, UiTabs, type TabItem } from '../ui/index.ts';
+import { UiButton, UiSplitter, UiTabs } from '../ui/index.ts';
 import { useNow } from '../ui/now.ts';
 
-const { context, resources, toasts, chat, session } = useStores();
+const { context, contextInsight: insight, resources, toasts, chat, session, layout } = useStores();
 const review = context.review;
 const finder = resources.search();
 const router = useRouter();
+const extensions = useExtensions();
 const now = useNow();
 const query = useRouteQuery(ROUTES.context);
 const search = useListQuery('contexts');
 const rememberOpen = query.text('remember', { push: true });
 const fromOpen = query.text('from', { push: true });
 const tabChoice = query.choice('tab', ContextTab, 'items');
+const groupParam = query.text('group', { push: true });
+const justParam = query.text('just');
 const optionsText = query.text('search');
 /** The advanced search options, read from and written to `?search=`. */
 const options = computed<ContextSearchOptions>({
@@ -86,26 +91,64 @@ const searching = computed(() => (search.value.text ?? '').trim() !== '');
 const remembering = computed({ get: () => rememberOpen.value === '1', set: (isOpen) => { rememberOpen.value = isOpen ? '1' : ''; } });
 const making = computed({ get: () => fromOpen.value === '1', set: (isOpen) => { fromOpen.value = isOpen ? '1' : ''; } });
 
+const me = computed(() => session.user.value?.id);
 const admin = computed(() => session.user.value?.role === 'admin');
 const groups = context.groups;
 const proposals = context.proposals;
 const groupList = computed(() => groups.tree.value.value?.groups ?? []);
 const managed = computed(() => new Set<string>(groupList.value.filter((group) => group.level === 'manage').map((group) => group.id)));
-const who = computed<Acting>(() => ({ admin: admin.value, me: session.user.value?.id, manages: (group: string) => managed.value.has(group) }));
-/** Review is everyone's: each person sees what they decide. */
-const tab = computed<ContextTab>({ get: () => tabChoice.value, set: (next) => { tabChoice.value = next; } });
+const who = computed<Acting>(() => ({ admin: admin.value, me: me.value, manages: (group: string) => managed.value.has(group) }));
+
+// ─── The group shown, "just this group", and its tabs ───
+
+/** The group shown ('' for every group). */
+const chosenGroup = computed(() => groupParam.value);
+const group = computed(() => (chosenGroup.value === '' ? undefined : groupList.value.find((one) => one.id === chosenGroup.value)));
+/** "Just this group": the URL's when it says, else the person's last choice. */
+const just = computed({
+  get: () => (justParam.value === '1' ? true : justParam.value === '0' ? false : layout.contextJust(me.value)),
+  set: (value: boolean) => { layout.setContextJust(me.value, value); justParam.value = value ? '1' : '0'; },
+});
+const scope = computed(() => scopeOf(chosenGroup.value, just.value));
+/** The groups the shown scope covers (undefined: every group). */
+const scopeGroups = computed(() => (chosenGroup.value === '' ? undefined : just.value ? [chosenGroup.value] : subtree(chosenGroup.value, groupList.value)));
+function chooseGroup(id: string): void {
+  groupParam.value = id;
+}
+const plansShown = computed(() => tabChoice.value === 'plans');
+function showPlans(): void { tabChoice.value = 'plans'; }
+
 const reviewCount = computed(() => reviewTotal(review.queue.value.value) + proposalTotal(proposals.page.value.value?.counts));
-const tabs = computed<TabItem<ContextTab>[]>(() => [
-  { value: 'items', label: 'Items', icon: 'book' },
-  { value: 'review', label: 'Review', icon: 'check', count: reviewCount.value },
-  { value: 'plans', label: 'Plans', icon: 'tree' },
-]);
+const tabs = computed<PageTab[]>(() => visibleTabs({
+  group: group.value, admin: admin.value, contributors: extensions.contextTabs('contributors').length > 0 ? 'extension' : 'placeholder', reviewCount: reviewCount.value,
+}));
+const tab = computed({
+  get: () => shownTab(tabChoice.value, tabs.value),
+  set: (next: string) => { const parsed = ContextTab.safeParse(next); if (parsed.success) { tabChoice.value = parsed.data; } },
+});
+/** The tabs as words only: eight of them fit beside the tree on a laptop. */
+const tabLabels = computed(() => tabs.value.map(({ icon: _icon, ...tab }) => tab));
+const treeWidth = computed({ get: () => layout.contextTreeWidth, set: (width: number) => { layout.contextTreeWidth = width; } });
+const ownerIds = computed(() => (group.value === undefined ? [] : [group.value.owner]));
+const { nameOf } = useActorNames(chat.pickers.source('person'), () => {
+  const setBy = review.setting.value.value?.setBy;
+  return [...ownerIds.value, ...(setBy === undefined ? [] : [setBy])];
+});
+
+// ─── Items ───
 
 const selected = ref<ReadonlySet<QualifiedName>>(new Set());
-const filter = computed(() => filterOf(withPer(hubListQuery(search.value), options.value), listSearchOf(options.value)));
+/** The list's query with the scope's groups as a filter of its own (the list's chips stay the person's). */
+const scoped = computed(() => {
+  const base = hubListQuery(search.value);
+  const groupsNow = scopeGroups.value;
+  if (groupsNow === undefined) { return base; }
+  const filter: Filter = groupsNow.length === 1 && groupsNow[0] !== undefined ? { field: 'group', op: 'is', value: groupsNow[0] } : { field: 'group', op: 'in', values: groupsNow };
+  return { ...base, filters: [...(base.filters ?? []).filter((one) => one.field !== 'group'), filter] };
+});
+const filter = computed(() => filterOf(withPer(scoped.value, options.value), listSearchOf(options.value)));
 onMounted(() => {
   void chat.access.load();
-  // whether an embedder is up; a chat already read them for its session, which says the same
   if (chat.capabilities.value.value === undefined) { void chat.capabilities.load(undefined); }
 });
 watch(admin, (isAdmin) => { void review.load(isAdmin); }, { immediate: true });
@@ -115,13 +158,17 @@ watch(() => JSON.stringify(filter.value), () => { void context.show(filter.value
 context.follow();
 
 const items = computed(() => context.list.items.value);
+watch(() => items.value.map((record) => record.name).join('\n'), () => { void insight.loadUsage(items.value.map((record) => record.name)); });
+const usageLine = (name: string): string => {
+  const use = insight.usage.value.get(name);
+  if (use === undefined) { return ''; }
+  const total = use.searched + use.loaded + use.crawled + use.injected + use.cited;
+  return total === 0 ? 'Not used in 90 days' : `Used ${String(total)} times in 90 days${use.lastAt === undefined ? '' : ` · last ${new Date(use.lastAt).toLocaleDateString()}`}${use.disliked > 0 ? ` · ${String(use.disliked)} unhelpful` : ''}`;
+};
 const filtered = computed(() => isFiltered(filter.value));
-/** What every listed item shares, said once above the list instead of on every row. */
 const shared = computed(() => sharedFacts(items.value));
 const sharedLine = computed(() => sharedText(shared.value));
 const modified = computed(() => sortsByModified(search.value));
-
-// ─── Selecting and acting in bulk ───
 
 const canSelect = (record: ContextListItem): boolean => selectable(record, who.value);
 const pickable = computed(() => items.value.filter(canSelect));
@@ -151,12 +198,25 @@ async function act(action: ContextStatusAction, names: readonly QualifiedName[],
   void context.list.refresh();
 }
 
+async function exportDataset(): Promise<void> {
+  if (chosenGroup.value === '') { return; }
+  const result = await insight.dataset({ ...scope.value, group: chosenGroup.value });
+  if (!result.ok) { toasts.error("Couldn't export them", result.problem); return; }
+  download(`${chosenGroup.value.replace(/[^a-z0-9]+/gi, '-')}.jsonl`, result.value.jsonl, 'application/jsonl');
+  toasts.ok(`Exported ${String(result.value.items)} items`);
+}
+
 // ─── Review ───
 
-const { nameOf } = useActorNames(chat.pickers.source('person'), () => {
-  const setBy = review.setting.value.value?.setBy;
-  return setBy === undefined ? [] : [setBy];
+/** Proposals for the scope's groups only. */
+const scopedProposals = computed(() => {
+  const page = proposals.page.value.value;
+  const groupsNow = scopeGroups.value;
+  if (page === undefined || groupsNow === undefined) { return page; }
+  const inScope = new Set(groupsNow);
+  return { ...page, items: page.items.filter((one) => inScope.has(one.group)) };
 });
+watch(scopeGroups, (groupsNow) => { review.groups.value = groupsNow; void review.loadQueue(); }, { immediate: true });
 
 async function merge(args: ContextMergeArgs, key: string): Promise<void> {
   const result = await review.merge(args, key);
@@ -179,7 +239,6 @@ async function saveSetting(value: NewContextStatus): Promise<void> {
 }
 
 async function remember(draft: MemoryDraft): Promise<void> {
-  // who sees it is its group's: the person's own by default, or the group picked
   const result = await context.remember(draft);
   if (!result.ok) { return; }
   toasts.ok('Context added', result.value);
@@ -188,28 +247,22 @@ async function remember(draft: MemoryDraft): Promise<void> {
 
 // ─── Groups ───
 
-/** The group the list is narrowed to ('' for every group): a `group is …` filter in the list's own query. */
-const chosenGroup = computed(() => fieldIs(search.value, 'group') ?? '');
-function chooseGroup(group: string): void {
-  search.value = withFieldIs(search.value, 'group', group === '' ? undefined : group);
-}
-const addable = computed(() => addableGroups(groupList.value, session.user.value?.id));
-const ownGroup = computed(() => ownGroupId(session.user.value?.id));
+const addable = computed(() => addableGroups(groupList.value, me.value));
+const ownGroup = computed(() => ownGroupId(me.value));
 
 const groupOpen = ref(false);
-const editingGroup = ref<ContextGroupId | undefined>(undefined);
 const parentGroup = ref<ContextGroupId | undefined>(undefined);
-const openGroup = computed(() => (editingGroup.value === undefined ? undefined : groups.group(editingGroup.value)));
 const openParent = computed(() => (parentGroup.value === undefined ? undefined : groups.group(parentGroup.value)));
-function manageGroup(id: ContextGroupId): void { editingGroup.value = id; parentGroup.value = undefined; groupOpen.value = true; }
-function newGroup(parent: ContextGroupId | undefined): void { editingGroup.value = undefined; parentGroup.value = parent; groupOpen.value = true; }
+function manageGroup(id: ContextGroupId): void { groupParam.value = id; tabChoice.value = 'settings'; }
+function newGroup(parent: ContextGroupId | undefined): void { parentGroup.value = parent; groupOpen.value = true; }
 
 async function addGroup(args: ContextGroupAddArgs): Promise<void> {
   const result = await groups.add(args);
   if (!result.ok) { return; }
   toasts.ok('Group added', result.value.name);
-  editingGroup.value = result.value.id;
-  parentGroup.value = undefined;
+  groupOpen.value = false;
+  groupParam.value = result.value.id;
+  tabChoice.value = 'settings';
 }
 
 async function saveGroup(args: ContextGroupUpdateArgs): Promise<void> {
@@ -228,12 +281,7 @@ async function sweepGroup(id: ContextGroupId): Promise<void> {
 async function exportGroup(id: ContextGroupId): Promise<void> {
   const result = await groups.export(id);
   if (!result.ok) { toasts.error("Couldn't export it", result.problem); return; }
-  const url = URL.createObjectURL(new Blob([exportText(result.value.files)], { type: 'text/markdown' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `${id.replace(/[^a-z0-9]+/gi, '-')}.md`;
-  link.click();
-  URL.revokeObjectURL(url);
+  download(`${id.replace(/[^a-z0-9]+/gi, '-')}.md`, exportText(result.value.files), 'text/markdown');
 }
 
 async function importGroup(id: ContextGroupId, files: ContextFile[]): Promise<void> {
@@ -249,7 +297,6 @@ async function removeGroup(id: ContextGroupId, moveTo: ContextGroupId | undefine
   const result = await groups.remove(id, moveTo);
   if (!result.ok) { return; }
   toasts.ok('Group removed', result.value.moved > 0 ? `${String(result.value.moved)} items moved` : undefined);
-  groupOpen.value = false;
   if (chosenGroup.value === id) { chooseGroup(''); }
 }
 
@@ -273,89 +320,116 @@ async function fromResource(args: ContextFromResourceArgs): Promise<void> {
   toasts.ok(result.value.created.length > 0 ? `Made ${made.length} context ${made.length === 1 ? 'item' : 'items'}` : 'Context updated', `${result.value.links} links`);
   await router.replace(first === undefined ? links.context() : links.contextItem(first));
 }
+
+// a trace opened from a chat answer's "Show the crawl"
+const traceParam = query.text('trace');
+watch(traceParam, async (id) => {
+  if (id === '') { return; }
+  tabChoice.value = 'search';
+  await insight.open(id);
+  if (insight.opened.value.value !== undefined) { insight.trace.value = insight.opened.value.value; }
+}, { immediate: true });
 </script>
 
 <template>
-  <AppPage title="Context" description="What agents can be given: systems’ skills and guides, memory, and context made from resources, linked as a graph.">
+  <AppPage title="Context" width="full" description="What agents can be given: systems’ skills and guides, memory, and context made from resources, kept in groups.">
     <template #actions>
       <NewPlanButton />
       <UiButton icon="file" data-testid="context-from-resource" @click="making = true">From a resource</UiButton>
       <UiButton variant="primary" icon="plus" data-testid="context-remember" @click="remembering = true">Context</UiButton>
     </template>
-    <UiTabs v-model="tab" :tabs="tabs" label="Context sections" data-testid="context-tabs">
-      <template #default="{ value }">
-        <div v-if="value === 'items'" class="with-tree">
-          <GroupTree
-            :groups="groupList" :selected="chosenGroup" :loading="groups.tree.loading.value" :problem="groups.tree.problem.value" :top-level="admin"
-            @select="chooseGroup" @manage="manageGroup" @add="newGroup"
-          />
-          <div class="items">
-            <ListSearch v-model="search" list="contexts" label="context" :placeholder="placeholder" ranked :count="items.length" :more="context.list.hasMore.value" :partial="context.list.partial.value" data-testid="context-filters">
-              <UiButton
-                variant="ghost" size="sm" icon="filter" :aria-expanded="advancedOpen ? 'true' : 'false'" aria-controls="context-advanced" data-testid="context-advanced"
-                @click="advancedOpen = !advancedOpen"
-              >
-                Advanced{{ optionsSet > 0 ? ` (${optionsSet})` : '' }}
-              </UiButton>
-            </ListSearch>
-            <SearchOptions v-if="advancedOpen" id="context-advanced" v-model="options" :searching="searching" :meaning="chat.capabilities.value.value?.meaning !== false" :decision="context.judging.value" />
-            <StatusFilter v-model="search" :status-counts="review.statusCounts.value.value" :asker-counts="review.askerCounts.value.value" />
-            <BulkBar v-if="selected.size > 0" :count="selected.size" :actions="actions" :busy="review.acting.busy.value" @act="act" @clear="selected = new Set()" />
-            <LoadState
-              :loading="context.list.loading.value && !context.list.loaded.value" :problem="context.list.problem.value" :ready="context.list.loaded.value" :empty="items.length === 0"
-              :empty-title="filtered ? 'Nothing matches' : 'No context yet'"
-              :empty-body="filtered ? 'Try other words, another status, or every origin.' : 'Systems add their skills and guides here; memory and context made from resources join them.'"
-              empty-icon="book" @retry="context.show(filter)"
-            >
-              <p v-if="sharedLine !== ''" class="shared" data-testid="context-shared">{{ sharedLine }}</p>
-              <label v-if="selecting" class="check-all">
-                <input type="checkbox" :checked="allPicked" data-testid="context-select-all" @change="toggleAll" />Select every item shown{{ admin ? '' : ' that is yours' }}
-              </label>
-              <ul class="list" :class="{ refreshing: context.list.loading.value, selecting }" data-testid="context-list">
-                <li v-for="record in items" :key="record.name" :class="{ picked: selected.has(record.name) }">
-                  <label v-if="selecting" class="check" :class="{ blank: !canSelect(record) }">
-                    <input
-                      v-if="canSelect(record)" type="checkbox" :checked="selected.has(record.name)" :aria-label="`Select ${record.decl.title ?? record.decl.description}`"
-                      data-testid="context-select" :data-context="record.name" @change="toggle(record.name)"
-                    />
+    <div class="layout" :style="{ '--tree-width': `${treeWidth}px` }">
+      <GroupTree
+        class="tree" :groups="groupList" :selected="plansShown ? '#plans' : chosenGroup" :loading="groups.tree.loading.value" :problem="groups.tree.problem.value" plans :top-level="admin"
+        @select="(id) => { chooseGroup(id); if (plansShown) { tabChoice = 'items'; } }" @manage="manageGroup" @add="newGroup" @plans="showPlans"
+      />
+      <UiSplitter v-model="treeWidth" class="splitter" label="Group tree width" :min="TREE_WIDTH.min" :max="TREE_WIDTH.max" :reset="TREE_WIDTH.reset" />
+      <div class="main">
+        <PlansPanel v-if="plansShown" :now="now" />
+        <template v-else>
+          <GroupHeader v-model:just="just" :group="group" :groups="groupList" :owner-name="group === undefined ? '' : nameOf(group.owner)" @select="chooseGroup" />
+          <UiTabs v-model="tab" :tabs="tabLabels" label="Context sections" data-testid="context-tabs">
+            <template #default="{ value }">
+              <div v-if="value === 'items'" class="items">
+                <ListSearch v-model="search" list="contexts" label="context" :placeholder="placeholder" ranked :count="items.length" :more="context.list.hasMore.value" :partial="context.list.partial.value" data-testid="context-filters">
+                  <UiButton
+                    variant="ghost" size="sm" icon="filter" :aria-expanded="advancedOpen ? 'true' : 'false'" aria-controls="context-advanced" data-testid="context-advanced"
+                    @click="advancedOpen = !advancedOpen"
+                  >
+                    Advanced{{ optionsSet > 0 ? ` (${optionsSet})` : '' }}
+                  </UiButton>
+                  <UiButton v-if="chosenGroup !== ''" variant="ghost" size="sm" icon="download" :loading="insight.exporting.busy.value" data-testid="context-dataset" @click="exportDataset">Dataset</UiButton>
+                </ListSearch>
+                <SearchOptions v-if="advancedOpen" id="context-advanced" v-model="options" :searching="searching" :meaning="chat.capabilities.value.value?.meaning !== false" :decision="context.judging.value" />
+                <StatusFilter v-model="search" :status-counts="review.statusCounts.value.value" :asker-counts="review.askerCounts.value.value" />
+                <BulkBar v-if="selected.size > 0" :count="selected.size" :actions="actions" :busy="review.acting.busy.value" @act="act" @clear="selected = new Set()" />
+                <LoadState
+                  :loading="context.list.loading.value && !context.list.loaded.value" :problem="context.list.problem.value" :ready="context.list.loaded.value" :empty="items.length === 0"
+                  :empty-title="filtered ? 'Nothing matches' : 'No context yet'"
+                  :empty-body="filtered ? 'Try other words, another status, every origin, or the groups under this one.' : 'Systems add their skills and guides here; memory and context made from resources join them.'"
+                  empty-icon="book" @retry="context.show(filter)"
+                >
+                  <p v-if="sharedLine !== ''" class="shared" data-testid="context-shared">{{ sharedLine }}</p>
+                  <label v-if="selecting" class="check-all">
+                    <input type="checkbox" :checked="allPicked" data-testid="context-select-all" @change="toggleAll" />Select every item shown{{ admin ? '' : ' that is yours' }}
                   </label>
-                  <div class="row-cell">
-                    <ContextRow :record="record" :to="links.contextItem(record.name)" :now="now" :shared="shared" :found="record.found" :modified="modified" />
-                    <FoundScores :found="record.found" />
+                  <ul class="list" :class="{ refreshing: context.list.loading.value, selecting }" data-testid="context-list">
+                    <li v-for="record in items" :key="record.name" :class="{ picked: selected.has(record.name) }">
+                      <label v-if="selecting" class="check" :class="{ blank: !canSelect(record) }">
+                        <input
+                          v-if="canSelect(record)" type="checkbox" :checked="selected.has(record.name)" :aria-label="`Select ${record.decl.title ?? record.decl.description}`"
+                          data-testid="context-select" :data-context="record.name" @change="toggle(record.name)"
+                        />
+                      </label>
+                      <div class="row-cell">
+                        <ContextRow :record="record" :to="links.contextItem(record.name)" :now="now" :shared="shared" :found="record.found" :modified="modified" />
+                        <p v-if="usageLine(record.name) !== '' || (!just && record.group !== undefined && record.group !== chosenGroup && chosenGroup !== '')" class="usage" data-testid="context-usage">
+                          <template v-if="!just && chosenGroup !== '' && record.group !== undefined && record.group !== chosenGroup">In {{ groups.group(record.group)?.path.join(' › ') ?? record.group }} · </template>{{ usageLine(record.name) }}
+                        </p>
+                        <FoundScores :found="record.found" />
+                      </div>
+                    </li>
+                  </ul>
+                  <div v-if="context.list.hasMore.value" class="more">
+                    <UiButton variant="ghost" :loading="context.list.loadingMore.value" data-testid="more" @click="context.list.more()">Show more</UiButton>
                   </div>
-                </li>
-              </ul>
-              <div v-if="context.list.hasMore.value" class="more">
-                <UiButton variant="ghost" :loading="context.list.loadingMore.value" data-testid="more" @click="context.list.more()">Show more</UiButton>
+                </LoadState>
+                <LeftOut v-if="context.list.loaded.value" :filtered="context.leftOut.value" />
               </div>
-            </LoadState>
-            <LeftOut v-if="context.list.loaded.value" :filtered="context.leftOut.value" />
-          </div>
-        </div>
-        <div v-else-if="value === 'review'" class="review-tab">
-          <ProposalsPanel
-            v-model:mine="proposals.mine.value" :page="proposals.page.value.value" :loading="proposals.page.loading.value" :problem="proposals.page.problem.value"
-            :now="now" :busy-id="proposals.busyId.value" :name-of="nameOf" @retry="proposals.load()" @decide="decide"
-          />
-          <ReviewPanel
-            :show-setting="admin"
-            :page="review.queue.value.value" :loading="review.queue.loading.value" :problem="review.queue.problem.value"
-            :setting="review.setting.value.value" :setting-busy="review.saving.busy.value" :setting-problem="review.saving.problem.value"
-            :now="now" :busy-key="review.busyKey.value" :name-of="nameOf"
-            @retry="review.loadQueue(false)" @setting="saveSetting" @status="(action, name, reason, key) => act(action, [name], reason, key)" @merge="merge" @not-duplicate="notDuplicate"
-          />
-        </div>
-        <PlansPanel v-else-if="value === 'plans'" :now="now" />
-      </template>
-    </UiTabs>
+              <GroupDialog
+                v-else-if="value === 'settings' && group" :open="true" inline :group="group" :groups="groupList" :busy="groups.saving.busy.value" :sweeping="groups.sweeping.busy.value"
+                :problem="groups.saving.problem.value" :swept="groups.swept.value.get(group.id)"
+                @save="saveGroup" @sweep="sweepGroup" @export="exportGroup" @import="importGroup" @remove="removeGroup"
+              />
+              <SearchTab v-else-if="value === 'search'" :scope="scope" :admin="admin" :can-add="group !== undefined && group.level !== 'view'" />
+              <EditionTab v-else-if="value === 'sources' || value === 'contributors'" :tab="value" :group="group" :scope="scope" />
+              <div v-else-if="value === 'review'" class="review-tab">
+                <ProposalsPanel
+                  v-model:mine="proposals.mine.value" :page="scopedProposals" :loading="proposals.page.loading.value" :problem="proposals.page.problem.value"
+                  :now="now" :busy-id="proposals.busyId.value" :name-of="nameOf" @retry="proposals.load()" @decide="decide"
+                />
+                <ReviewPanel
+                  :show-setting="admin && group === undefined"
+                  :page="review.queue.value.value" :loading="review.queue.loading.value" :problem="review.queue.problem.value"
+                  :setting="review.setting.value.value" :setting-busy="review.saving.busy.value" :setting-problem="review.saving.problem.value"
+                  :now="now" :busy-key="review.busyKey.value" :name-of="nameOf"
+                  @retry="review.loadQueue(false)" @setting="saveSetting" @status="(action, name, reason, key) => act(action, [name], reason, key)" @merge="merge" @not-duplicate="notDuplicate"
+                />
+                <FeedbackPanel :scope="scope" />
+              </div>
+              <CostsTab v-else-if="value === 'costs'" :scope="scope" :group-name="group?.name ?? 'every-group'" />
+              <ActivityTab v-else-if="value === 'activity'" :scope="scope" />
+            </template>
+          </UiTabs>
+        </template>
+      </div>
+    </div>
     <MemoryDialog
-      v-model:open="remembering" :multi-user="chat.access.multiUser.value" :groups="addable" :default-group="ownGroup" :busy="context.remembering.busy.value"
+      v-model:open="remembering" :multi-user="chat.access.multiUser.value" :groups="addable" :default-group="group !== undefined && group.level !== 'view' ? group.id : ownGroup" :busy="context.remembering.busy.value"
       :problem="context.remembering.problem.value" @save="remember"
     />
     <GroupDialog
-      v-model:open="groupOpen" :group="openGroup" :parent="openParent" :groups="groupList" :busy="groups.saving.busy.value" :sweeping="groups.sweeping.busy.value"
-      :problem="groups.saving.problem.value" :swept="openGroup === undefined ? undefined : groups.swept.value.get(openGroup.id)"
-      @add="addGroup" @save="saveGroup" @sweep="sweepGroup" @export="exportGroup" @import="importGroup" @remove="removeGroup"
+      v-model:open="groupOpen" :parent="openParent" :groups="groupList" :busy="groups.saving.busy.value" :problem="groups.saving.problem.value" @add="addGroup"
     />
     <FromResourceDialog
       v-model:open="making" :busy="context.making.busy.value" :problem="context.making.problem.value"
@@ -365,12 +439,17 @@ async function fromResource(args: ContextFromResourceArgs): Promise<void> {
 </template>
 
 <style scoped>
-.items { display: grid; align-content: start; gap: var(--space-3); min-width: 0; }
-.with-tree { display: grid; gap: var(--space-3); min-width: 0; }
-.review-tab { display: grid; gap: var(--space-5); min-width: 0; }
+.layout { display: grid; gap: var(--space-3); min-width: 0; }
+.main { display: grid; align-content: start; gap: var(--space-3); min-width: 0; }
+.splitter { display: none; }
 @media (min-width: 900px) {
-  .with-tree { grid-template-columns: minmax(200px, 260px) minmax(0, 1fr); align-items: start; }
+  .layout { grid-template-columns: var(--tree-width) auto minmax(0, 1fr); gap: 0; align-items: start; }
+  .splitter { display: block; align-self: stretch; }
+  .main { padding-left: var(--space-3); }
+  .tree { position: sticky; top: var(--space-3); max-height: calc(100vh - 140px); overflow: auto; }
 }
+.items { display: grid; align-content: start; gap: var(--space-3); min-width: 0; }
+.review-tab { display: grid; gap: var(--space-5); min-width: 0; }
 .list {
   display: grid; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-sm);
   list-style: none; overflow: hidden; transition: opacity var(--fast) var(--ease);
@@ -383,6 +462,7 @@ async function fromResource(args: ContextFromResourceArgs): Promise<void> {
 .check input, .check-all input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .check-all { display: inline-flex; align-items: center; gap: var(--space-2); justify-self: start; color: var(--text-dim); font-size: var(--text-sm); cursor: pointer; }
 .shared { margin: 0 0 var(--space-2); color: var(--text-dim); font-size: var(--text-sm); }
+.usage { margin: 0; padding: 0 var(--space-4) var(--space-2); color: var(--text-faint); font-size: var(--text-xs); }
 .refreshing { opacity: 0.7; }
 .row-cell { display: grid; min-width: 0; }
 .more { display: flex; justify-content: center; }
