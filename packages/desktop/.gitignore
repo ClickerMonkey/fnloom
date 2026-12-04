@@ -1,0 +1,8 @@
+# built code, packaged apps and installers
+dist/
+release/
+# the Node.js runtime and fnloom package staged for packaging
+build/runtime/
+.cache/
+# npm run desktop:dev keeps its settings, hub data and files here
+.dev/

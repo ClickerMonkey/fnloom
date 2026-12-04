@@ -1,0 +1,609 @@
+/**
+ * The hub's own fns that span modules: finding and loading fns and context for a session's agent (index search,
+ * the catalog, the session), searching resources, and asking a person (a handler call they answer in the chat).
+ * `registerHubFns` implements them on execution's `HubFns` against the hub contract's refs, so args and results are
+ * typed and checked by the contract's gin types. Services are read when a fn runs, never while registering. Every one
+ * keeps to what the run's person may see and use (their `AccessScope`): search hits, loads and results alike.
+ */
+import { itemVersionId, mintId, RULE_ONLY_NAMES, type Policy, mapConcurrent, clipMarked, ContextCrawlArgs, modelSeesContext, effectCovered, effectsLine, CtxSearchArgs, ctxSearchQuery, FnDecl, FnExamplesQuery, FnRouting, FnSearchArgs, fnsSearchQuery, modelSearchPage, QualifiedName, qualify, splitName, SystemName, type FnRefusal, type ContextCrawlResult, type ContextRecord, type CrawledContext, type FnSearchPage, type FnSearchQuery, type ModelSearchPage, type LoadContextResult, type LoadFnsResult, type SearchItemKind, type ActorId, type FnExample, Json, type IndexedKind, type RegistryEffect, type Run, type Session, type SessionId, type UndoOutcome } from '@fnloom/core';
+import { AllowedRuns, canonicalJson, hub, parseValue, RemovedFn, SAVE_FN_TAKEN, SavedFn, sha256, wireType } from '@fnloom/sdk';
+import type { AccessService } from '../access/index.ts';
+import type { FnFactsService, FnsServices } from '../fns/index.ts';
+import { latestUserText, missingNote } from '../fns/decided.ts';
+import { resolveFnNames } from '../fns/fn-names.ts';
+import { HUB_SYSTEM } from '../catalog/availability.ts';
+import { fnError, RunRefused } from '../execution/errors.ts';
+import { InvalidArgs } from '../execution/executors.ts';
+import type { Catalog } from '../catalog/index.ts';
+import type { SessionService } from '../chat/index.ts';
+import type { Search } from '../index/index.ts';
+import type { HubStore } from '../store/index.ts';
+import type { AccessScope } from '../access/index.ts';
+import { keepSeen } from '../access/hits.ts';
+import { seesContextNamed } from '../access/scope.ts';
+import { allowsSystem, searchSystems } from '../chat/support.ts';
+import type { HubFnCtx, HubFns, HubUndoCtx } from '../execution/executors.ts';
+import type { HandlerRelay } from '../execution/handlers.ts';
+import { parseSectionIndexKey } from '../index/indexer.ts';
+import { broughtFns, withImports } from '../contextor/brought.ts';
+import type { FnScope } from '../contextor/fns.ts';
+import type { FnView, FnViewSource } from '../contextor/index.ts';
+import { crawledContextCards, loadedContextCards, loadedFnsCards } from '../contextor/render.ts';
+import { ContextCrawler } from '../contextor/crawl.ts';
+import type { Decider } from '../models/index.ts';
+import { fnRefusal, readsAsMissing, refusalOf, unavailableBlock } from '../contextor/views.ts';
+import { itemVersionCount, latestItemVersion } from '../catalog/versions.ts';
+import { allRows } from '../store/rows.ts';
+
+/** How many results a search returns when the agent doesn't say. */
+const DEFAULT_LIMIT = 10;
+/** The characters of a section shown as its preview. */
+const PREVIEW = 280;
+
+/** An example as the catalog keeps it: the parts it has (gin reads an absent optional field as undefined). */
+function keptExample(example: { readonly args: Json; readonly result?: Json | undefined; readonly note?: string | undefined }): FnExample {
+  return { args: example.args, ...(example.result === undefined ? {} : { result: example.result }), ...(example.note === undefined ? {} : { note: example.note }) };
+}
+
+/** A fn declaration's hash as the catalog would read it, so a version put back matches the one it copies. */
+function declHash(decl: Json): Promise<string> {
+  return sha256(canonicalJson(Json.parse(FnDecl.parse(decl))));
+}
+
+/** What the hub fns read, each looked up when a fn runs. */
+export interface HubFnDeps {
+  readonly store: () => HubStore;
+  readonly catalog: () => Pick<Catalog, 'fn' | 'fns' | 'availability' | 'context' | 'type' | 'declare' | 'kind' | 'remove'> & Partial<Pick<Catalog, 'modelNames'>>;
+  readonly search: () => Search;
+  /** Where a session's loaded fns and context are kept. */
+  readonly sessions: () => Pick<SessionService, 'load'>;
+  /** The relay a question to a person goes through. */
+  readonly handlers: () => Pick<HandlerRelay, 'askPerson'>;
+  /** What a person may see and use now. */
+  readonly access: (actor: ActorId) => Promise<AccessScope>;
+  /** Who owns and sees each fn (a saved fn is its person's). */
+  readonly sharing: () => Pick<AccessService, 'sharing' | 'own'>;
+  /** Fns search and examples (build 5). */
+  readonly fns: () => Pick<FnsServices, 'search' | 'examples'>;
+  /** Fn cards as the prompt shows them, for what a load answers the model. */
+  readonly views: () => Pick<FnViewSource, 'view'>;
+  /** What fns declare they change in the hub (build 6), so a change a run's fn did not declare is refused. */
+  readonly facts: () => Pick<FnFactsService, 'registry'>;
+  /** Plan item 7: the hub's decisions (the `decide` role's model), for `hub/ctx_crawl`. */
+  readonly decider: () => Pick<Decider, 'model' | 'ask'>;
+  /** The scope of the hub MCP a run's caller is, so `fns_search` keeps to it (none: no MCP). */
+  readonly mcpScope?: (caller: ActorId) => Promise<Pick<FnScope, 'fns' | 'context'> | undefined>;
+  /** With a `load` search decision, the most kept hits of each kind `hub/fns_search` loads (`FNLOOM_SEARCH_LOAD_MAX`; 5 when not given). */
+  readonly searchLoadMax?: number;
+}
+
+/** The error code of a registry change the calling run's fn did not declare (`FnEffects.registry`). */
+export const UNDECLARED_CHANGE = 'undeclared-change';
+
+/**
+ * Refuse a change to the hub's registry that the fn of the run asking for it did not declare: its own effects or, worked
+ * out deeply, those of what it uses (`FnFacts.registry`). Declaring `hub/fns_save` as a dep declares its effects.
+ */
+async function checkDeclared(deps: HubFnDeps, caller: Pick<Run, 'fn'>, change: RegistryEffect): Promise<void> {
+  const declared = (await deps.facts().registry([caller.fn])).get(caller.fn) ?? [];
+  if (effectCovered(declared, change)) return;
+  const said = effectsLine(declared) ?? 'nothing';
+  throw new RunRefused(fnError('caller', `${caller.fn} does not declare that it ${change.action}s ${change.thing}${change.kind === undefined ? '' : ` (${change.kind})`}; it declares: ${said} Add it to the fn's effects (registry).`, UNDECLARED_CHANGE));
+}
+
+/** The session a run belongs to and what its person may see. */
+interface Asker {
+  readonly session: Session;
+  readonly access: AccessScope;
+}
+
+/** The session a run belongs to, refused when it has none (these fns only make sense in a chat), and its person's scope. */
+async function askerOf(deps: HubFnDeps, ctx: HubFnCtx): Promise<Asker> {
+  const id: SessionId | undefined = ctx.request.run.session;
+  const [session, access] = await Promise.all([
+    id === undefined ? undefined : deps.store().table('sessions').get(id),
+    deps.access(ctx.request.run.user.id),
+  ]);
+  if (session === undefined) { throw new Error('this fn only works inside a chat session'); }
+  return { session, access };
+}
+
+/** Index hits of one kind for a session's systems, only those its person may see. */
+async function hits(deps: HubFnDeps, { session, access }: Asker, kind: IndexedKind, query: string, limit: number | undefined) {
+  return deps.search().search({
+    text: query, kinds: [kind], limit: limit ?? DEFAULT_LIMIT, systems: searchSystems(session),
+    keep: keepSeen(access, { context: (name) => deps.catalog().context(name), type: (name) => deps.catalog().type(name) }, session.id),
+  });
+}
+
+/** The cards of some fns, as the prompt shows them (a fn gone meanwhile has none). */
+async function viewsOf(deps: Pick<HubFnDeps, 'views'>, names: readonly QualifiedName[]): Promise<FnView[]> {
+  return (await Promise.all(names.map((name) => deps.views().view(name)))).flatMap((view) => (view === undefined ? [] : [view]));
+}
+
+/** Names the agent gave, split into well-formed qualified names and the rest. */
+function names(given: readonly string[]): { valid: QualifiedName[]; invalid: string[] } {
+  const valid: QualifiedName[] = [];
+  const invalid: string[] = [];
+  for (const name of given) {
+    const parsed = QualifiedName.safeParse(name);
+    if (parsed.success) { valid.push(parsed.data); } else { invalid.push(name); }
+  }
+  return { valid, invalid };
+}
+
+/** The error code of a crawl refused because no decision model can be used now. */
+export const NO_DECISION_MODEL = 'no-decision-model';
+
+/** What a crawl's decide calls are recorded as (`ModelSite.purpose`), on the crawl's run. */
+export const CONTEXT_CRAWL_PURPOSE = 'ctx_crawl';
+
+/** Whether the asker may load a context item by name now: switched on, of a system the session uses, and visible to them. */
+async function mayLoad(deps: Pick<HubFnDeps, 'catalog'>, { session, access }: Asker, record: ContextRecord): Promise<boolean> {
+  return modelSeesContext(record) && allowsSystem(session, record.system) && seesContextNamed(access, (name) => deps.catalog().context(name), record.name, session.id);
+}
+
+/**
+ * The context names an agent gave that it may load (`name: description`, as a listed line or a choice reads, means
+ * the name), and the rest refused with the closest names it knows.
+ */
+async function askedContext(deps: HubFnDeps, asker: Asker, ctx: HubFnCtx, given: readonly string[]): Promise<{ asked: QualifiedName[]; refused: LoadContextResult['refused'] }> {
+  // every line looked up at once (a refused one searches for the closest names), then sorted in the order given
+  const looked = await mapConcurrent(given, async (line) => {
+    const name = QualifiedName.safeParse(line.split(/:\s/, 1)[0]?.trim() ?? line);
+    const record = name.success ? await deps.catalog().context(name.data) : undefined;
+    if (record !== undefined && await mayLoad(deps, asker, record)) return { asked: record.name };
+    return { refused: { context: line, reason: name.success ? 'no context you can load has that name' : 'not a qualified name (system/name)', closest: await closestContext(deps, asker, ctx, line) } };
+  });
+  return { asked: looked.flatMap((one) => ('asked' in one ? [one.asked] : [])), refused: looked.flatMap((one) => ('refused' in one ? [one.refused] : [])) };
+}
+
+/**
+ * Load context into the asker's session as `hub/ctx_load` does: each name with what it imports (a switched-off or
+ * unseen item left out), and the fns they bring into its tools; a brought fn that can't be added is reported with what
+ * blocks it, one that reads as missing (unseen, not for the model) left out.
+ */
+async function loadIntoSession(deps: HubFnDeps, asker: Asker, names: readonly QualifiedName[]): Promise<{ loaded: QualifiedName[]; records: ContextRecord[]; brought: QualifiedName[]; fnsRefused: FnRefusal[] }> {
+  const { session, access } = asker;
+  const lookup = (name: QualifiedName) => deps.catalog().context(name);
+  const loaded: QualifiedName[] = [];
+  const records: ContextRecord[] = [];
+  for (const name of await withImports(deps.catalog(), names)) {
+    const parsed = QualifiedName.safeParse(name);
+    const record = parsed.success ? await lookup(parsed.data) : undefined;
+    if (parsed.success && record !== undefined && modelSeesContext(record) && allowsSystem(session, splitName(parsed.data).system) && await seesContextNamed(access, lookup, parsed.data, session.id)) {
+      loaded.push(parsed.data);
+      records.push(record);
+    }
+  }
+  const brought: QualifiedName[] = [];
+  const fnsRefused: FnRefusal[] = [];
+  for (const name of broughtFns(records)) {
+    const blocked = fnRefusal(await deps.catalog().fn(name), session, access);
+    if (blocked === undefined) { brought.push(name); } else if (!readsAsMissing(blocked)) { fnsRefused.push(refusalOf(name, blocked)); }
+  }
+  if (loaded.length > 0) {
+    // read again: a fns_load in the same step may have changed the tools meanwhile
+    const now = (await deps.store().table('sessions').get(session.id)) ?? session;
+    await deps.sessions().load(session.id, {
+      context: [...new Set([...now.context, ...loaded])], ...(brought.length === 0 ? {} : { tools: [...new Set([...now.tools, ...brought])] }),
+    });
+  }
+  return { loaded, records, brought, fnsRefused };
+}
+
+/** How many kept hits of each kind a `load` search decision loads when the hub's setting isn't given (tests). */
+const DEFAULT_SEARCH_LOAD_MAX = 5;
+
+/** What `hub/fns_search` tells the model it loaded. */
+export const SEARCH_LOADED_NOTE = 'Loaded for you because the hub\'s search decision kept them: the fns can be called from your next step, and the context is in your prompt from your next step (with the fns it brings). Don\'t load them again.';
+
+/**
+ * The page of a search whose decision's action is `load` (`SearchFiltered.action`, not failed), with the best kept
+ * hits of that kind loaded into the asker's session, up to `max` of each, as `hub/fns_load` and `hub/ctx_load` load
+ * them: a fn the session may use joins its tools; a context item loads with its imports and the fns it brings. What
+ * the session has loaded already is left as it is. The page says what was loaded (`loaded`), so the model doesn't load
+ * it again.
+ */
+export async function loadKept(deps: HubFnDeps, asker: Asker, page: FnSearchPage, max: number): Promise<FnSearchPage> {
+  const kinds = new Set((page.filtered ?? []).filter((f) => f.action === 'load' && f.failed === undefined).map((f) => f.item));
+  if (kinds.size === 0 || max === 0) return page;
+  const { access } = asker;
+  // read again: a load in the same step may have changed the session meanwhile
+  const session = (await deps.store().table('sessions').get(asker.session.id)) ?? asker.session;
+  const fns: QualifiedName[] = [];
+  if (kinds.has('fn')) {
+    for (const hit of page.items) {
+      if (fns.length >= max) break;
+      if (hit.item !== 'fn' || session.tools.includes(hit.name) || fns.includes(hit.name)) continue;
+      if (fnRefusal(await deps.catalog().fn(hit.name), session, access) === undefined) fns.push(hit.name);
+    }
+    if (fns.length > 0) await deps.sessions().load(session.id, { tools: [...new Set([...session.tools, ...fns])] });
+  }
+  const names = kinds.has('context')
+    ? [...new Set(page.items.filter((hit) => hit.item === 'context' && inPromptAs(hit.name, session) === undefined).map((hit) => hit.name))].slice(0, max)
+    : [];
+  const context = names.length === 0 ? undefined : await loadIntoSession(deps, { session, access }, names);
+  const loaded = { fns: [...fns, ...(context?.brought ?? []).filter((name) => !fns.includes(name))], context: context?.loaded ?? [] };
+  if (loaded.fns.length + loaded.context.length === 0) return page;
+  return { ...page, loaded: { ...loaded, note: SEARCH_LOADED_NOTE } };
+}
+
+/** Whether a context item is in a session's prompt already: in its agent's injected section, or loaded in the chat. */
+export function inPromptAs(name: QualifiedName, session: Pick<Session, 'context' | 'fixed'>): 'injected' | 'loaded' | undefined {
+  if (session.fixed?.injected.includes(name) === true) return 'injected';
+  return session.context.includes(name) ? 'loaded' : undefined;
+}
+
+/**
+ * A search page with each context hit that is in the session's prompt already marked so (`inPrompt`), what the page
+ * itself loaded included, so the model doesn't load it again.
+ */
+export function markInPrompt(page: FnSearchPage, session: Pick<Session, 'context' | 'fixed'>): FnSearchPage {
+  const now = { context: [...session.context, ...(page.loaded?.context ?? [])], fixed: session.fixed };
+  return {
+    ...page,
+    items: page.items.map((hit) => {
+      const where = hit.item === 'context' ? inPromptAs(hit.name, now) : undefined;
+      return where === undefined ? hit : { ...hit, inPrompt: where };
+    }),
+  };
+}
+
+/** Register the hub fns. */
+export function registerHubFns(fns: HubFns, deps: HubFnDeps): void {
+
+  fns.register(hub.fns.fns_load, async (args, ctx): Promise<LoadFnsResult> => {
+    const { session, access } = await askerOf(deps, ctx);
+    const { valid, invalid } = names(args.fns);
+    const refused: FnRefusal[] = invalid.map((fn) => ({ fn, code: 'not-a-name', reason: 'not the name of a fn' }));
+    const loaded: QualifiedName[] = [];
+    // the same check as hub/load and the static run: usable here and meant for the model
+    for (const name of valid) {
+      const blocked = fnRefusal(await deps.catalog().fn(name), session, access);
+      if (blocked === undefined) { loaded.push(name); } else { refused.push(refusalOf(name, blocked)); }
+    }
+    if (loaded.length > 0) { await deps.sessions().load(session.id, { tools: [...new Set([...session.tools, ...loaded])] }); }
+    return { loaded, refused, cards: loadedFnsCards(await viewsOf(deps, loaded), refused) };
+  });
+
+  fns.register(hub.fns.fns_drop, async (args, ctx) => {
+    const { session } = await askerOf(deps, ctx);
+    const drop = new Set<string>(args.fns);
+    const dropped = session.tools.filter((fn) => drop.has(fn));
+    if (dropped.length > 0) { await deps.sessions().load(session.id, { tools: session.tools.filter((fn) => !drop.has(fn)) }); }
+    return { dropped };
+  });
+
+  fns.register(hub.fns.ctx_drop, async (args, ctx) => {
+    const { session } = await askerOf(deps, ctx);
+    const drop = new Set<string>(args.context.map((line) => line.split(/:\s/, 1)[0]?.trim() ?? line));
+    const dropped = session.context.filter((name) => drop.has(name));
+    if (dropped.length > 0) { await deps.sessions().load(session.id, { context: session.context.filter((name) => !drop.has(name)) }); }
+    return { dropped };
+  });
+
+  fns.register(hub.fns.ctx_load, async (args, ctx): Promise<LoadContextResult> => {
+    const asker = await askerOf(deps, ctx);
+    const { asked, refused } = await askedContext(deps, asker, ctx, args.context);
+    const { loaded, records, brought, fnsRefused } = await loadIntoSession(deps, asker, asked);
+    return { loaded, fns: brought, fnsRefused, refused, cards: loadedContextCards(records, { added: brought, blocked: fnsRefused }, refused) };
+  });
+
+  fns.register(hub.fns.ctx_crawl, async (args, ctx): Promise<ContextCrawlResult> => {
+    const asker = await askerOf(deps, ctx);
+    const plan = ContextCrawlArgs.parse(args);
+    // the catalog keeps it unavailable while the decide role has no model; one that can't be used now fails here
+    const model = await deps.decider().model();
+    if ('problem' in model) throw new RunRefused(fnError('caller', model.problem, NO_DECISION_MODEL));
+    const { asked, refused } = await askedContext(deps, asker, ctx, plan.context);
+    const outcome = await new ContextCrawler({ catalog: deps.catalog(), decider: deps.decider(), usable: (record) => mayLoad(deps, asker, record) }).crawl({
+      start: asked, guidance: plan.guidance, maxDepth: plan.maxDepth, maxDecisions: plan.maxDecisions, maxTokens: plan.maxTokens,
+      model, site: { purpose: CONTEXT_CRAWL_PURPOSE, run: ctx.request.run.id }, signal: ctx.signal,
+    });
+    // what it took loads as hub/ctx_load loads it, unless only its metadata was asked for
+    const load = plan.metadataOnly ? undefined : await loadIntoSession(deps, asker, outcome.taken.map((item) => item.name));
+    const brought = load?.brought ?? [];
+    const fnsRefused = load?.fnsRefused ?? [];
+    const crawled = outcome.taken.map(({ record, ...item }): CrawledContext => (plan.metadataOnly || record.decl.content === undefined ? item : { ...item, content: record.decl.content }));
+    return {
+      loaded: load?.loaded ?? [], fns: brought, fnsRefused, refused, crawled, skipped: [...outcome.skipped], stop: outcome.stop,
+      depth: outcome.depth, decisions: outcome.decisions, tokens: outcome.tokens, calls: [...outcome.calls], metadataOnly: plan.metadataOnly,
+      cards: crawledContextCards({
+        taken: outcome.taken, skipped: outcome.skipped, stop: outcome.stop, decisions: outcome.decisions, tokens: outcome.tokens,
+        loaded: load !== undefined, brought: { added: brought, blocked: fnsRefused }, refused,
+      }),
+    };
+  });
+
+  fns.register(hub.fns.search_resources, async (args, ctx) => {
+    const roots = args.roots;
+    const found = await hits(deps, await askerOf(deps, ctx), 'section', args.query, args.limit);
+    return found
+      .map((hit) => ({ hit, at: parseSectionIndexKey(hit.key) }))
+      .filter(({ at }) => roots === undefined || roots.some((root) => at.uri.startsWith(root)))
+      .map(({ hit, at }) => ({
+        uri: at.uri, ...('section' in at ? { section: at.section } : {}),
+        title: hit.text.split('\n', 1)[0]?.slice(0, 120) ?? at.uri, preview: clipMarked(hit.text, PREVIEW, { atWord: true, rest: 'read the section with hub/resource_read' }), rank: hit.rank,
+      }));
+  });
+
+  /**
+   * The one search for the model, fns or context: in a session only its systems' items, through a hub MCP only what it
+   * exposes. The admin's search decision for the item kind the query asks for judges its hits (fns for
+   * `hub/fns_search`, context for `hub/ctx_search`), and one whose action is `load` loads the best kept hits.
+   */
+  const searchForModel = async (query: FnSearchQuery, ctx: HubFnCtx): Promise<ModelSearchPage> => {
+    const actor = ctx.request.run.user.id;
+    const id = ctx.request.run.session;
+    const [session, scope, access] = await Promise.all([
+      id === undefined ? undefined : deps.store().table('sessions').get(id),
+      deps.mcpScope === undefined ? undefined : deps.mcpScope(ctx.request.run.caller),
+      deps.access(actor),
+    ]);
+    // in a session only its systems' items; through a hub MCP only what it exposes
+    const keep = (item: SearchItemKind, name: QualifiedName): boolean => (session === undefined || allowsSystem(session, splitName(name).system))
+      && (scope === undefined || (item === 'fn' ? scope.fns.has(name) : scope.context.has(name)));
+    // the model sees what it can't use too, each hit marked with what blocks it, unless it asks for usable ones only;
+    // never a fn not for the model; the admin's search decisions judge hits against the turn's latest user message
+    const latest = await latestUserText(deps.store(), id);
+    const page = await deps.fns().search.search({ ...query, available: query.available ?? false }, {
+      actor, access, keep, forModel: true, run: ctx.request.run.id, ...(latest === undefined ? {} : { latest }),
+    });
+    // a search decision whose action is `load` has the best kept hits loaded into the chat
+    // each context hit already in front of the model says so: injected into its instructions, or loaded in the chat
+    // each hit without its per-index scores (`ModelSearchPage`): rank, similarity and matched say what the model needs
+    return modelSearchPage(session === undefined ? page : markInPrompt(await loadKept(deps, { session, access }, page, deps.searchLoadMax ?? DEFAULT_SEARCH_LOAD_MAX), session));
+  };
+
+  // fns only: context is `hub/ctx_search`'s
+  // names in any spelling the model has for them (`hub__make_llm`, `hub/make_llm`, only `make_llm`) are read back as
+  // fns; those that mean none are said so with the rest the search missed
+  fns.register(hub.fns.fns_search, async (args, ctx) => {
+    const asked = FnSearchArgs.parse(args);
+    if (asked.names === undefined) return searchForModel(fnsSearchQuery(asked), ctx);
+    const store = deps.store();
+    const systems = [HUB_SYSTEM, ...(await allRows(store.table('systems'))).map((row) => row.name)];
+    const registry = (await deps.catalog().modelNames?.())?.index ?? RULE_ONLY_NAMES;
+    const read = await resolveFnNames({ store, systems, registry }, asked.names);
+    const page: ModelSearchPage = read.names.length === 0 ? { items: [] } : await searchForModel(fnsSearchQuery(asked, read.names), ctx);
+    const missing = [...read.unknown, ...(page.missing?.names ?? [])];
+    return missing.length === 0 ? page : { ...page, missing: { names: missing, note: missingNote(missing, ['fn']) } };
+  });
+
+  // context only (guides, memories, pieces of files), by origin, a memory's scope and tags
+  fns.register(hub.fns.ctx_search, (args, ctx) => searchForModel(ctxSearchQuery(CtxSearchArgs.parse(args)), ctx));
+
+  fns.register(hub.fns.fns_examples, async (args, ctx) => {
+    const actor = ctx.request.run.user.id;
+    return deps.fns().examples.page(FnExamplesQuery.parse(args), { actor, access: await deps.access(actor) });
+  });
+
+  fns.register(hub.fns.fns_get, async (args, ctx) => {
+    const name = QualifiedName.safeParse(args.fn);
+    const access = await deps.access(ctx.request.run.user.id);
+    const fn = name.success ? await deps.catalog().fn(name.data) : undefined;
+    if (fn === undefined || !access.seesFn(fn)) throw new InvalidArgs(`no such fn: ${args.fn}`);
+    const versions = await itemVersionCount(deps.store(), fn.system, 'fns', fn.name);
+    const owner = fn.origin === 'runtime' ? (await deps.sharing().sharing({ kind: 'fn', fn: fn.name })).owner : undefined;
+    // what blocks it, as fns_search's hits say it: the availability's own words, else an account to connect
+    const blocked = unavailableBlock(fn, access);
+    return {
+      fn: fn.name, kind: fn.decl.kind, description: fn.decl.description,
+      ...(fn.decl.instructions === undefined ? {} : { instructions: fn.decl.instructions }),
+      ...(fn.decl.payload === undefined ? {} : { payload: fn.decl.payload }),
+      version: Math.max(1, versions), ...(owner === undefined ? {} : { owner }),
+      ...(fn.decl.routing === undefined ? {} : { routing: fn.decl.routing }),
+      args: fn.decl.args, returns: fn.decl.returns, ...(fn.decl.live === undefined ? {} : { live: fn.decl.live }),
+      available: blocked === undefined, ...(blocked === undefined ? {} : { blocked }),
+    };
+  });
+
+  fns.register(hub.fns.fns_save, async (args, ctx) => {
+    const kind = QualifiedName.safeParse(args.kind);
+    if (!kind.success) throw new InvalidArgs([{ path: 'kind', message: 'a kind is a qualified name, like input/form' }]);
+    const system = SystemName.parse(splitName(kind.data).system);
+    // only the kind's own system saves fns of it: the hub fn's caller is a run of that system
+    const parent = ctx.request.run.parent === undefined ? undefined : await deps.store().table('runs').get(ctx.request.run.parent);
+    if (parent?.system !== system) throw new RunRefused(fnError('caller', `only ${system} may save fns of ${kind.data}`, 'not-your-kind'));
+    const name = qualify(system, args.name);
+    const [existing, kindRecord] = await Promise.all([deps.catalog().fn(name), deps.catalog().kind(kind.data)]);
+    if (existing !== undefined && args.replace !== true) throw new RunRefused(fnError('caller', `${name} is taken: pick another name, or save over it with replace`, SAVE_FN_TAKEN));
+    if (existing?.origin === 'contract') throw new RunRefused(fnError('caller', `${name} is one of ${system}'s own fns and can't be saved over`, SAVE_FN_TAKEN));
+    await checkDeclared(deps, parent, { thing: 'fns', action: existing === undefined ? 'create' : 'update', kind: kind.data });
+    const person = ctx.request.run.user.id;
+    const decl: FnDecl = {
+      name: args.name, description: args.description, ...(args.instructions === undefined ? {} : { instructions: args.instructions }), kind: kind.data, payload: args.payload,
+      // its kind works out the signature from the payload
+      args: { name: 'any' }, returns: { name: 'any' }, deps: [], handlers: {}, progress: { type: 'none' },
+      operations: { cancel: true, pause: false, undo: false, background: false }, display: 'card', limits: {}, visibility: 'both', tags: args.tags ?? [],
+      ...(args.examples === undefined ? {} : { examples: args.examples.map(keptExample) }),
+      ...(args.routing === undefined ? {} : { routing: FnRouting.parse(args.routing) }),
+      // a saved fn asks as its kind says every fn of it asks (a saved write query shows its preview)
+      ...(kindRecord?.decl.approval === undefined ? {} : { approval: kindRecord.decl.approval }),
+    };
+    const report = await deps.catalog().declare(system, decl, person);
+    const refused = report.refused[0];
+    if (refused !== undefined) throw new InvalidArgs(refused.problems.join('; ') || `${name} was refused`);
+    const share = args.share ?? (existing === undefined ? { visibility: 'private' as const, with: [] } : undefined);
+    if (share !== undefined) await deps.sharing().own({ kind: 'fn', fn: name }, existing === undefined ? person : (await deps.sharing().sharing({ kind: 'fn', fn: name })).owner, share);
+    // every save is a version of the fn (`itemVersions`, written with it), numbered from 1
+    const version = Math.max(1, await itemVersionCount(deps.store(), system, 'fns', name));
+    ctx.undoWith({ fn: name, version, created: existing === undefined });
+    return { fn: name, version, created: existing === undefined };
+  });
+  // undoing a save puts back the version before it, or removes the fn it made; a fn saved again or removed since (its
+  // newest version no longer the one this save made) is left as it is. A save undone, then the one before it, steps
+  // back one version each: a version put back has the same declaration, so the next undo finds its own save newest.
+  fns.registerUndo(hub.fns.fns_save, SavedFn, (payload, ctx) => undoSave(deps, payload, ctx));
+
+  // a system removes a saved fn of its own kind, for its owner or an admin; undoing the run saves its last version again
+  fns.register(hub.fns.fns_remove, async (args, ctx) => {
+    const name = QualifiedName.safeParse(args.fn);
+    const fn = name.success ? await deps.catalog().fn(name.data) : undefined;
+    const person = ctx.request.run.user;
+    if (fn === undefined || !(await deps.access(person.id)).seesFn(fn)) throw new InvalidArgs([{ path: 'fn', message: `no such fn: ${args.fn}` }]);
+    const kind = fn.decl.kind === 'native' ? undefined : (await deps.catalog().kind(fn.decl.kind));
+    // only the kind's own system removes fns of it: the hub fn's caller is a run of that system
+    const parent = ctx.request.run.parent === undefined ? undefined : await deps.store().table('runs').get(ctx.request.run.parent);
+    if (kind === undefined || parent?.system !== kind.system) throw new RunRefused(fnError('caller', `only the system that owns ${fn.name}'s kind may remove it`, 'not-your-kind'));
+    if (fn.origin === 'contract') throw new RunRefused(fnError('caller', `${fn.name} is one of ${fn.system}'s own fns and can't be removed`, 'not-saved'));
+    const { owner } = await deps.sharing().sharing({ kind: 'fn', fn: fn.name });
+    if (owner !== person.id && person.role !== 'admin') throw new RunRefused(fnError('caller', `${fn.name} is not ${person.name}'s: only its owner or an admin may remove it`, 'not-yours'));
+    await checkDeclared(deps, parent, { thing: 'fns', action: 'remove', kind: kind.name });
+    const version = Math.max(1, await itemVersionCount(deps.store(), fn.system, 'fns', fn.name));
+    const report = await deps.catalog().remove(fn.system, fn.name, person.id);
+    const refused = report.refused[0];
+    if (refused !== undefined) throw new RunRefused(fnError('caller', refused.problems.join('; '), 'refused'));
+    ctx.undoWith({ fn: fn.name, version });
+    return { fn: fn.name, version };
+  });
+  fns.registerUndo(hub.fns.fns_remove, RemovedFn, (payload, ctx) => undoRemove(deps, payload, ctx));
+
+  // a system records, for the owner of a saved fn of its kind, that the fn's runs go ahead without asking: a yielding
+  // allow policy of theirs matched by `via`, which any other policy that matches wins over; undone back to how it was
+  fns.register(hub.fns.fns_allow_runs, async (args, ctx) => {
+    const name = QualifiedName.safeParse(args.fn);
+    const fn = name.success ? await deps.catalog().fn(name.data) : undefined;
+    const person = ctx.request.run.user;
+    if (fn === undefined || !(await deps.access(person.id)).seesFn(fn)) throw new InvalidArgs([{ path: 'fn', message: `no such fn: ${args.fn}` }]);
+    const kind = fn.decl.kind === 'native' ? undefined : (await deps.catalog().kind(fn.decl.kind));
+    // only the kind's own system decides this, for the fn's owner only: a run goes ahead as its owner
+    const parent = ctx.request.run.parent === undefined ? undefined : await deps.store().table('runs').get(ctx.request.run.parent);
+    if (kind === undefined || parent?.system !== kind.system) throw new RunRefused(fnError('caller', `only the system that owns ${fn.name}'s kind may let its runs go ahead`, 'not-your-kind'));
+    if (fn.origin === 'contract') throw new RunRefused(fnError('caller', `${fn.name} is one of ${fn.system}'s own fns, with no owner to decide for`, 'not-saved'));
+    const { owner } = await deps.sharing().sharing({ kind: 'fn', fn: fn.name });
+    if (owner !== person.id) throw new RunRefused(fnError('caller', `${fn.name} is not ${person.name}'s: only its owner decides whether its runs ask`, 'not-yours'));
+    const was = await setRunsAllowed(deps.store(), fn.name, person.id, args.allow, ctx.request.run.time.now);
+    ctx.undoWith({ fn: fn.name, allowed: was });
+    return { fn: fn.name, allowed: args.allow };
+  });
+  fns.registerUndo(hub.fns.fns_allow_runs, AllowedRuns, async (payload, ctx) => {
+    const name = QualifiedName.parse(payload.fn);
+    await setRunsAllowed(deps.store(), name, ctx.info.user.id, payload.allowed, ctx.info.time.now);
+    return { status: 'undone', summary: payload.allowed ? `Runs of ${name} go ahead without asking again` : `Runs of ${name} ask again` };
+  });
+
+  // its runs are made by the hub for a system's own model calls (`RunService.systemWork`); it is never run itself
+  fns.register(hub.fns.system_calls, () => Promise.reject(new RunRefused(fnError('caller', 'hub/system_calls is not called: the hub makes its runs itself', 'not-callable'))));
+
+  const ask = hub.fns.ask_user;
+  fns.register(ask, async (args, ctx) => {
+    const run = await deps.store().table('runs').get(ctx.request.run.id);
+    if (run === undefined) { throw new Error(`no run ${ctx.request.run.id}`); }
+    const user = await askedPerson(deps.store(), run, ctx.request.run.user.id, args.user);
+    const answer = await deps.handlers().askPerson({
+      run, user, handler: 'ask_user', args: { question: args.question },
+      decl: { description: args.question, args: wireType(ask.args), returns: wireType(ask.returns) },
+    }, ctx.signal);
+    if (!answer.ok) { throw new Error(answer.error.message); }
+    return parseValue(ask.returns, answer.value);
+  });
+}
+
+/** What undoing a save or a removal reads. */
+export interface UndoDeps {
+  readonly store: () => HubStore;
+  readonly catalog: () => Pick<Catalog, 'fn' | 'declare' | 'remove'>;
+}
+
+/**
+ * Undo a run of a fn save (`hub/fns_save`, `hub/llm_save`): put back the version before it, or remove the fn it made;
+ * a fn saved again or removed since (its newest version no longer the one this save made) is left as it is.
+ */
+export async function undoSave(deps: UndoDeps, payload: { fn: string; version: number; created: boolean }, ctx: HubUndoCtx): Promise<UndoOutcome> {
+  const name = QualifiedName.parse(payload.fn);
+  const system = SystemName.parse(splitName(name).system);
+  const versions = deps.store().table('itemVersions');
+  const [saved, last] = await Promise.all([versions.get(itemVersionId(system, 'fns', name, payload.version)), latestItemVersion(deps.store(), system, 'fns', name)]);
+  if (saved === undefined || last === undefined || last.change === 'removed') return { status: 'gone' };
+  if (last.number !== saved.number && await declHash(last.decl) !== await declHash(saved.decl)) return { status: 'gone' };
+  if (payload.created) {
+    const report = await deps.catalog().remove(system, name, ctx.info.user.id);
+    const refused = report.refused[0];
+    if (refused !== undefined) return { status: 'failed', error: fnError('caller', `${name} could not be removed: ${refused.problems.join('; ')}`, 'refused') };
+    return { status: 'undone', summary: `Removed ${name}, which the save made` };
+  }
+  const before = await versions.get(itemVersionId(system, 'fns', name, payload.version - 1));
+  if (before === undefined || before.change === 'removed') return { status: 'gone' };
+  const report = await deps.catalog().declare(system, FnDecl.parse(before.decl), ctx.info.user.id);
+  const refused = report.refused[0];
+  if (refused !== undefined) return { status: 'failed', error: fnError('caller', `${name} could not be put back: ${refused.problems.join('; ')}`, 'refused') };
+  return { status: 'undone', summary: `Put back ${name} as it was (version ${String(payload.version - 1)})` };
+}
+
+/** Undo a run of a fn removal (`hub/fns_remove`, `hub/llm_remove`): save the fn's last version again, unless it is back already. */
+export async function undoRemove(deps: UndoDeps, payload: { fn: string; version: number }, ctx: HubUndoCtx): Promise<UndoOutcome> {
+  const name = QualifiedName.parse(payload.fn);
+  const { system } = splitName(name);
+  const last = await latestItemVersion(deps.store(), SystemName.parse(system), 'fns', name);
+  // restored already, or saved again since: nothing of this removal is left to take back
+  if (last?.change !== 'removed') return { status: 'gone' };
+  if (await deps.catalog().fn(name) !== undefined) return { status: 'gone' };
+  const report = await deps.catalog().declare(SystemName.parse(system), FnDecl.parse(last.decl), ctx.info.user.id);
+  const refused = report.refused[0];
+  if (refused !== undefined) return { status: 'failed', error: fnError('caller', `${name} could not be restored: ${refused.problems.join('; ')}`, 'refused') };
+  return { status: 'undone', summary: `Restored ${name} (version ${String(payload.version)})` };
+}
+
+/** The error code of `hub/ask_user` naming someone it may not ask. */
+export const NOT_ASKABLE = 'not-askable';
+
+/**
+ * Who `hub/ask_user` asks: the run's person when `given` is left out or names them, else another person in the run's
+ * chat (an enabled user who is one of its participants), named by id, email or name (case does not matter). Anyone
+ * else is refused: outside a chat only the run's person can be asked, and a run never reaches people outside its chat,
+ * since only the chat's people see the question there.
+ */
+export async function askedPerson(store: HubStore, run: Run, person: ActorId, given: string | undefined): Promise<ActorId> {
+  const wanted = given?.trim().toLowerCase();
+  if (wanted === undefined || wanted === '' || wanted === person.toLowerCase()) { return person; }
+  const refuse = (message: string): never => { throw new RunRefused(fnError('caller', message, NOT_ASKABLE)); };
+  const session = run.session === undefined ? undefined : await store.table('sessions').get(run.session);
+  const actors = store.table('actors');
+  const people = session === undefined ? [] : (await Promise.all(session.participants.filter((p) => p.role !== 'agent').map((p) => actors.get(p.actor))))
+    .flatMap((actor) => (actor?.kind === 'user' && !actor.disabled ? [actor] : []));
+  const self = (await actors.get(person));
+  if (self?.kind === 'user' && (self.email.toLowerCase() === wanted || self.name.toLowerCase() === wanted)) { return person; }
+  if (session === undefined) { return refuse(`Outside a chat only ${self?.name ?? 'the run\'s person'} can be asked: leave user out.`); }
+  const byId = people.find((actor) => actor.id.toLowerCase() === wanted || actor.email.toLowerCase() === wanted);
+  if (byId !== undefined) { return byId.id; }
+  const byName = people.filter((actor) => actor.name.toLowerCase() === wanted);
+  if (byName.length > 1) { return refuse(`More than one person in this chat is called ${given ?? ''}: name them by email (${byName.map((actor) => actor.email).join(', ')}).`); }
+  if (byName[0] !== undefined) { return byName[0].id; }
+  const others = people.filter((actor) => actor.id !== person).map((actor) => `${actor.name} (${actor.email})`);
+  return refuse(`${given ?? ''} is not a person in this chat, and only the chat's people can be asked. ${others.length === 0 ? 'No one else is in it: leave user out to ask the person you are working for.' : `The others in it: ${others.join(', ')}.`}`);
+}
+
+/** Whether a policy is the owner's own "its runs go ahead" allow for a fn (`hub/fns_allow_runs`). */
+function runsAllowedPolicy(policy: Policy, fn: QualifiedName, owner: ActorId): boolean {
+  return policy.yields === true && policy.target.via === fn && policy.target.fn === undefined && 'actor' in policy.subject && policy.subject.actor === owner;
+}
+
+/**
+ * Record whether the runs of `fn` go ahead without asking its owner: one yielding allow policy of theirs, matched by
+ * the fn whose run made the call (`via`), added or removed. Gives whether it was allowed before.
+ */
+export async function setRunsAllowed(store: HubStore, fn: QualifiedName, owner: ActorId, allow: boolean, now: number): Promise<boolean> {
+  const table = store.table('policies');
+  const mine = (await allRows(table)).filter((policy) => runsAllowedPolicy(policy, fn, owner));
+  const was = mine.length > 0;
+  if (allow && !was) {
+    await table.insert({
+      id: mintId('policy'), description: `Runs of ${fn} go ahead without asking (its owner's choice)`, subject: { actor: owner }, target: { via: fn },
+      decision: { effect: 'allow' }, priority: 0, createdBy: owner, createdAt: now, yields: true,
+    });
+  }
+  if (!allow) { for (const policy of mine) await table.remove(policy.id); }
+  return was;
+}
+
+/** The context items whose names or descriptions come closest to a name the model got wrong, from the hub's search. */
+async function closestContext(deps: HubFnDeps, asker: Asker, ctx: HubFnCtx, given: string): Promise<QualifiedName[]> {
+  const text = given.replace(/[/._:-]+/g, ' ').trim();
+  if (text === '') return [];
+  const page = await deps.fns().search.search({ text, items: ['context'], limit: 3 }, {
+    actor: ctx.request.run.user.id, access: asker.access, keep: (_item, name) => allowsSystem(asker.session, splitName(name).system),
+  });
+  return page.items.map((hit) => hit.name);
+}

@@ -1,0 +1,22 @@
+{
+  "name": "@fnloom/system-input",
+  "private": true,
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Development only: system.json holds this system's name, version and entries.",
+  "exports": {
+    ".": "./shared/index.ts",
+    "./server": "./server/index.ts",
+    "./client": "./client/index.ts"
+  },
+  "dependencies": {
+    "@aeye/gin": "^0.13.0",
+    "@aeye/schema": "^0.13.0",
+    "@ayepi/env": "^0.7.0",
+    "@fnloom/core": "*",
+    "@fnloom/sdk": "*",
+    "vue": "^3.5.22",
+    "zod": "^4.6.7"
+  }
+}

@@ -1,0 +1,272 @@
+# First steps with fnloom
+
+Once `fnloom start` is running and you have signed in as the admin (see [Installing and running it](install.md)), these
+are the first things most people do. Every page named here is in the app's side bar; **Admin** pages are for admins.
+Everything the hub keeps is in its data folder, `~/.fnloom` (or the `~/.harness` a version before 0.8.0 made, which an
+existing hub keeps using).
+
+## Connect a model
+
+**Admin › Models › Add provider.** Pick OpenAI, Anthropic (Claude) or Google (Gemini) and paste its API key, or pick
+OpenRouter (one key, hundreds of models), an OpenAI-compatible server (OpenAI with a base URL), Amazon Bedrock, or a
+local Ollama. If you set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `OPENROUTER_API_KEY` before the
+first start, that provider is already there. Each chat can then use a different model.
+
+**Test** checks the details before you save them: it asks the provider for its models and says how many it can see,
+or what is wrong in plain words (the key was refused, the login has no access, the region is wrong, Ollama isn't
+running). Nothing is stored until you save. Asking the chat to test a provider runs without an approval, since it only
+reads; it is still for admins only.
+
+**Edit** on a provider's row changes it later: its region, base URL, inference profile prefix or zero data retention
+switch start as saved, and its key fields start blank, showing the saved key's last four characters. Leave a key blank
+to keep the saved one, for Save and for Test alike; the saved key is used on the hub and never sent to the browser.
+Switching Bedrock to another way of signing in needs that sign-in's keys.
+
+**Amazon Bedrock** starts on *This machine's AWS login*: the hub uses whatever AWS login the computer it runs on
+already has (an `aws sso login` or `aws configure` sign-in, the `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` env
+vars, or the machine's own role on AWS), so you type only the region and no keys are stored. `AWS_PROFILE` in the
+hub's environment picks a named profile. Access keys or a Bedrock API key work too; pick them under *Sign in with*.
+
+**Require zero data retention** (Admin › Models › Providers) makes every model call keep nothing at its provider:
+only models that can are picked or offered (the others show greyed out, with why), calls to any other are refused,
+and the admins get an inbox item listing every model in use that can't, with a link to change each. OpenRouter routes
+to its zero-data-retention endpoints by itself; OpenAI, Anthropic and Amazon Bedrock keep nothing only for an account
+with their arrangement, which you switch on when adding the provider; Google's Gemini API offers none.
+
+## Search by meaning
+
+Search, suggestions, memory recall and plans find things by what they mean (not only by their words) once an
+embedding model is chosen: **Admin › Models › Roles › Search meaning**. Pick one model for what is stored and one for
+searches (usually the same). The list shows every embedding model connected now: a provider's (OpenAI's
+`text-embedding-3-small`, Gemini's, OpenRouter's, any whose vector size is known), the embedder system's, and Ollama
+models you offer; the ones that can't be used say why. Changing the model for what is stored embeds everything again
+in the background, with progress in the dialog; search keeps using the current model until that is done, and the old
+vectors are dropped afterwards.
+
+**Local search, free and private.** The same dialog's *Local search with Ollama* sets it up on this machine: **Add the
+Ollama system**, **Approve** it once it connects, then *Continue on the Ollama page*, whose **Set up local search**
+installs Ollama, starts it, pulls EmbeddingGemma and chooses it, each step waiting for your approval on the page. If
+several Ollama instances serve the same model, the hub spreads the work over them, and the dialog shows how each is
+doing.
+
+## Chat
+
+Open **Chat** and ask for something in plain words. While it works, each fn it calls shows as a card with its live
+status and progress; changes that need your yes appear as approval cards, in the chat and in your **Inbox** (which also
+holds notifications). Every answer shows what it cost.
+
+### Dictate
+
+Tap the **mic** in the message box and speak; tap the tick to stop (or the cross to throw it away). What you said goes
+into your draft, to read over before you send it.
+
+Out of the box the mic uses your browser's own speech recognition: nothing is recorded or sent to a model, and the words
+appear in a strip above the message box while you speak. A browser without speech recognition (Firefox, for one) shows
+no mic until an admin picks a dictation model.
+
+An admin can pick a model instead under **Admin › Models › Roles › Dictation** (only models that can hear audio are
+offered, and while zero data retention is required, only those that keep nothing). The roles list says how its text comes
+back:
+
+- **Streams live** (OpenAI's `gpt-live-transcribe`, `gpt-realtime-whisper`; `gpt-4o-transcribe` and
+  `gpt-4o-mini-transcribe` after each pause): your voice goes to the model while you speak and the text appears as it
+  hears it; stopping finalises it.
+- **Streams its text once the recording ends** (`gpt-transcribe`): your voice still goes to the hub while you speak, so
+  the model starts the moment you stop, and the text streams back.
+- **In one piece**: the recording is uploaded when you stop and its text comes back whole.
+
+Each dictation is one model call (purpose `dictation`) with its cost, under the same budgets and privacy rules as every
+other call.
+
+### Long chats
+
+When a chat grows past a share of its model's window (80 % unless changed), it is **compacted** the next time you
+send a message: the model writes a summary of the conversation so far (goals and your key words, decisions, facts and
+values, the fns used and what they found, what is still waiting, your preferences and corrections, and the next step),
+and the chat carries on from that summary and the messages since. The compaction call sends the same conversation the
+chat already sent, so the provider's cache covers most of it, with one more message asking for a summary of a set size
+(by default a tenth of the model's window, between 2,000 and 16,000 tokens).
+
+- **Compact now** in the chat's header menu or its settings compacts at once.
+- **A line in the thread** marks each compaction ("Compacted 142k → 6k tokens", or why it couldn't). Open it to read
+  the summary; **Undo compaction** puts the full conversation back. Everything above the line stays on screen.
+- **Switching to a model with a smaller window** that the chat no longer fits asks first, with the size and the
+  estimated cost, then compacts with the current model and switches.
+- **Settings:** the threshold, the summary's size and the *Old chat after (minutes)* setting live in the chat's
+  settings, in **Settings › Account › Chat compaction** for all your chats, and in **Settings › Hub** for the hub's
+  default; a chat's own setting wins over yours, and yours over the hub's. The chat's own model writes the summary,
+  unless the chat's last model call is older than *Old chat* and an admin has set the **Compaction** role under
+  **Admin › Models › Roles** (its cache is likely cold by then, so a smaller model costs less).
+- **Earlier messages stay searchable.** In a compacted chat the model can search the chat's own earlier messages
+  (literal text, a regex, words, meaning, or words and meaning together) and read the messages around a hit.
+
+A compaction is a model call like any other: it shows its cost and counts toward budgets. If a budget refuses it or the
+model fails, the chat is left as it was and the line says why.
+
+## Give it more to work with
+
+- **Files:** the fs system serves the folder you started `fnloom` in. Ask about its files, or have it run commands.
+- **More systems:** `fnloom system available` lists the premade ones; `fnloom system install database` (with widgets),
+  `web`, `claude` and the rest add databases and charts, web search and reading, and Claude Code sessions. Manage
+  them under **Admin › Systems**.
+- **MCP servers:** **Admin › Systems › MCP servers** (the mcp system's own page, there while it is installed) adds
+  one (stdio, HTTP or SSE); its tools become fns.
+- **Web APIs:** **Admin › Systems › API services** (the api system's page), or ask the agent to connect a service from
+  its API description.
+- **Context:** the **Context** page holds guides, rules and memories. The right ones are picked for each message.
+- **Data:** the **Data** page lists the records the hub keeps and the charts you saved.
+- **Pictures:** `fnloom system install images` adds the images system (an admin sets the **image** model role under
+  Admin › Models › Roles first). Ask for a picture, or click any picture in the app for its actions: open it large, add
+  it to a chat, mark it up (circle, point, write a note, or brush over the part to change), edit it, make variations,
+  take the background off, or save it to your **Images** page, where each change is kept as a version you can go back
+  to. A picture call that would cost more than the admin's limit ($0.25 by default) asks you first.
+- **Documents, diagrams, sheets, decks and pages:** `fnloom system install artifacts` adds the artifacts system: ask
+  for a report, plan, letter, diagram, budget or tracker spreadsheet, slide deck, or a small web page or tool to keep,
+  and it lands in your **Artifacts** page. There you edit the source beside a live preview (a deck as slides, a web
+  page running in a locked-down frame with no network), edit a spreadsheet in a simple grid (click a cell, type a
+  value or a formula, Enter), see versions, and download: documents as PDF, Word, HTML or Markdown; diagrams as SVG,
+  PNG or PDF; sheets as Excel (XLSX), CSV or a picture; decks as PowerPoint (editable), PDF or HTML; pages as HTML.
+  **Share** puts a copy in the shared library everyone sees (switch the page to **Shared**); others use **Copy to
+  mine** to change it. Install `web` too and every kind of Mermaid diagram draws, and web pages can be drawn as PNG or
+  PDF (without it: flowchart, state, sequence, class, ER and xychart diagrams; pages export as HTML only). Charts in a
+  sheet, document or deck come from the widgets system.
+- **Charts:** every chart comes from the widgets system, which `fnloom system install database` installs with it.
+  When a fn returns rows, the result's 3-dot menu → **Settings** offers the charts that fit them (bars, lines, pies,
+  calendars, timelines, networks, trees, gauges, candles, ranges, profiles, progress and more, each with its styles).
+  Without the widgets system, or while it is stopped, results show as a table or value cards.
+
+## Keep context tidy
+
+Every context item is one question and its answer: **How do I release a new version?** with the steps as its answer.
+Each item also says *when* it applies, who the question is for (a person, a system, or something to research), and
+when it last changed. With a metadata model set (see **Admin › Models › Roles**), the hub fills these in by itself, and
+splits an item that answers several questions into one item per question.
+
+- **Statuses.** An item is active, hidden, not applicable, waiting for approval or waiting for removal. Normal searches
+  see active items, and items waiting for removal until an admin confirms. Filter by status on the **Context** page,
+  and select several items to approve, hide or restore them at once.
+- **Review.** The **Review** tab on the Context page lists possible duplicates (merge them, or say they're not),
+  answers that contradict each other, new items waiting for approval, and items a system or resource dropped. At the
+  top, an admin chooses whether new context from systems and resources is active straight away, waits for approval,
+  or starts hidden.
+
+### Owners and groups
+
+Every context item has an **owner** (a person or a group) and a home **group**. Groups form a tree beside the
+Context page's list (your own group is named after you; there are shared ones, one for documents, one for plans, and
+one per system), and picking one filters the list. Each group has three levels:
+
+- **View:** see its items.
+- **Add:** add new items and edit your own; an edit to someone else's item becomes a proposal.
+- **Manage:** merge, split, hide, remove, move, change an owner, change the rules and decide proposals.
+
+A sub-group starts with its parent's rules and can only narrow who views it; whoever manages a group manages its
+sub-groups. **New group** makes one where you manage; a group's settings hold its rules, whether new items start active,
+waiting for approval or hidden, its sweep, and export and import. A model writing into a shared group always makes a
+proposal; writes into your own group happen at once.
+
+### Proposals and the sweep
+
+The **Review** tab is for everyone, showing what *you* may decide: proposals grouped by kind, each with its before and
+after field by field. Accept it whole, accept only some fields, or edit it first; a merge shows both texts and an
+editable combined one, and a split shows its parts to choose and edit. Rejecting a merge or a contradiction remembers
+the pair, so it is never proposed again. Deciders get an inbox item when something waits for them.
+
+The **sweep** goes through a group's items (by hand with **Sweep now**, or on the group's schedule) and proposes what it
+finds: duplicates, answers that contradict each other, items to merge, split or link, items filed in the wrong group,
+and items too small to be useful. Nothing it finds takes effect until someone accepts it, and two people's own items are
+never compared. Its checks use the **Context sweep checks** role and its texts the **Context sweep writing** role
+(**Admin › Models › Roles**).
+
+**History.** Every change to an item is kept with who made it and why, and the last 20 versions can be opened and
+reverted from the item's page. Undoing a turn also puts back the context it changed.
+
+### Context that keeps its meaning
+
+Documents and files are split into sections that are worth reading on their own: a heading with nothing under it joins
+the section below it, sections too short to mean much join their neighbour, and long ones split on paragraphs. Every
+piece starts with its file name and heading path (`Handbook > Overtime > Rates`), so it never loses the titles that
+gave it meaning. The same check applies to everything that becomes context (memories, edits, imports, splits): an item
+needs real text beyond its title and headings, and one that is too thin is refused with the reason, or joins the item
+next to it.
+
+### Search the Context page
+
+Each search result shows why it is where it is: its word score, its meaning similarity and its combined rank (the rank
+only orders; the similarity says how well it fits). **Advanced** beside the search box holds the rest of the options:
+how to match, what meaning compares, memory scopes, items by name and rows per page. With a context search decision
+model set, *Judge with the search decision* asks that model too; each result then shows its verdict, and what it left
+out is listed below the results. When a decision model picks which context comes along with a message, it is always
+shown at least 10 candidates, even when fewer pass the similarity floor.
+
+## Plan before you build
+
+Ask for a plan ("plan moving our reports into an app") or press **New plan** on the Context page. The plan model lists
+every question that has to be answered first (for you, for the systems, or to research), then the options for each,
+and the further questions each option raises. It stops at the limits you give it (by default 60 open questions, 6
+levels deep, 10 minutes, $2).
+
+The plan shows as a card in the chat: how many questions are answered, how many are open, and how many you can decide
+now. Open it to see the questions as an outline or a graph, pick options (more than one if you like), and add your own
+detail. Questions only reachable through options you didn't pick are ruled out, each with the reason, so nothing you
+had to decide gets lost; change an answer and they come back. **Plan deeper** continues under any question, and
+**Export** gives the whole plan as markdown. A plan needs a decision model, a plan model and an embedder.
+
+## Watch your machines
+
+Every computer running the **fs** system shows on the **Machines** page. Pick one to see:
+
+- **Metrics**: CPU (all cores and each core), memory, GPU use, temperature and power, network, disk, free space on each
+  drive, and the busiest programs (admins only), over the last hour up to the last year. Turn on recording in that fs
+  system's settings; it keeps two years in a fixed amount of space. The agent can read the same numbers.
+- **Files**: browse the folders that fs serves, open files in a viewer that fits them, and see changes and git history.
+  Comment on a file, a few lines, or a marked-up area of a picture (with photos if you like); the agent can read your
+  comments, reply and resolve them, and **Send to chat** starts a chat about one.
+
+## Where systems keep their data
+
+A system that keeps data of its own (schedule, fs) keeps it in a **store**: with the system (the default), on the hub,
+or in your own Postgres or SQL Server. You choose when installing, and can move it later from the system's **Storage**
+panel under **Admin › Systems**, which also shows its tables, migrations and backups. See
+[Where a system keeps its data](install.md#where-a-system-keeps-its-data).
+
+## Let it build fns and systems
+
+Ask it to make something repeatable ("keep this as a fn", "do this every morning"): it writes a fn of the right kind
+(a code program, a saved query, an API request, a schedule) that then runs without a model. It can also write a whole
+new system; an admin reviews it under **Admin › Systems** before it goes live.
+
+**My fns** (in the sidebar) lists the fns you saved: llm fns, code fns and api fns, each with its kind, who may use
+it and whether it can run now, and why not. A name opens the fn; **Edit** opens an llm fn's editor; **New llm fn**
+starts one. Code fns and api fns are made and changed by asking in the chat. An llm fn can use a **model category**:
+the editor lists every category with the models it tries, for everyone, not only admins.
+
+## Keep keys in the Vault
+
+A fn that needs an API key or an account id asks the **Vault** for it (in the sidebar). The first time, the entry waits
+for a value: an admin types a shared key on its set form, where it is sealed, or each person sets their own. Fns and
+chats use it without ever seeing it; a model only ever passes its placeholder, `⟦vault:<name>⟧`, and a key is sent
+only to the hosts its entry lists. **Admin › Vault** shows every entry, who may use it and its audit.
+
+When someone's fn wants to send a secret to a host its entry doesn't list yet, the admins get an inbox item asking
+them to allow it. Until an admin answers on the entry's page (**Hosts asked for**: Allow adds the host, Refuse leaves
+it off), the fn shows as unavailable, saying it waits for an admin to allow that host. Both answers are in the entry's
+audit.
+
+## Set limits
+
+fnloom on its own is for one person: you, the account made at first start. fnloom Enterprise adds people, groups,
+sign-in through your company's provider and sharing with chosen people (**Admin › People**).
+
+- **Admin › Policies** decides what your agents and systems can run without asking you.
+- **Admin › Models › Budgets** sets spending limits for the hub, you, a chat or a single message (with Enterprise, a
+  group or another person too). A
+  budget can cap spend, tokens or the number of model calls, and it covers every model call: chats, compactions, and
+  the hub's own work (search decisions, embeddings, suggestions, dictation, indexing), which is charged to the person
+  it serves. When a budget refuses the hub's own work, that work falls back (search by words only, indexing paused)
+  and, under a budget that asks, admins get an inbox item; the **Hub work** line shows that work's spend by purpose for the day and month.
+
+## Use it on your phone
+
+**Settings › App › Use it on your phone** shows a QR code and the steps to trust the hub's HTTPS certificate; then the
+app installs to the phone's home screen, with notifications.

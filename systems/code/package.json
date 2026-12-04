@@ -1,0 +1,21 @@
+{
+  "name": "@fnloom/system-code",
+  "private": true,
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Development only: system.json holds this system's name, version and entries. Build 9 skeleton (codeapi lane).",
+  "exports": {
+    ".": "./shared/index.ts",
+    "./program": "./shared/program.ts",
+    "./server": "./server/index.ts"
+  },
+  "dependencies": {
+    "@aeye/gin": "^0.13.0",
+    "@aeye/schema": "^0.13.0",
+    "@ayepi/env": "^0.7.0",
+    "@fnloom/core": "*",
+    "@fnloom/sdk": "*",
+    "zod": "^4.6.7"
+  }
+}

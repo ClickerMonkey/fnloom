@@ -1,0 +1,31 @@
+{
+  "name": "@fnloom/build",
+  "private": true,
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Building systems: typecheck, a self-contained server bundle, client renderers, the context folder check and the bundle scan. Shared by the CLI and fs.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@aeye/gin": "^0.13.0",
+    "@fnloom/core": "*",
+    "@fnloom/sdk": "*",
+    "typescript": "~5.9",
+    "vite": "^8.3.6",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "vitest": "*",
+    "@vitejs/plugin-vue": "*"
+  },
+  "peerDependenciesMeta": {
+    "vitest": {
+      "optional": true
+    },
+    "@vitejs/plugin-vue": {
+      "optional": true
+    }
+  }
+}

@@ -1,0 +1,305 @@
+/** Sessions, messages, presence and what the chat UI may offer. */
+import { z } from 'zod';
+import { ModelInfo } from '../admin.ts';
+import { GinTypeDef } from '../gin.ts';
+import { LlmMessage } from '../llm.ts';
+import { DICTATION_ENGINES, TranscriptionStreaming } from '../model-calls.ts';
+import { ChatModeType, Detail, GraphSelection } from '../modes.ts';
+import { CommandArg, HookBlock } from '../manifest.ts';
+import { ActorId, Json, MessageId, ModelCallId, QualifiedName, RunId, SessionId, SystemName, Timestamp, TurnId } from '../primitives.ts';
+import { ContentRef, Link, ResourceUri } from '../resources.ts';
+import { Markup } from '../markup.ts';
+import { SystemStatus } from './systems.ts';
+import { SuggestionRecord } from '../suggestions.ts';
+import { RunStatus } from '../run.ts';
+import { Display } from '../run.ts';
+import { AnnouncedSystems, SystemChange } from './announced.ts';
+import { CompareFork, KeptVariant, SessionSettings } from './compare.ts';
+import { Citation, CitationsTold } from './citations.ts';
+import { CompactionSettings, SessionCompacted } from './compaction.ts';
+
+export * from './announced.ts';
+export * from './citations.ts';
+export * from './compare.ts';
+export * from './compaction.ts';
+
+/** How a person wants to hear about a session's messages. */
+export const NotifyChoice = z.enum(['all', 'replies', 'none']);
+export type NotifyChoice = z.infer<typeof NotifyChoice>;
+
+/** Someone in a session. */
+export const Participant = z.object({ actor: ActorId, role: z.enum(['owner', 'member', 'agent']), notify: NotifyChoice, joinedAt: Timestamp });
+export type Participant = z.infer<typeof Participant>;
+
+/** A session's state. */
+export const SessionStatus = z.enum(['idle', 'running', 'paused']);
+export type SessionStatus = z.infer<typeof SessionStatus>;
+
+/**
+ * What the planner put in a session's fixed region (the agent's instructions, its injected section, the `<systems>`
+ * list) at a turn: a hash of the region's text and the injected items in it. The region is worked out at the start of
+ * a turn and kept for every step of it, so the cached prefix stays the same; at the next turn it is rebuilt, and the
+ * stamp rewritten, only when what it would say has changed (a system went off, an admin switched an item, an approval
+ * landed, a dynamic item's text changed). A change costs one cache miss.
+ */
+export const FixedRegionStamp = z.object({ hash: z.string(), injected: z.array(QualifiedName), at: TurnId });
+export type FixedRegionStamp = z.infer<typeof FixedRegionStamp>;
+
+/**
+ * A chat. With one person in it, the session's agent answers every message. With more than one person, an agent
+ * answers a message that replies to one of its own messages, and every agent answers a reply-all.
+ */
+export const Session = z.object({
+  id: SessionId,
+  title: z.string(),
+  owner: ActorId,
+  /** Who answers and how: the agent, its model, chat mode, contextor, fn mode, systems and system prompt here. */
+  ...SessionSettings.shape,
+  /** What the graph contextor chose last, rewritten every cycle. */
+  selection: GraphSelection.optional(),
+  participants: z.array(Participant),
+  /**
+   * A/B compare: the chat this session is a fork of, for one variant of a compared message (`fork` says which). A fork
+   * is never listed; its answer joins its chat only when the person chooses it.
+   */
+  forkOf: SessionId.optional(),
+  fork: CompareFork.optional(),
+  /** The agent's loaded fns and context so far. */
+  tools: z.array(QualifiedName),
+  context: z.array(QualifiedName),
+  /**
+   * The detail `hub/load` was asked to keep a loaded fn or context item at, by name. An item not here is shown at the
+   * chat mode's own detail for what a session loads (a context item: whole).
+   */
+  loadDetails: z.record(QualifiedName, Detail).optional(),
+  /** The fns and context the hub has suggested in this chat so far: each is suggested once, never again. */
+  suggested: z.array(QualifiedName).optional(),
+  /** What the model has been told about the systems: absent until the first turn takes the snapshot. */
+  announcedSystems: AnnouncedSystems.optional(),
+  /** What the model has been told about citations: absent until the first turn takes the snapshot. */
+  citationsTold: CitationsTold.optional(),
+  /** The fixed region the planner last built (instructions, injected section, systems list): rebuilt at a turn only when it changes. */
+  fixed: FixedRegionStamp.optional(),
+  status: SessionStatus,
+  /**
+   * The conversation the next agent iteration continues: every message, also those a compaction stands for (the model
+   * reads `compacted.text` in place of the first `compacted.upTo`).
+   */
+  transcript: z.array(LlmMessage),
+  /** The compaction in force: the model reads its summary in place of the transcript's first `upTo` messages. */
+  compacted: SessionCompacted.optional(),
+  /** This chat's own compaction settings (each left out comes from the person, the admin, then the hub). */
+  compactionSettings: CompactionSettings.optional(),
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+  archived: z.boolean(),
+});
+export type Session = z.infer<typeof Session>;
+
+/** The parts of a session a list shows. */
+export const SessionSummary = Session.pick({ id: true, title: true, owner: true, agent: true, status: true, createdAt: true, updatedAt: true, archived: true });
+export type SessionSummary = z.infer<typeof SessionSummary>;
+
+/** What the hub adds to a message by itself. */
+export const ExtraKind = z.enum(['local-time', 'suggested-context', 'suggested-fns']);
+export type ExtraKind = z.infer<typeof ExtraKind>;
+
+const TextPart = z.object({ type: z.literal('text'), text: z.string() });
+/** Something picked with `@`: the chat shows `label` as a chip; the LLM gets `text` (written at send time) in its place. */
+const MentionPart = z.object({ type: z.literal('mention'), provider: QualifiedName, label: z.string(), target: Json, text: z.string() });
+const CommandPart = z.object({ type: z.literal('command'), context: QualifiedName, args: z.record(z.string(), z.string()) });
+/**
+ * A file the person attached. The hub keeps it as a hub resource when the message is sent and writes `uri` (what the
+ * model reads it by, in one call: `hub/resource_read`, or `hub/resource_send` for a picture), and, for a small text
+ * file, `text`: its text, so the model reads it in the message (`truncated` when only its start fits). A sender's own
+ * `uri` and `text` are never kept.
+ *
+ * A picture may carry marks (`markup`, drawn with the app's markup component) and `marked`: the same picture with the
+ * marks drawn in, made by the app. The hub keeps both beside the picture (`markupUri`: the marks as a JSON resource,
+ * which `images/edit` takes as its `markup`; `markedUri`: the marked copy) and the model reads a `<markup>` block
+ * under the file's tag with the numbered notes. A sender's own `markupUri` and `markedUri` are never kept.
+ */
+const FilePart = z.object({
+  type: z.literal('file'), ref: ContentRef, name: z.string(),
+  uri: ResourceUri.optional(), text: z.string().optional(), truncated: z.boolean().optional(),
+  markup: Markup.optional(), marked: ContentRef.optional(), markupUri: ResourceUri.optional(), markedUri: ResourceUri.optional(),
+});
+/**
+ * Answers to an input form: the model reads them as `<input-answer>` tags (`text` is what it reads, written
+ * by the web from the form's labels and values); the chat hides the part. `run` is the `input/*` run that asked.
+ */
+const InputAnswerPart = z.object({ type: z.literal('input-answer'), run: RunId, title: z.string(), value: Json, text: z.string() });
+
+/** The tag the model reads input answers in. */
+export const INPUT_ANSWER_TAG = 'input-answer';
+
+/**
+ * What the suggestions chooser loaded for a user message (its action `load`, `SuggestDecision`): the fns that joined
+ * the session's tools when it was sent, and the context brought into the message as its text (snapshotted then, with
+ * its imports, and the fns it brings, which joined the tools too). `by`: who picked them; each item's `why` is the
+ * chooser's reason. The model reads it as `<loaded_for_you>`; the chat hides the part and shows the items as loaded
+ * suggestions. Undoing the turn takes the fns out of the tools again.
+ *
+ * `by: 'recall'` is the hub's own memory recall (`chat/enrich.ts`): the person's memories whose meaning is
+ * closest to the message, at or over `FNLOOM_RECALL_THRESHOLD`, brought in as their text (no fns), each once a chat,
+ * whatever picks suggestions. A memory is not otherwise in front of the model in a new chat.
+ */
+export const LoadedForYouPart = z.object({
+  type: z.literal('loaded-for-you'),
+  by: z.enum(['decision', 'llm', 'recall']),
+  toolset: ChatModeType.optional(),
+  fns: z.array(z.object({ fn: QualifiedName, label: z.string(), why: z.string().optional(), broughtBy: QualifiedName.optional() })),
+  context: z.array(z.object({ context: QualifiedName, title: z.string().optional(), why: z.string().optional(), text: z.string(), fns: z.array(QualifiedName).optional() })),
+});
+export type LoadedForYouPart = z.infer<typeof LoadedForYouPart>;
+
+/** A piece of a message. */
+export const MessagePart = z.discriminatedUnion('type', [
+  TextPart,
+  /** An assistant's reasoning before its answer, kept as it streamed. Shown collapsed; the LLM never reads it back. */
+  z.object({ type: z.literal('reasoning'), text: z.string() }),
+  MentionPart,
+  CommandPart,
+  z.object({ type: z.literal('invocation'), run: RunId, fn: QualifiedName }),
+  /**
+   * A fn call the assistant made, in the place it made it among its reasoning and text, so a message keeps
+   * the order the model produced them in.
+   */
+  z.object({ type: z.literal('call'), run: RunId, fn: QualifiedName }),
+  FilePart,
+  InputAnswerPart,
+  /** What the hub added by itself. Shown dimmed; the LLM sees it tagged. */
+  z.object({ type: z.literal('extra'), extra: ExtraKind, blocks: z.array(HookBlock) }),
+  /** What a system's hook added. Shown dimmed; the LLM sees it tagged. */
+  z.object({ type: z.literal('hook'), hook: QualifiedName, blocks: z.array(HookBlock) }),
+  z.object({ type: z.literal('attachment'), attachment: QualifiedName, data: Json, title: z.string() }),
+  z.object({ type: z.literal('link'), link: Link }),
+  /** The systems that went on or off since the model was last told. The chat hides it; the LLM reads it before the message. */
+  z.object({ type: z.literal('systems-changed'), on: z.array(SystemChange), off: z.array(SystemChange) }),
+  /** On an undo note of an A/B compared turn: what its variants did that the undo left as it is, by variant. */
+  z.object({ type: z.literal('kept-effects'), variants: z.array(KeptVariant) }),
+  LoadedForYouPart,
+]);
+export type MessagePart = z.infer<typeof MessagePart>;
+
+/** The parts the chat hides (they still go to the model): what the hub or a hook added, a form's answers, and system changes. */
+export const HIDDEN_PART_TYPES = ['extra', 'hook', 'input-answer', 'systems-changed', 'loaded-for-you'] as const satisfies readonly MessagePart['type'][];
+const HIDDEN_PARTS: ReadonlySet<string> = new Set(HIDDEN_PART_TYPES);
+
+/** Whether the chat hides a part (it shows in debug mode only). */
+export function isHiddenPart(part: Pick<MessagePart, 'type'>): boolean {
+  return HIDDEN_PARTS.has(part.type);
+}
+
+/** The parts a person can send (the rest are added by the hub and by fns). A mention's text is written by the hub. */
+export const OutgoingPart = z.discriminatedUnion('type', [TextPart, MentionPart.omit({ text: true }), CommandPart, FilePart, InputAnswerPart]);
+export type OutgoingPart = z.infer<typeof OutgoingPart>;
+
+/** A message's role. `note`: something the hub says (a turn was undone, a system went away). */
+export const MessageRole = z.enum(['user', 'assistant', 'note']);
+export type MessageRole = z.infer<typeof MessageRole>;
+
+/** A message in a session. */
+export const ChatMessage = z.object({
+  id: MessageId,
+  session: SessionId,
+  turn: TurnId,
+  author: ActorId,
+  role: MessageRole,
+  parts: z.array(MessagePart),
+  runs: z.array(RunId),
+  status: z.enum(['streaming', 'done', 'failed']),
+  /** The message this replies to. */
+  replyTo: MessageId.optional(),
+  /** Addressed to every agent in the session. */
+  replyAll: z.boolean(),
+  /** The agents the hub woke for this message. */
+  answerers: z.array(ActorId),
+  /** User messages: the fns and context suggested for it, and those left out with their reasons. */
+  suggestions: SuggestionRecord.optional(),
+  /** User messages: A/B compare, answered by variants of the chat's settings (its turn's `compare`) instead of the chat's agents. */
+  compared: z.literal(true).optional(),
+  /**
+   * Assistant messages: the model call behind it read no prompt cache although an earlier call of the session
+   * did, in full-history mode with a model that caches; the chat draws a wavy rule above it with `at`.
+   */
+  cacheMiss: z.object({ call: ModelCallId, at: Timestamp }).optional(),
+  /**
+   * Assistant messages answered with citations on: their cites in order (empty when the answer cited nothing, which the
+   * chat says). Parsed once when the message settles; the text keeps a marker in each cite's place (`citeMarker`).
+   */
+  citations: z.array(Citation).optional(),
+  createdAt: Timestamp,
+});
+export type ChatMessage = z.infer<typeof ChatMessage>;
+
+/** What a person can do to the work running in a session: pause it, resume what was paused, or cancel it. */
+export const SessionControlAction = z.enum(['pause', 'resume', 'cancel']);
+export type SessionControlAction = z.infer<typeof SessionControlAction>;
+
+/** A running (or paused) run and what can be done to it now. */
+export const ControllableRun = z.object({ run: RunId, fn: QualifiedName, status: RunStatus, pause: z.boolean(), resume: z.boolean(), cancel: z.boolean() });
+export type ControllableRun = z.infer<typeof ControllableRun>;
+
+/** What the session's controls can do, given what's running. */
+export const SessionControls = z.object({
+  pause: z.boolean(),
+  cancel: z.boolean(),
+  /** Runs that won't stop on cancel. */
+  uncancellable: z.array(RunId),
+  undoLastTurn: z.boolean(),
+  /**
+   * Whether the last turn can carry on where it stopped (Continue): its agent hit its step limit or was cancelled.
+   * Absent reads as no.
+   */
+  continueLastTurn: z.boolean().optional(),
+  /** Each run of the session a person can control, so the chat can stop, pause or resume one, some or all. */
+  runs: z.array(ControllableRun).optional(),
+});
+export type SessionControls = z.infer<typeof SessionControls>;
+
+/** Whether a user is looking at a session. */
+export const Presence = z.object({ session: SessionId, user: ActorId, focused: z.boolean(), typing: z.boolean(), lastActiveAt: Timestamp });
+export type Presence = z.infer<typeof Presence>;
+
+/** What the chat UI may show right now, from what is configured and connected. */
+export const ChatCapabilities = z.object({
+  voiceInput: z.boolean(),
+  voiceOutput: z.boolean(),
+  /**
+   * How voice input is heard: the browser's speech recognition, or a recording sent to the dictation model. Absent while
+   * `voiceInput` is false. For the model engine, `streaming` says how the model's text comes back: `live` and `text`
+   * stream the recording to the hub as it is made (`dictate`; `live` shows the text while the person speaks), `none`
+   * (or absent) uploads the clip when it ends (`transcribe`).
+   */
+  dictation: z.object({ engine: z.enum(DICTATION_ENGINES), language: z.string().optional(), streaming: TranscriptionStreaming.optional() }).optional(),
+  uploads: z.boolean(),
+  /** Whether the hub's text searches match by meaning too (an embedder is up); by words alone when false. */
+  meaning: z.boolean(),
+  /** `of` is the named type of the things a provider points at, whose methods its hover card offers. */
+  mentions: z.array(z.object({ provider: QualifiedName, title: z.string(), of: QualifiedName.optional() })),
+  /**
+   * The `/commands` a person can see. `unavailable` is why one can't run now (its system is offline or left out of the
+   * session): the composer shows it greyed out with that reason instead of offering it.
+   */
+  commands: z.array(z.object({ name: z.string(), context: QualifiedName, args: z.array(CommandArg), description: z.string(), unavailable: z.string().optional() })),
+  /** Agent fns (of the hub's `llm` kind) that can answer in a chat, for the agent picker. */
+  agents: z.array(z.object({ fn: QualifiedName, description: z.string() })),
+  /**
+   * How each fn's finished runs look in the chat, for the fns that don't keep their card (`message` or `hidden`, by
+   * qualified name). A fn not listed keeps its card.
+   */
+  display: z.record(z.string(), Display),
+  /** Fns a user may run with `!`. */
+  invocations: z.array(z.object({ fn: QualifiedName, description: z.string(), args: GinTypeDef })),
+  /**
+   * Methods of named types a person may run on a value, from its mention's hover card. `fn` is the method's fn
+   * (`fs/Entry.reveal`), whose args are the value as `self` plus the method's own.
+   */
+  methods: z.array(z.object({ type: QualifiedName, method: z.string(), fn: QualifiedName, description: z.string(), args: GinTypeDef })),
+  clients: z.array(z.object({ system: SystemName, url: z.string(), hash: z.string() })),
+  systems: z.array(z.object({ name: SystemName, status: SystemStatus, enabled: z.boolean() })),
+  /** The chat models the hub can call (no embedding or rerank models), with their prices, context and abilities, for the model picker. */
+  models: z.array(ModelInfo),
+});
+export type ChatCapabilities = z.infer<typeof ChatCapabilities>;

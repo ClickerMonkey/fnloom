@@ -1,0 +1,80 @@
+/**
+ * Plans (`hub/ctx_plan`) in the app: the Context page's Plans list and the plan modal that a
+ * chat card or the list opens. The open plan is read from the hub (its run's saved result, as it is now); answering
+ * sends one question's picks and words and shows the plan the hub answers with. A live context event (a plan item
+ * changed) reloads the list and the open plan quietly. Planning itself (a new plan, planning deeper) runs as a fn in a
+ * chat, so its progress shows on a card there.
+ */
+import type { ContextAnswerArgs, ContextAnswerResult, ContextPlansPage, ContextPlanView, PlanAnswer, PlanReason, RunId } from '@fnloom/core';
+import { ref } from 'vue';
+import { Loaded, Task, type Outcome } from '../../state/loaded.ts';
+import type { ContextApi } from '../api/context.ts';
+
+/** The callers plans use. */
+export type PlansApi = Pick<ContextApi, 'plans' | 'plan' | 'answerPlan'>;
+
+/** Plans. */
+export class ContextPlansStore {
+  readonly #api: PlansApi;
+  readonly list = new Loaded<ContextPlansPage>();
+  /** The plan open in the modal. */
+  readonly open = new Loaded<ContextPlanView>();
+  readonly answering = new Task();
+  /** The question an answer is on its way for, so only its controls wait. */
+  readonly busyQuestion = ref('');
+  /** Where planning deeper would help, from the last answer (the questions to offer "Plan deeper here" on). */
+  readonly deeper = ref<readonly string[]>([]);
+  #listed = false;
+
+  constructor(api: PlansApi) {
+    this.#api = api;
+  }
+
+  /** The plans list. */
+  async loadList(quiet = false): Promise<void> {
+    this.#listed = true;
+    await this.list.load(() => this.#api.plans.call({}), "Couldn't load the plans.", quiet);
+  }
+
+  /** Open a plan (quietly again when it is the one open). */
+  async show(run: RunId): Promise<void> {
+    const same = this.open.value.value?.run === run;
+    if (!same) { this.open.reset(); this.deeper.value = []; }
+    await this.open.load(() => this.#api.plan.call({ run }), "Couldn't load the plan.", same);
+  }
+
+  close(): void {
+    this.open.reset();
+    this.deeper.value = [];
+  }
+
+  /** The open plan as markdown. */
+  async markdown(run: RunId): Promise<string | undefined> {
+    try {
+      return (await this.#api.plan.call({ run, format: 'markdown' })).markdown;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Answer one question (picks and words), or give a ruled-out one's reason; the open plan becomes the hub's answer. */
+  async answer(run: RunId, change: { readonly answer?: PlanAnswer; readonly reason?: PlanReason }): Promise<Outcome<ContextAnswerResult>> {
+    const args: ContextAnswerArgs = { run, ...(change.answer === undefined ? {} : { answers: [change.answer] }), ...(change.reason === undefined ? {} : { reasons: [change.reason] }) };
+    this.busyQuestion.value = change.answer?.question ?? change.reason?.question ?? '';
+    const outcome = await this.answering.run(() => this.#api.answerPlan.call(args), "Couldn't save that answer.");
+    this.busyQuestion.value = '';
+    if (outcome.ok) {
+      if (this.open.value.value?.run === run) this.open.set({ run, plan: outcome.value.plan });
+      this.deeper.value = outcome.value.deeper;
+      if (this.#listed) void this.loadList(true);
+    }
+    return outcome;
+  }
+
+  /** A plan item changed somewhere: the list and the open plan again, quietly. */
+  changed(): void {
+    if (this.#listed) void this.loadList(true);
+    const run = this.open.value.value?.run;
+    if (run !== undefined && !this.answering.busy.value) void this.show(run);
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "@fnloom/web",
+  "private": true,
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "The chat and admin web app: Vue 3, vue-router, ayepi client callers.",
+  "exports": {
+    "./package.json": "./package.json",
+    "./extensions": "./src/extensions/api.ts"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "mock-hub": "tsx e2e/mockHub.ts",
+    "e2e:mock": "tsx e2e/withMock.ts"
+  },
+  "dependencies": {
+    "@aeye/resources": "^0.13.0",
+    "@ayepi/core": "^0.7.0",
+    "@ayepi/env": "^0.7.0",
+    "@fnloom/core": "*",
+    "@fnloom/sdk": "*",
+    "cytoscape": "3.34.4",
+    "mermaid": "^12.3.0",
+    "pdfjs-dist": "^6.5.438",
+    "qrcode": "^1.5.4",
+    "shiki": "^4.6.0",
+    "vue": "^3.5.22",
+    "vue-router": "^4.6.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6",
+    "@vitejs/plugin-vue": "^6.0.10",
+    "@vue/test-utils": "^2.4.6",
+    "happy-dom": "^20.14.6",
+    "puppeteer": "^25.16.0",
+    "vite": "^8.3.6"
+  }
+}

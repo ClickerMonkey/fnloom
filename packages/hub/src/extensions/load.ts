@@ -1,0 +1,200 @@
+/**
+ * Loading extensions: the packages `FNLOOM_EXTENSIONS` names are resolved from the hub's own `node_modules` (or are
+ * absolute paths to a module) and imported; each one's default export, or its `extension` export, is a
+ * `HubExtension`. Then (`prepareExtensions`) each extension's settings are set from the same sources as the hub's and
+ * parsed (a bad value fails the start, like the hub's own), and its license is checked offline against the public key
+ * it carries: the capabilities it can turn on that a valid, unexpired license grants are turned on, on top of the
+ * public build's. A license that is missing, forged or expired turns nothing on, is logged, and becomes a notice an
+ * admin sees (`Capabilities.notices`). Extensions and modules get a read-only view; only the loader's `refresh`
+ * checks again (the `license.check` job, with the hub's clock), so a license that expires while the hub runs turns its
+ * capabilities off. A license whose `issued` is later than now (past a few minutes of drift) is refused.
+ */
+import { createRequire } from 'node:module';
+import { isAbsolute, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { Logger } from '@ayepi/log';
+import {
+  CapabilityName, PERSONAL_CAPABILITIES, PERSONAL_SEATS, readOnlyCapabilities, verifyLicense, type Capabilities, type CapabilitiesView, type CapabilityNotice,
+} from '@fnloom/core';
+import { z } from 'zod';
+import { hubFnNames } from '../boot/hub-manifest.ts';
+import { bundlePath } from './host.ts';
+import { hubFnProblems } from './hub-fns.ts';
+import type { HubExtension, HubExtensions, LoadedExtension } from './index.ts';
+
+/** An extension's name. */
+export const EXTENSION_NAME = /^[a-z][a-z0-9-]{0,63}$/;
+
+/** What every extension must have; the rest is checked where it is used. */
+const ExtensionShape = z.looseObject({
+  name: z.string().regex(EXTENSION_NAME, 'an extension name is lower case letters, digits and -'),
+  version: z.string().min(1),
+  capabilities: z.array(CapabilityName).optional(),
+  web: z.object({
+    dir: z.string().refine((path) => isAbsolute(path), 'web.dir is an absolute path'),
+    entry: z.string().refine((path) => bundlePath(path) !== undefined, 'web.entry is a path inside web.dir, with no dotfile or `..` in it'),
+  }).optional(),
+});
+
+/** The package specifiers in `FNLOOM_EXTENSIONS`, each once. */
+export function extensionSpecifiers(setting: string): string[] {
+  return [...new Set(setting.split(',').map((one) => one.trim()).filter((one) => one !== ''))];
+}
+
+/** Import one extension: a package resolved from `from` (a folder), or an absolute path. */
+export async function importExtension(specifier: string, from: string): Promise<HubExtension> {
+  const path = isAbsolute(specifier) ? specifier : createRequire(join(from, 'package.json')).resolve(specifier);
+  const module: unknown = await import(pathToFileURL(path).href);
+  const exported = z.looseObject({ default: z.unknown().optional(), extension: z.unknown().optional() }).parse(module);
+  const candidate = exported.extension ?? exported.default;
+  const checked = ExtensionShape.safeParse(candidate);
+  if (!checked.success) throw new Error(`extension ${specifier} doesn't export a HubExtension (default or \`extension\`): ${checked.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`);
+  // checked for its required fields above; the optional points are checked where they are registered
+  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
+  return candidate as HubExtension;
+}
+
+/** A license's state, as last checked. */
+interface LicenseState {
+  readonly extension: string;
+  readonly granted: readonly CapabilityName[];
+  readonly seats: number;
+  readonly notice?: CapabilityNotice;
+}
+
+/** Check one extension's license now. */
+async function checkLicense(extension: HubExtension, settings: Readonly<Record<string, object>>, now: number): Promise<LicenseState> {
+  const wants = extension.capabilities ?? [];
+  const name = extension.name;
+  if (wants.length === 0) return { extension: name, granted: [], seats: PERSONAL_SEATS };
+  if (extension.license === undefined) {
+    return { extension: name, granted: [], seats: PERSONAL_SEATS, notice: { level: 'warning', extension: name, text: `${name} carries no license key, so ${wants.join(', ')} stay off.` } };
+  }
+  const token = extension.license.token(settings);
+  if (token === undefined || token.trim() === '') {
+    return { extension: name, granted: [], seats: PERSONAL_SEATS, notice: { level: 'warning', extension: name, text: `No license is set for ${name}, so ${wants.join(', ')} stay off.` } };
+  }
+  const check = await verifyLicense(token, extension.license.publicKey, now);
+  if (!check.ok) {
+    const text = check.reason === 'expired'
+      ? `${name}'s license for ${check.license.customer} expired on ${check.license.expires}, so ${wants.join(', ')} are off. Renew it to turn them back on.`
+      : `${name}'s license was refused (${check.problem}), so ${wants.join(', ')} stay off.`;
+    return { extension: name, granted: [], seats: PERSONAL_SEATS, notice: { level: 'error', extension: name, text } };
+  }
+  const licensed = new Set(check.license.capabilities);
+  return { extension: name, granted: wants.filter((one) => licensed.has(one)), seats: check.license.seats };
+}
+
+/** The capabilities extensions turned on, over the public build's; `refresh` checks the licenses again. */
+export class ExtensionCapabilities implements Capabilities {
+  readonly #extensions: ReadonlyArray<{ readonly extension: HubExtension; readonly settings: Readonly<Record<string, object>> }>;
+  readonly #log: Logger;
+  #states: readonly LicenseState[] = [];
+  #names: ReadonlySet<CapabilityName> = new Set(PERSONAL_CAPABILITIES);
+  #seats: number = PERSONAL_SEATS;
+
+  constructor(extensions: ReadonlyArray<{ readonly extension: HubExtension; readonly settings: Readonly<Record<string, object>> }>, log: Logger) {
+    this.#extensions = extensions;
+    this.#log = log;
+  }
+
+  /** Check every license now; logs what turned on or off since the last check. */
+  async refresh(now: number): Promise<void> {
+    const before = this.#names;
+    const states = await Promise.all(this.#extensions.map(({ extension, settings }) => checkLicense(extension, settings, now)));
+    this.#states = states;
+    this.#names = new Set([...PERSONAL_CAPABILITIES, ...states.flatMap((state) => state.granted)]);
+    this.#seats = Math.max(PERSONAL_SEATS, ...states.filter((state) => state.granted.length > 0).map((state) => state.seats));
+    const on = [...this.#names].filter((name) => !before.has(name));
+    const off = [...before].filter((name) => !this.#names.has(name));
+    if (on.length > 0 || off.length > 0) this.#log.info('capabilities.changed', { on, off, seats: this.#seats });
+    for (const state of states) {
+      if (state.notice !== undefined) this.#log[state.notice.level === 'error' ? 'error' : 'warn']('license.problem', { extension: state.extension, problem: state.notice.text });
+    }
+  }
+
+  /** What each extension's license turned on, as last checked. */
+  granted(extension: string): readonly CapabilityName[] {
+    return this.#states.find((state) => state.extension === extension)?.granted ?? [];
+  }
+
+  has(name: CapabilityName): boolean {
+    return this.#names.has(name);
+  }
+
+  list(): readonly CapabilityName[] {
+    return [...this.#names].sort();
+  }
+
+  get seats(): number {
+    return this.#seats;
+  }
+
+  notices(): readonly CapabilityNotice[] {
+    return this.#states.flatMap((state) => (state.notice === undefined ? [] : [state.notice]));
+  }
+
+  view(): CapabilitiesView {
+    return { capabilities: [...this.list()], seats: this.seats, notices: [...this.notices()] };
+  }
+}
+
+/** What preparing extensions needs. */
+export interface PrepareOptions {
+  /** The values settings are read from (the `.env` file under the environment, as the hub's). */
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** Every key the hub's own settings read: an extension's setting may not reuse one. */
+  readonly hubKeys: ReadonlySet<string>;
+  readonly now: number;
+  readonly log: Logger;
+}
+
+/**
+ * Parse each extension's settings, check its hub fns' names and declarations, and check its license. Throws one error
+ * listing every problem with settings or names.
+ */
+export async function prepareExtensions(extensions: readonly HubExtension[], options: PrepareOptions): Promise<HubExtensions & { refresh(now: number): Promise<void> }> {
+  const problems: string[] = [];
+  const names = new Set<string>();
+  const keys = new Map<string, string>([...options.hubKeys].map((key) => [key, 'the hub']));
+  const prepared: Array<{ extension: HubExtension; settings: Readonly<Record<string, object>> }> = [];
+  for (const extension of extensions) {
+    if (names.has(extension.name)) { problems.push(`two extensions are named ${extension.name}`); continue; }
+    names.add(extension.name);
+    const settings: Record<string, object> = {};
+    for (const [slice, view] of Object.entries(extension.env ?? {})) {
+      for (const field of view.describe()) {
+        for (const key of field.vars) {
+          const owner = keys.get(key);
+          if (owner !== undefined) problems.push(`${extension.name}'s setting ${key} is already ${owner}'s`);
+          keys.set(key, extension.name);
+        }
+      }
+      try {
+        view.set({ ...options.env });
+        settings[slice] = view.parse();
+      } catch (error) {
+        problems.push(`${extension.name}'s settings (${slice}): ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    prepared.push({ extension, settings });
+  }
+  // a hub fn may never replace or shadow the hub's own, or another extension's
+  if (extensions.some((extension) => (extension.hubFns ?? []).length > 0)) problems.push(...hubFnProblems(extensions, await hubFnNames()));
+  if (problems.length > 0) throw new Error(`the extensions can't start:\n- ${problems.join('\n- ')}`);
+  const capabilities = new ExtensionCapabilities(prepared, options.log);
+  await capabilities.refresh(options.now);
+  const loaded: LoadedExtension[] = prepared.map(({ extension, settings }) => ({ extension, settings, granted: capabilities.granted(extension.name) }));
+  for (const one of loaded) {
+    options.log.info('extension.loaded', { extension: one.extension.name, version: one.extension.version, granted: one.granted });
+  }
+  // extensions and modules get a read-only view: only the loader checks licenses again (`refresh`, with the hub's clock)
+  return { loaded, capabilities: readOnlyCapabilities(capabilities), refresh: (now) => capabilities.refresh(now) };
+}
+
+/** Load the extensions a setting names, from the hub's folder. None when the setting is empty. */
+export async function loadExtensions(setting: string, from: string, options: PrepareOptions): Promise<HubExtensions & { refresh(now: number): Promise<void> }> {
+  const extensions: HubExtension[] = [];
+  for (const specifier of extensionSpecifiers(setting)) extensions.push(await importExtension(specifier, from));
+  return prepareExtensions(extensions, options);
+}

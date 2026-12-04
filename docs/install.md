@@ -1,0 +1,402 @@
+# fnloom: installing and running it
+
+fnloom is a web-based agent harness: one **hub** that owns every model call, person, permission and record, and
+**systems** that connect to it to add fns, types, resources and screens. It runs on your own computer; you
+use it from a browser on that computer, or from a phone or another computer on the same network.
+
+This page covers the desktop app, installing it from npm, starting it, signing in and installing the premade systems. For working on
+the harness itself (from a clone of the repository), see the README in the [repository](https://github.com/ClickerMonkey/fnloom).
+
+## What you need
+
+- **Node.js 22.21 or later** for the npm package; the desktop app brings its own (with npm; installed systems reach the network through the hub's proxy, which needs 22.21). Check with `node -v`.
+- **A model provider.** An API key from [OpenAI](https://platform.openai.com/api-keys) (`OPENAI_API_KEY`),
+  [Anthropic](https://console.anthropic.com/settings/keys) (`ANTHROPIC_API_KEY`), [Google AI
+  Studio](https://aistudio.google.com/apikey) for Gemini (`GEMINI_API_KEY`) or [OpenRouter](https://openrouter.ai)
+  (`OPENROUTER_API_KEY`, hundreds of models with one key); AWS Bedrock and a local [Ollama](https://ollama.com) work
+  too. You can also add one after the first start. For Bedrock you need no key at all if the machine running the hub
+  is already signed in to AWS with Bedrock access (`aws sso login`, `aws configure`, the `AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY` env vars, or the machine's own role on AWS): add Amazon Bedrock with *This machine's AWS
+  login* and its region. To use a named AWS profile, start the hub with `AWS_PROFILE` set to it. Each add-provider
+  form has a **Test** button that checks the details work before you save them.
+
+## The desktop app
+
+The desktop app is the same fnloom app in its own window, with nothing else to install: it carries its own Node.js
+and runs your hub for you. Download it from the [fnloom releases](https://github.com/ClickerMonkey/fnloom/releases):
+
+| Computer | File | Install |
+|---|---|---|
+| Windows 10 or 11 | `fnloom-Setup-<version>.exe` | Run it. It installs for you only (no administrator needed) and opens fnloom. |
+| macOS 12 or later (Apple silicon or Intel) | `fnloom-<version>-mac.dmg` | Open it and drag fnloom to Applications. |
+| Linux (x64) | `fnloom-<version>-linux-x64.AppImage` or `fnloom-<version>-linux-x64.deb` | Make the AppImage executable (`chmod +x`) and run it, or `sudo apt install ./fnloom-<version>-linux-x64.deb`. |
+
+When an installer isn't signed yet, your computer warns you once: on Windows choose **More info › Run anyway**; on
+macOS right-click fnloom in Applications and choose **Open**.
+
+**On the first start it asks which hub to use:**
+
+- **This computer.** It starts your own hub here (the same hub `fnloom start` runs), signs you in, and opens it. The
+  hub keeps its data in the usual place (`~/.fnloom`, or `FNLOOM_DATA`; a hub a version before 0.8.0 made in
+  `~/.harness` keeps using that folder), so the desktop app and the `fnloom`
+  command share one hub. If that hub is already running from a terminal, the app opens it instead of starting a
+  second one. Before its first start it asks which folder the fs system should work in (`Documents/fnloom` unless
+  you choose another); change it (and the data folder) later on the start page. It listens on a free port of its own (never 4300 to 4351, which `fnloom start` uses), the same one each time,
+  and phones on your network can use it as they would `fnloom start`'s (turn that off on the start page).
+- **Another hub.** Type its address (`https://hub.example.com`, `192.168.1.20:4300`) and sign in with that hub's
+  account. The app remembers every hub you connect to; a hub with its own certificate authority asks once whether to
+  trust its certificate.
+
+It opens the same hub next time. **File › Switch hub** (Ctrl+Shift+H, Cmd+Shift+H on a Mac) goes back to the start
+page.
+
+**The tray icon** (the menu bar on a Mac) opens fnloom, starts or stops this computer's hub, switches hub, turns
+**Keep hub running in the background** and **Launch at login** on or off (fnloom then starts in the tray, with your
+hub running), and quits. Closing the window keeps fnloom and its hub running in the tray; **Quit fnloom** stops the
+hub the app started and everything it started.
+
+### Keep your hub running in the background
+
+With **Keep my hub running in the background** on, your hub runs on its own, without the app: it keeps running when
+you quit fnloom, starts when you sign in to this computer, and starts again if it stops by itself. So phones and other
+computers can use your hub whenever this computer is on. The Windows installer asks on a page of its own (on unless
+you untick it); on a Mac or Linux the start page asks the first time. Change it any time with the checkbox on the
+start page (the **This computer** card) or in the tray menu. No administrator rights are needed on any of them.
+Turned on before the hub's first start, it first asks which folder the fs system should work in, as starting does.
+
+While it is on, the app doesn't start a hub of its own: it opens the one running in the background, and the start
+page says **Running in the background**. **Start**, **Stop** and **Restart** there (and in the tray) control the
+background hub; **Stop** stops it until you start it again or next sign in. It runs with the same port, data folder,
+fs folder and network choice as the app; a change to those applies the next time it starts (**Restart**). Its output
+goes to the same log (**Help › Show the hub's log**). Turning it off stops the hub, removes the background service,
+and the app runs the hub itself again.
+
+What it is on each computer, all for you only:
+
+| Computer | The background service |
+|---|---|
+| Windows | A Task Scheduler task named `fnloom-hub` that runs at your sign-in, with no window, and is restarted if it fails. Uninstalling fnloom removes it. |
+| macOS | A LaunchAgent, `~/Library/LaunchAgents/com.fnloom.hub.plist`, kept running unless it was asked to stop. |
+| Linux | A systemd user service, `~/.config/systemd/user/fnloom-hub.service`, restarted if it fails. To have it run before you sign in (after a restart, say), run `loginctl enable-linger` once. Without systemd, an autostart entry (`~/.config/autostart/fnloom-hub.desktop`) starts it when you sign in. |
+
+The service runs the Node.js and fnloom inside the installed app, so it keeps working through updates: an update
+stops it while the files are replaced and starts it again after, and the app registers it again if the app moved.
+On a Mac or Linux, turn it off in the app before you delete the app.
+
+**Notifications** that need you (an approval, a question, a finished run) show as your computer's notifications while
+the fnloom window isn't in front; click one to go straight to it.
+
+**Links:** `fnloom://open/<page>` opens a page of the hub the app shows (`fnloom://open/chat`), and
+`fnloom://connect?url=<hub address>` offers to connect to a hub.
+
+**Updates:** a signed copy (and the Linux AppImage) checks the releases every few hours, downloads a new version in the
+background and installs it when you quit (or at once, from the tray). An unsigned Windows or Mac copy doesn't update
+itself, nor does the `.deb`: download the new one and install it over the old one. Your settings and data stay.
+
+**The hub's log** is under **Help › Show the hub's log**; the app's own settings are in its profile folder
+(`%APPDATA%\fnloom` on Windows, `~/Library/Application Support/fnloom` on a Mac, `~/.config/fnloom` on Linux).
+Uninstalling the app leaves your hub's data folder alone.
+
+## Install from npm
+
+```sh
+npm install -g fnloom
+```
+
+This puts the `fnloom` command on your PATH. To keep it inside one folder instead, run
+`npm install fnloom` there and use `npx fnloom …` in place of `fnloom …`.
+
+The package carries the hub, the app, the command line and the lightweight premade systems. The heavier systems
+(database, web, claude) come as small packages inside it whose own dependencies (the SQLite driver built for your
+machine, puppeteer and the Chrome it downloads, the Claude Agent SDK) are fetched only when you install that system (see
+[Premade systems](#premade-systems)).
+
+## Start it
+
+Open a terminal in the folder you want the agent to work with (the **fs** system serves that folder's files to it),
+then:
+
+```sh
+fnloom start
+```
+
+It starts the hub, the app and the lightweight premade systems (fs, input, code, schedule and api). On the first
+start it makes the admin account and prints everything you need:
+
+```text
+fnloom is running.
+  Open:      http://127.0.0.1:4300
+  Or:        http://192.168.1.20:4300   (a phone on this network: https://192.168.1.20:4300, see Settings > App)
+  Sign in:   admin@fnloom.local
+  Password:  Zq3…   (saved in /home/you/.fnloom/admin.json)
+  fs serves: /home/you/projects
+```
+
+Open the address, sign in with that email and password, and add a model provider under **Admin › Models › Add provider** (or
+set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `OPENROUTER_API_KEY` before the first start, and the hub
+configures that provider itself). Ctrl+C stops everything;
+`fnloom start` again picks up where it left off.
+
+**The systems are live.** A system that connects for the first time is normally *installed, not live*: nothing it
+offers reaches the chat until an admin has looked at what it adds (Admin › Systems › Review and go live). The premade
+systems `fnloom start` runs, and the ones you install by name with `fnloom system install <name>`, are put live for
+you, since you just asked for them. Systems from anywhere else (a folder, a zip, npm, or one the chat wrote) still wait
+for your review.
+
+| Option | Setting | Default | What it is |
+|---|---|---|---|
+| `--port <n>` | `FNLOOM_PORT` | 4300 | the hub and the web app it serves (http and https on the same port) |
+| `--data <dir>` | `FNLOOM_DATA` | `~/.fnloom` (`~/.harness` when a version before 0.8.0 made only that one) | the database, files, keys, logs and installed systems |
+| `--root <dir>` | `FNLOOM_DEV_ROOT` | the folder you start in | the folder the fs system serves |
+| | `FNLOOM_DEV_INDEX` | `none` | how much of that folder is indexed for search when fs is first set up: `all` (every file, kept current), `on-read` (a file once something reads it) or `none`. Indexing is opt-in: turn it on later in Admin › Systems › fs (the root's Index) |
+| `--systems <list>` | `FNLOOM_DEV_ONLY` | see below | what to run: `hub` plus lightweight system names (`fs`, `input`, `code`, `schedule`, `api`, `widgets`, `calendar`, `embedder`); `--systems hub` runs no systems. The heavy ones (database, web, claude) are installed instead, and then start with the hub |
+| | `FNLOOM_ADMIN_EMAIL`, `FNLOOM_ADMIN_PASSWORD` | made on the first start | your own admin account instead of the generated one (set before the first start) |
+| | `OPENAI_API_KEY` | none | configures the OpenAI provider on the first start |
+| | `ANTHROPIC_API_KEY` | none | configures the Anthropic provider (Claude) on the first start |
+| | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | none | configures the Google provider (Gemini, with a key from Google AI Studio) on the first start |
+| | `OPENROUTER_API_KEY` | none | configures the OpenRouter provider on the first start |
+| | `FNLOOM_DEFAULT_MODEL` | `openrouter/auto` | the chat agent's model until an admin picks one |
+| | `FNLOOM_DICTATION_MODEL` | none: the browser's speech recognition | the model the composer's mic uses, e.g. `gpt-live-transcribe` on OpenAI (its text shows while you speak) |
+| | `FNLOOM_TRANSCRIBE_MODEL` | none | the model audio resources and recordings are transcribed with, e.g. `gpt-transcribe` on OpenAI |
+| | `FNLOOM_DECIDE_MODEL` | none | the decision model (fast typed yes/no and choice answers), e.g. `typesafe/jev-1.14` on OpenRouter; used for duplicate checks, suggestions and plans |
+| | `FNLOOM_PLAN_MODEL` | none | the model plans (`hub/ctx_plan`) write their questions and options with, e.g. `anthropic/claude-haiku-5.5` |
+| | `FNLOOM_METADATA_MODEL` | the decision model if it can write text, else the chat model | the model that fills in each context item's question, when and the rest |
+| | `FNLOOM_EMBEDDER_DOCUMENT`, `FNLOOM_EMBEDDER_QUERY` | `embedder/document`, `embedder/query` | the embedding models for what is stored and for searches (`<system or provider>/<model>`); an admin changes them under **Search meaning** |
+
+Each of these is only the starting choice: an admin can change any of them under **Admin › Models › Roles**, which
+also shows which fallback a role is using and why.
+
+Settings can be in the environment or in a `.env` file in the folder you start in. Every other hub setting is listed
+in `.env.example` in the repository.
+
+`admin.json` in the data folder is readable only by you; it is how `fnloom system install` and the other hub
+commands sign in to the hub `fnloom start` runs, without being told how. Keep it private, as you would the data
+folder itself.
+
+## Use it on your phone
+
+The hub listens on every network address of the computer, and answers https on the same port with a certificate from
+its own small certificate authority. To install the app on a phone (and get notifications), open **Settings › App ›
+Use it on your phone** on the computer: it shows a QR code to download that authority, the steps to trust it on
+iPhone or Android, and a QR code for the hub's https address. After that, open the address on the phone and choose
+**Install app** (Android) or **Share › Add to Home Screen** (iPhone).
+
+A real certificate works too. Set `FNLOOM_TLS_CERT` and `FNLOOM_TLS_KEY` to PEM files and the hub serves them (it
+reads them again when they change) instead of its own authority. For example `tailscale cert <machine>.<tailnet>.ts.net`
+gives a certificate every device already trusts (set `FNLOOM_URL` to that https address), and `mkcert` covers a LAN
+(`mkcert -install`, then `mkcert <lan-ip> <name> localhost`; each phone installs mkcert's root). A reverse proxy in
+front (Caddy: `fnloom.example.com { reverse_proxy 127.0.0.1:4300 }`) works as well, and then the hub needs no
+certificate. When `FNLOOM_URL` is https with the hub's own authority or mkcert, set `NODE_EXTRA_CA_CERTS` to the
+authority's file so the systems the hub starts trust it. Settings › Hub › Secure address (or `FNLOOM_HTTPS`) turns
+https off.
+
+## Premade systems
+
+The harness comes with these systems. `fnloom start` runs the lightweight ones in the first group (they need
+nothing beyond what the hub already has); install the others when you want them. The heavy ones (database, web and
+claude) fetch their own dependencies when you install them, into that system's folder in the data folder, so a
+machine that never installs web never downloads puppeteer's Chrome. `fnloom system available` prints the same list.
+
+| System | Started by `fnloom start` | What it adds |
+|---|---|---|
+| `fs` | always | files and folders as resources; read, write, search, and shell commands with approval |
+| `input` | always | forms the agent asks you to fill in |
+| `code` | always | fns written as small programs that call other fns |
+| `schedule` | always | fns that run on a schedule (every day at 9, once next Friday) |
+| `api` | always | fns that call web APIs, written from a service's OpenAPI document |
+| `google-calendar` | when `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set | each person's own Google Calendar |
+| `embedder` | when `FNLOOM_EMBEDDER_URL` is set | embeddings from an EmbeddingGemma service, for search and suggestions |
+| `database` | no: install it (brings `widgets`; fetches the SQLite driver built for your machine) | SQL databases (SQLite, Postgres, SQL Server): tables as types, kept queries as fns |
+| `widgets` | no: comes with `database` | charts and tables drawn from database queries, saved as widgets |
+| `web` | no: install it (fetches puppeteer and its Chrome) | web search ([Tavily](https://tavily.com)), page reading and site crawls |
+| `claude` | no: install it (fetches the Claude Agent SDK) | Claude Code sessions on this machine, managed from the harness |
+| `mcp` | no: add servers in the app | MCP servers' tools as fns, prompts as commands |
+| `ollama` | no: Admin › Models › Roles › Search meaning adds it (or install it) | runs (or talks to) Ollama and offers its models; sets up local search |
+
+### Installing one
+
+With `fnloom start` running, in another terminal:
+
+```sh
+fnloom system install <name> [--config <file.json>]
+```
+
+`<name>` is a premade system's name from the table. The hub installs it from the copy that came with the harness
+(for database, web and claude it also runs `npm install` of their own dependencies into the system's folder, which
+takes a minute), pairs it, gives it the config, starts it, and starts it again every time the hub starts. The command waits until it
+has connected and says so. If the hub runs on another port or keeps its data somewhere else, say so:
+`--hub http://127.0.0.1:4620` and `FNLOOM_DATA=<the data folder>` (that is where it finds `admin.json`). It then
+puts the system live and says so.
+
+A system that needs config and was installed without it connects and waits: fill its config on its page in the app
+(**Admin › Systems › <name>**) instead. Manage installed systems with `fnloom system list`, `fnloom system stop <name>`,
+`fnloom system start <name>` and `fnloom system uninstall <name>`, or on the same page.
+
+The config each one takes:
+
+- **schedule**: nothing (it starts with `fnloom start`). Its limits (schedules per person, firings per day, the
+  shortest gap between firings) all have defaults; change them on its page in the app. Its timer (what it knows of
+  each schedule, its recent firings, and the queue of firings coming next) is in its store: a SQLite file in its data
+  folder (`store/store.db`) unless its store was put on the hub or in Postgres or SQL Server. An older version kept
+  these in `schedule.db` in the same folder; the first start with the store brings that file's schedules, firings and
+  queued firings in and renames it `schedule.db.imported`, which you can delete once schedules run as before.
+- **fs**: nothing (it starts with `fnloom start`, serving the folder it started in, or `--root`, as one root named
+  after that folder, or `files` for a drive's root; a data folder made before keeps its root's name). Its undo snapshots
+  (the copy of a file taken before each write, edit or remove) stay files in its data folder (`snapshots/`), pruned by
+  its `snapshots` limits; their index (which file each copy was of, and when) is in its store, like schedule's. An
+  older version's `snapshots/index.json` is brought in on the first start and renamed `index.json.imported`.
+  To see a machine on the **Machines** page (and let the agent read it with `fs/metrics_read`), tick
+  `metrics.record` in that fs instance's config: it then records CPU, memory, drives, network, disk and GPU into its
+  store (written once a minute; `metrics.syncEvery` changes that), off until an admin turns it on.
+- **database**: one instance per database; the first install also installs **widgets** (charts and tables over its
+  queries) when the hub doesn't have it. Installing widgets on its own works too, and says it wants database. For a
+  new SQLite file in the system's data folder:
+
+  ```json
+  {
+    "label": "My database",
+    "connection": { "kind": "sqlite-new", "path": "my.db" },
+    "data": "read-write",
+    "schema": "allowed",
+    "enrich": { "on": false },
+    "audience": { "visibility": "private", "with": [] }
+  }
+  ```
+
+  `fnloom system install database --config database.json`. `data: "read-only"` and `schema: "none"` keep it from
+  changing anything; `connection` can also be an existing SQLite file, Postgres or SQL Server (the system's page in
+  the app has a form for every field).
+- **api**: nothing (it starts with `fnloom start`). Services are added in the app (**Admin › Systems › API services**, the api system's own page) or by
+  asking the agent.
+- **web**: a Tavily key for search, `fnloom system install web --config web.json` with `{ "tavilyKey": "tvly-…" }`
+  (an installed system doesn't see the hub's environment, so `TAVILY_API_KEY` there doesn't reach it). Without one
+  it installs and reads pages; search says it needs the key until you set it on its page in the app. Installing it fetches puppeteer into its folder, and puppeteer
+  downloads the Chrome it drives into its own cache (`~/.cache/puppeteer`) unless one is there already.
+- **google-calendar**: a Google OAuth client (a "Web application" client) with `<hub>/connect/callback` among its
+  redirect URIs: `{ "clientId": "…", "clientSecret": "…", "hubUrl": "http://127.0.0.1:4300" }`. Each person then
+  connects their own calendar on the Calendar page.
+- **embedder**: an EmbeddingGemma service: `{ "url": "http://127.0.0.1:8760" }`. Search by meaning, suggestions
+  and plans (`hub/ctx_plan`) need an embedder: this system, ollama with an embedding model, or an embedding model of a
+  provider set up under **Models** (OpenAI `text-embedding-3-small`, Gemini, OpenRouter's embedding models: any whose
+  vector size aeye knows), chosen under **Admin › Models › Roles › Search meaning** (`FNLOOM_EMBEDDER_DOCUMENT` and
+  `FNLOOM_EMBEDDER_QUERY` are only the default until an admin chooses). Several Ollama instances serving the same model build
+  share the work. **Local search with no service to run**: in Search meaning, *Add the Ollama system*, *Approve* it once
+  it connects, then *Continue on the Ollama page*, which installs Ollama and EmbeddingGemma on this machine step by
+  step, each change approved on the page. `fnloom start` doesn't start the ollama system on its own.
+- **ollama**: an Ollama that already runs, `{ "server": { "mode": "url", "url": "http://127.0.0.1:11434" } }`, or
+  one it installs and runs itself in its data folder once an admin approves:
+  `{ "server": { "mode": "managed", "autoStart": false } }`. It asks to reach any host (its own server, GitHub's
+  releases for the install, whichever server a `url` names), which you see when you approve it.
+- **claude**: Claude Code signed in on this computer, and the folders its sessions may start in:
+  `{ "folders": [{ "path": "/home/you/projects", "label": "projects" }] }`.
+- **mcp**: nothing to install by hand: add each MCP server under **Admin › Systems › MCP servers** (the mcp system's own
+  page, `/admin/s/mcp/servers`; stdio, HTTP or SSE), and the hub runs one instance of the mcp system for it.
+
+### A system's own store
+
+Some systems keep a small database of their own (a **store**: schedule's timers, for one). Where it lives is chosen
+when the system is installed: with the system (the default, a SQLite file in its data folder), on the hub (a file in
+the hub's data folder, so it is in the hub's backups), or in a Postgres or SQL Server database you name, in a schema
+of its own. **Admin › Systems › <name> › Storage** shows where it is, its size, tables and migrations, and its
+backups; `fnloom system store <name>` shows the same.
+
+**Moving it.** On the Storage panel, or:
+
+```sh
+fnloom system store move <name> --to hub
+fnloom system store move <name> --to system
+fnloom system store move <name> --to external --engine postgres --url - --schema <schema>   # the URL on stdin
+```
+
+(`--url` also reads `FNLOOM_STORE_URL`; a URL on the command line can be seen by other programs on the machine.)
+While it moves, the system's work waits (each call up to two minutes). Runs still going get a minute to finish; if
+some are still going after that, the move waits for you to cancel them or keep waiting (on the panel, or
+`fnloom system store answer <name> cancel|wait`); `--cancel-runs` or `--keep-waiting` answers in advance. The old copy
+is kept as a backup until you delete it on the panel. A move that fails part-way changes nothing: the store stays
+where it was and the panel says why. The target must be empty, and a store with vectors needs a database that can
+hold them (pgvector on Postgres, SQL Server 2025); the move is refused up front otherwise.
+
+**Removing a system** asks whether to keep its store, and keeps it unless you say otherwise
+(`fnloom system uninstall <name> --delete-store` deletes it). A kept store is listed as a backup, and installing the
+same system (and instance) again with the same placement picks it up where it was. Deleting removes the hub's file or
+the system's store folder. An external database is never dropped by the hub: its tables stay in their schema, for
+you to drop when you want them gone.
+
+You can also install a system from a folder (`fnloom system install ./my-system`), a package zip made by
+`fnloom system pack`, or npm (`fnloom system install some-system@1.0.0`). `fnloom system new <name>` starts a new
+one from the template.
+
+### Where a system keeps its data
+
+Some systems keep a small database of their own (a store): schedule's timers, say. When you install one you choose
+where that store lives. Each instance of a system gets its own.
+
+| Choice | What it means |
+|---|---|
+| **With the system** (the default) | A SQLite file in the system's own data folder, on the machine it runs on. Fast, and nothing to set up. It goes if the system's folder is deleted. |
+| **On the hub** | A SQLite file in the hub's data folder (`<data>/stores/<system>/<instance>.db`), beside the hub's own data and in its backups. It stays if the system is removed or reinstalled. A system on another machine reaches it over the network. |
+| **External database** | A Postgres or SQL Server database you run, in a schema you name. You look after it and its backups; the hub never drops it. |
+
+In the app the install dialog, and the pairing page for a system that asks to pair, ask "Where should <system> keep
+its data?" with **With the system** picked. For an external database you give the engine, the connection URL
+(`postgres://user:password@host:5432/database`, `sqlserver://user:password@host:1433/database?encrypt=true`) and the
+schema. The hub keeps the connection sealed as a secret and never shows it again.
+
+From the command line:
+
+```sh
+fnloom system install <name> --store system            # the default
+fnloom system install <name> --store hub
+fnloom system install <name> --store external --store-engine postgres --store-url-env NOTES_DB --store-schema notes
+```
+
+`--store-url-env <VAR>` reads the connection URL from that environment variable. `--store-url <url>` works too, but
+it puts the database password in your shell history, and the command warns about it.
+
+Only some systems keep a store (database, for one, keeps none). For a system the hub already knows keeps none,
+`--store hub` or `--store external` is refused; for one the hub hasn't seen yet, the install says
+"<name> keeps no store of its own; --store was ignored" once the system connects.
+
+The base install leaves out the Postgres and SQL Server drivers, to stay small. When you put a store in one of them
+(at install, or by moving it there), the hub installs that database's driver (`pg`, or `tedious` and `tarn`) with npm
+into `<data>/store-drivers` (`FNLOOM_STORE_DRIVERS_DIR`), once, and the systems it starts load it from there. This
+needs the machine to reach the npm registry; if the install fails, the hub refuses the placement and says how to
+install the driver by hand. A system installed from a package zip brings its own drivers.
+
+A system whose store keeps vectors (for searching by meaning) needs an engine that can hold them: SQLite always
+can; Postgres needs the pgvector extension (`CREATE EXTENSION vector`), and SQL Server needs SQL Server 2025 or
+newer. The hub refuses an engine the system's store doesn't accept, and says why.
+
+**Admin › Systems › <name> › Storage** shows where the store lives and on what engine, its size, each table's row
+count, its state (preparing, migrating, ready, moving, or failed with the error), its migrations (applied with when,
+pending, and the one that failed), and the snapshots taken before migrations ran. While a store isn't ready the hub
+holds calls to the system for up to 2 minutes, and the panel says so.
+
+## One person, and a hub that had several
+
+fnloom is for one person: the account made at first start (the setup page, or `FNLOOM_ADMIN_EMAIL` and
+`FNLOOM_ADMIN_PASSWORD`) is the hub's **owner**, and the only one who signs in. People, groups, signing in through a
+company's provider (OpenID Connect) and sharing with chosen people come with fnloom Enterprise.
+
+A hub that already has other people (from before fnloom became one-person, or from an Enterprise license that ended)
+loses nothing when it starts this way:
+
+- Their accounts, chats, memories, saved fns, Vault entries and everything they made are kept as they are.
+- Only the owner signs in, until people are turned back on. Anyone else whose password is right is told the hub is for
+  one person. Their sign-ins end when the hub starts (and at once when an Enterprise license runs out while it runs):
+  their pages stop working and their hub MCPs run nothing. Sign-in through a provider is gone with the provider
+  settings (`FNLOOM_SSO_PROVIDERS` is read only by Enterprise).
+- The hub never names them to you or your agents: lists of people (and of groups) show only you.
+- The owner is kept from the first start (a hub from before keeps the account it would have picked: the first one
+  given a password). If the owner's account was turned off, the hub turns it back on at start, since nothing else could.
+- The hub logs `people.one-person` at start, and the admin area shows a banner saying how many other people the hub
+  keeps.
+- New rules can't name the other people or their groups (budgets, policies, sharing, context group rules); rules that
+  already name them stay, and keep their effect when Enterprise turns people back on.
+
+To have them back, install fnloom Enterprise with its license: they sign in again as before.
+
+## Updating and removing
+
+- Update: stop it (Ctrl+C), `npm install -g fnloom@latest`, start it again. Your data folder stays as it is.
+- Remove: `npm uninstall -g fnloom`, then delete the data folder (`~/.fnloom`, or `~/.harness` from before 0.8.0) if you don't want its data.

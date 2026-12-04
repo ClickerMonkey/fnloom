@@ -1,0 +1,37 @@
+{
+  "name": "fnloom-desktop",
+  "productName": "fnloom",
+  "private": true,
+  "version": "0.8.0",
+  "license": "Apache-2.0",
+  "description": "fnloom on the desktop: runs your own hub on this computer, or connects to one elsewhere.",
+  "author": "fnloom",
+  "homepage": "https://fnloom.com",
+  "main": "dist/main.js",
+  "scripts": {
+    "build:code": "node scripts/build-code.mjs",
+    "dev": "node scripts/build-code.mjs && node scripts/dev.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --root .",
+    "icons": "node scripts/icons.mjs",
+    "runtime": "node scripts/prepare-runtime.mjs",
+    "dist": "node scripts/dist.mjs",
+    "dist:win": "node scripts/dist.mjs --win",
+    "dist:mac": "node scripts/dist.mjs --mac",
+    "dist:linux": "node scripts/dist.mjs --linux",
+    "smoke": "node scripts/smoke.mjs",
+    "linux": "node scripts/linux-docker.mjs"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "typescript": "~5.9",
+    "vitest": "^5.1.0",
+    "zod": "^4.6.7"
+  }
+}

@@ -1,0 +1,442 @@
+/**
+ * The artifacts system over the link, with the SDK test kit and a scripted hub: artifacts kept as the person's
+ * records with their search text and check, edits that never fail silently, versions, diff and revert through the
+ * hub's history, the document and diagram ops, undo putting a record back, search with the matching section, files
+ * made once and kept as hub resources (found again by name), the widgets and web systems drawn on
+ * when they answer, and imports through the hub's Markdown form. Mermaid's check is faked here (its worker is tested in
+ * pipeline.test.ts).
+ */
+import { readFileSync } from 'node:fs';
+import { reject } from '@ayepi/core';
+import { Json, QualifiedName, ResourceRecord, SystemPackageManifest, mintId, type RunSettled } from '@fnloom/core';
+import { hub, manifestOf } from '@fnloom/sdk';
+import { testHub, type TestSystem } from '@fnloom/sdk/testing';
+import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { artifacts } from '../shared/index.ts';
+import { artifactsEnv } from './env.ts';
+import { bestSection, createArtifactsImpl, searchText } from './impl.ts';
+import { RunUploads } from './outputs.ts';
+import { toXlsx } from './sheet/index.ts';
+
+/** A matcher for text matching a pattern, typed as what it stands in for. */
+const matching = (pattern: RegExp): unknown => expect.stringMatching(pattern);
+
+const packageManifest = SystemPackageManifest.parse(JSON.parse(readFileSync(new URL('../system.json', import.meta.url), 'utf8')));
+artifactsEnv.set({ ARTIFACTS_USE_BROWSER: 'true' });
+
+type Kit = TestSystem<'artifacts', (typeof artifacts)['defs']>;
+let kit: Kit | undefined;
+afterEach(async () => { await kit?.stop(); kit = undefined; });
+
+const DOC = '# Plan\n\nShip the beta.\n\n## Goals\n\n- Fifty people by March.\n\n## Pricing\n\nThe price is ten dollars a month.\n';
+const FLOW = 'flowchart LR\n  A[Order] --> B[Ship]';
+const done = (result: Json): RunSettled => ({ status: 'done', result });
+/** A hub call's args, a kept content ref, and an artifact record's value, as far as the tests read them. */
+const Args = z.record(z.string(), z.unknown());
+const Content = z.object({ size: z.number() });
+const Stored = z.object({ text: z.string(), source: z.string() });
+
+/** What the scripted hub saw. */
+interface Seen {
+  calls: Array<{ fn: string; args: Json }>;
+  imports: number;
+  kept: Map<string, { size: number }>;
+}
+
+/** Serve the system with a scripted hub: versions from the kit's records, imports kept, widgets and the browser as given. */
+async function start(options: { browser?: 'svg' | 'absent' | 'fails'; widgets?: boolean; xlsx?: Uint8Array } = {}): Promise<{ kit: Kit; seen: Seen }> {
+  const xlsx = options.xlsx;
+  const uploads = new RunUploads('.harness-test/artifacts');
+  const mermaid = { check: (source: string) => Promise.resolve(source.includes('-->') && !source.trim().endsWith('-->') ? { ok: true as const, type: 'flowchart-v2' } : { ok: false as const, message: 'Parse error on line 2: oops', line: 2 }) };
+  kit = await testHub(artifacts, createArtifactsImpl({ settings: artifactsEnv.parse(), mermaid, uploads }), { serve: { files: uploads.factory } });
+  const running = kit;
+  const seen: Seen = { calls: [], imports: 0, kept: new Map() };
+  running.hub.onResource = (read) => {
+    const kept = seen.kept.get(read.uri);
+    if (kept !== undefined) { return Promise.resolve({ stat: { uri: read.uri, name: 'kept', type: 'file', size: kept.size, version: 'v1' } }); }
+    if (read.uri === 'hub://resources/uploads/notes.md') {
+      return Promise.resolve({ stat: { uri: read.uri, name: 'notes.md', type: 'file', mime: 'text/markdown', version: 'v1' }, text: { inline: '# Notes\n\nImported.' } });
+    }
+    if (read.uri === 'hub://resources/uploads/budget.csv') {
+      return Promise.resolve({ stat: { uri: read.uri, name: 'budget.csv', type: 'file', mime: 'text/csv', version: 'v1' }, text: { inline: 'Item,Cost\nRent,1200\nFood,450\n' } });
+    }
+    if (read.uri === 'hub://resources/uploads/app.html') {
+      return Promise.resolve({ stat: { uri: read.uri, name: 'app.html', type: 'file', mime: 'text/html', version: 'v1' }, text: { inline: '<!doctype html><title>App</title><p id="x">Hi</p>' } });
+    }
+    if (read.uri === 'hub://resources/uploads/book.xlsx' && xlsx !== undefined) {
+      return Promise.resolve({ stat: { uri: read.uri, name: 'book.xlsx', type: 'file', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', version: 'v1' }, bytes: running.hub.put(xlsx, 'application/octet-stream') });
+    }
+    if (read.uri === 'hub://resources/uploads/plan.docx') {
+      return Promise.resolve({ stat: { uri: read.uri, name: 'plan.docx', type: 'file', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', version: 'v1' } });
+    }
+    return Promise.reject(reject(404, 'NOT_FOUND', 'no such resource'));
+  };
+  running.hub.onCall = async (call) => {
+    seen.calls.push({ fn: call.fn, args: call.args });
+    await running.hub.peer().call('child', { parent: call.parent, key: call.key, run: mintId('run') });
+    const args = Args.parse(call.args);
+    if (call.fn === hub.fns.record_versions.name) {
+      const items = running.hub.data.versions.filter((version) => version.record === args['id']).reverse();
+      return done(Json.parse({ items }));
+    }
+    if (call.fn === hub.fns.resource_import.name) {
+      seen.imports += 1;
+      const uri = `hub://resources/${z.string().parse(args['path'])}/${encodeURIComponent(z.string().parse(args['name']))}`;
+      const content = Content.parse(args['content']);
+      seen.kept.set(uri, { size: content.size });
+      const record = ResourceRecord.parse({ uri, system: 'hub', stat: { uri, name: z.string().parse(args['name']), type: 'file', size: content.size, version: 'h' }, links: [], seenAt: 1 });
+      return done(Json.parse(record));
+    }
+    if (call.fn === hub.fns.resource_read.name) {
+      return done(Json.parse({ uri: args['uri'], form: 'markdown', text: '# Plan\n\nFrom Word.\n\n![x](image1.png)', offset: 0, total: 30, truncated: false, forms: ['markdown'], offers: [] }));
+    }
+    if (call.fn === 'widgets/draw') {
+      if (options.widgets !== true) { return { status: 'failed', error: { class: 'caller', message: 'widgets/draw is not available: its system is not connected', code: 'UNAVAILABLE' } }; }
+      return done({ title: 'Sales', svg: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200"/></svg>', width: 400, height: 200, readAt: 1_700_000_000_000 });
+    }
+    if (call.fn === 'web/render') {
+      if (options.browser === 'svg' && args['format'] !== 'svg') { return done({ format: z.string().parse(args['format']), data: Buffer.from('drawn page').toString('base64'), width: 1024, height: 900, console: ['Uncaught ReferenceError: x is not defined'] }); }
+      if (options.browser === 'svg') { return done({ format: 'svg', data: '<svg viewBox="0 0 120 60"><text>B</text></svg>', width: 120, height: 60, console: [] }); }
+      if (options.browser === 'fails') { return { status: 'failed', error: { class: 'retry', message: 'The page took too long.' } }; }
+      return { status: 'failed', error: { class: 'caller', message: 'web/render is not found', code: 'FN_NOT_FOUND' } };
+    }
+    return running.hub.fns.settle(call) ?? done(null);
+  };
+  return { kit: running, seen };
+}
+
+describe('artifacts', () => {
+  it('is named as system.json says and declares its record type, groups and page', async () => {
+    expect(artifacts.name).toBe(packageManifest.name);
+    const manifest = await manifestOf(artifacts, { version: '0.1.0' });
+    expect(manifest.types.find((type) => type.name === 'Artifact')?.records).toMatchObject({ shape: 'table', owner: 'person', search: { text: ['title', 'about', 'text'], embed: true } });
+    expect(manifest.groups?.map((group) => group.name)).toEqual(['artifacts', 'documents', 'diagrams', 'sheets', 'decks', 'pages']);
+    expect(manifest.fns.map((fn) => fn.name)).toContain('doc_replace_section');
+  });
+
+  it('creates a document as the person\'s record with its text and check, and undo removes it', async () => {
+    const { kit: running } = await start();
+    const { result } = await running.call('create', { kind: 'document', title: ' Launch plan ', source: DOC, tags: ['Work', 'work'] });
+    expect(result.artifact).toMatchObject({ kind: 'document', title: 'Launch plan', version: 1, tags: ['work'], errors: 0, size: DOC.length });
+    expect(result.check.ok).toBe(true);
+    const [record] = running.records('Artifact');
+    expect(Stored.parse(record?.value).text).toContain('ten dollars');
+    const run = await running.run('create', { kind: 'diagram', title: 'Bad', source: 'flowchart TD\n A -->' });
+    expect(run.outcome).toMatchObject({ status: 'done' });
+    expect(running.records('Artifact')).toHaveLength(2);
+    if (run.outcome.status === 'done') { expect(run.outcome.result).toMatchObject({ check: { ok: false, errors: 1, problems: [{ line: 2 }] } }); }
+  });
+
+  it('refuses a source over the size limit', async () => {
+    artifactsEnv.set({ ARTIFACTS_MAX_SOURCE: '1000' });
+    try {
+      const { kit: running } = await start();
+      const run = await running.run('create', { kind: 'document', title: 'Big', source: 'x'.repeat(1001) });
+      expect(run.outcome).toMatchObject({ status: 'invalid-input' });
+    } finally {
+      artifactsEnv.set({ ARTIFACTS_MAX_SOURCE: '1000000' });
+    }
+  });
+
+  it('reads in windows and earlier versions, edits without failing silently, and diffs and reverts through the history', async () => {
+    const { kit: running } = await start();
+    const id = (await running.call('create', { kind: 'document', title: 'Plan', source: DOC })).result.artifact.id;
+    const read = await running.call('read', { id, offset: 3, limit: 1 });
+    expect(read.result).toMatchObject({ source: 'Ship the beta.', from: 3, to: 3, more: true, version: 1 });
+    const edited = await running.call('edit', { id, edits: [{ find: 'ten dollars', replace: 'twelve dollars' }], expect: 1 });
+    expect(edited.result).toMatchObject({ artifact: { version: 2 }, replaced: [1] });
+    const missing = await running.run('edit', { id, edits: [{ find: 'no such text', replace: 'x' }] });
+    expect(missing.outcome).toMatchObject({ status: 'invalid-input' });
+    const stale = await running.run('edit', { id, edits: [{ find: 'Ship', replace: 'Send' }], expect: 1 });
+    expect(stale.outcome).toMatchObject({ status: 'invalid-input' });
+    const old = await running.call('read', { id, version: 1 });
+    expect(old.result.source).toContain('ten dollars');
+    expect((await running.run('read', { id, version: 9 })).outcome).toMatchObject({ status: 'invalid-input' });
+    const versions = await running.call('versions', { id });
+    expect(versions.result.items.map((item) => item.version)).toEqual([2, 1]);
+    const diff = await running.call('diff', { id, from: 1 });
+    expect(diff.result).toMatchObject({ added: 1, removed: 1 });
+    expect(diff.result.diff).toContain('+The price is twelve dollars a month.');
+    const reverted = await running.call('revert', { id, version: 1 });
+    expect(reverted.result.artifact.version).toBe(3);
+    expect(Stored.parse(running.records('Artifact')[0]?.value).source).toBe(DOC);
+  });
+
+  it('changes documents by section key, and refuses document ops on a diagram', async () => {
+    const { kit: running } = await start();
+    const id = (await running.call('create', { kind: 'document', title: 'Plan', source: DOC })).result.artifact.id;
+    const shape = await running.call('doc_outline', { id });
+    expect(shape.result.sections.map((section) => section.key)).toEqual(['Plan', 'Plan > Goals', 'Plan > Pricing']);
+    const section = await running.call('doc_read_section', { id, section: 'Plan > Pricing' });
+    expect(section.result.markdown).toBe('## Pricing\n\nThe price is ten dollars a month.');
+    await running.call('doc_replace_section', { id, section: 'Goals', markdown: '- Eighty people by April.' });
+    await running.call('doc_insert', { id, after: 'end', markdown: '## Risks\n\nLate supplier.' });
+    const moved = await running.call('doc_move_section', { id, section: 'Plan > Pricing', after: 'Plan > Risks' });
+    expect(moved.result.artifact.version).toBe(4);
+    const source = Stored.parse(running.records('Artifact')[0]?.value).source;
+    expect(source.indexOf('## Risks')).toBeLessThan(source.indexOf('## Pricing'));
+    expect(source).toContain('Eighty people');
+    expect((await running.run('doc_replace_section', { id, section: 'Nope', markdown: 'x' })).outcome).toMatchObject({ status: 'invalid-input', invalid: { problems: [{ path: 'section' }] } });
+    expect((await running.run('doc_read_section', { id, section: 'Nope' })).outcome).toMatchObject({ status: 'invalid-input' });
+    const diagram = (await running.call('create', { kind: 'diagram', title: 'Flow', source: FLOW })).result.artifact.id;
+    expect((await running.run('doc_outline', { id: diagram })).outcome).toMatchObject({ status: 'invalid-input' });
+    expect((await running.run('doc_insert', { id: diagram, after: 'end', markdown: 'x' })).outcome).toMatchObject({ status: 'invalid-input' });
+    const outlined = await running.call('diagram_outline', { id: diagram });
+    expect(outlined.result).toMatchObject({ type: 'flowchart', nodes: [{ id: 'A', label: 'Order' }, { id: 'B', label: 'Ship' }] });
+    expect((await running.run('diagram_outline', { id })).outcome).toMatchObject({ status: 'invalid-input' });
+    expect((await running.run('read', { id: 'nope' })).outcome).toMatchObject({ status: 'invalid-input' });
+    expect((await running.run('read', { id: 'rec_00000000000000000000000000' })).outcome).toMatchObject({ status: 'invalid-input' });
+  });
+
+  it('lists, searches with the matching section, checks, rewrites and removes, and undo puts it back', async () => {
+    const { kit: running } = await start();
+    const id = (await running.call('create', { kind: 'document', title: 'Plan', source: DOC, tags: ['work'] })).result.artifact.id;
+    await running.call('create', { kind: 'diagram', title: 'Flow', source: FLOW });
+    expect((await running.call('list', { kind: 'diagram' })).result.items.map((item) => item.title)).toEqual(['Flow']);
+    expect((await running.call('list', { tag: 'work' })).result.items.map((item) => item.title)).toEqual(['Plan']);
+    const hits = await running.call('search', { query: 'price dollars' });
+    expect(hits.result.hits[0]).toMatchObject({ artifact: { title: 'Plan' }, section: 'Plan > Pricing' });
+    expect(hits.result.hits[0]?.snippet).toContain('price');
+    expect((await running.call('check', { id })).result.ok).toBe(true);
+    const rewritten = await running.run('rewrite', { id, source: '# New\n', title: 'New plan', about: 'Short.', tags: ['Home'] });
+    expect(rewritten.outcome).toMatchObject({ status: 'done', result: { artifact: { title: 'New plan', tags: ['home'], version: 2 } } });
+    const removed = await running.run('remove', { id });
+    expect(removed.outcome).toMatchObject({ status: 'done', result: { removed: true, title: 'New plan' } });
+    expect(running.records('Artifact').map((record) => record.title)).toEqual(['Flow']);
+    if (removed.outcome.status === 'done' && removed.outcome.undo !== undefined) {
+      const undone = await running.hub.peer().call('undo', { run: running.hub.runInfo(QualifiedName.parse('artifacts/remove')), fn: 'remove', kind: 'native', payload: removed.outcome.undo });
+      expect(undone).toMatchObject({ status: 'undone' });
+      expect(running.records('Artifact')).toHaveLength(2);
+    }
+  });
+
+  it('exports a document once, keeps it as a hub resource, finds it again by name, and draws without the widgets system', async () => {
+    const { kit: running, seen } = await start();
+    const id = (await running.call('create', { kind: 'document', title: 'Plan', source: DOC })).result.artifact.id;
+    const pdf = await running.call('export', { id, format: 'pdf' });
+    expect(pdf.result).toMatchObject({ mime: 'application/pdf', format: 'pdf', name: matching(/^plan-[0-9a-f]{12}\.pdf$/) });
+    expect(pdf.result.uri).toContain(`hub://resources/artifacts/${id}/`);
+    expect(seen.calls.find((call) => call.fn === hub.fns.resource_import.name)?.args).toMatchObject({ path: `artifacts/${id}` });
+    const again = await running.call('export', { id, format: 'pdf' });
+    expect(again.result.uri).toBe(pdf.result.uri);
+    expect(seen.imports).toBe(1);
+    expect((await running.run('export', { id, format: 'svg' })).outcome).toMatchObject({ status: 'invalid-input', invalid: { problems: [{ path: 'format' }] } });
+    const docx = await running.call('export', { id, format: 'docx' });
+    expect(docx.result.mime).toMatch(/wordprocessingml/);
+    const withWidget = (await running.call('create', { kind: 'document', title: 'Sales', source: '# Sales\n\n```widget\n{"widget": "widgets/sales"}\n```\n' })).result.artifact.id;
+    const html = await running.call('export', { id: withWidget, format: 'html' });
+    expect(html.result.size).toBeGreaterThan(0);
+    // a document with a widget is made again every time: its data is read now
+    await running.call('export', { id: withWidget, format: 'html' });
+    expect(seen.imports).toBe(4);
+  });
+
+  it('renders a page for the model to look at with hub/resource_send', async () => {
+    const { kit: running } = await start({ widgets: true });
+    const id = (await running.call('create', { kind: 'document', title: 'Plan', source: `${DOC}\n\`\`\`widget\n{"widget": "widgets/sales"}\n\`\`\`\n` })).result.artifact.id;
+    const drawn = await running.run('render', { id, page: 3, width: 600 });
+    expect(drawn.outcome).toMatchObject({ status: 'done', result: { pages: 1, images: [{ page: 1, width: 600 }] } });
+    if (drawn.outcome.status === 'done') { expect(JSON.stringify(drawn.outcome.result)).toMatch(/hub\/resource_send/); }
+    if (drawn.outcome.status === 'done') { expect(drawn.outcome.expose).toContainEqual(expect.objectContaining({ fn: 'hub/resource_send' })); }
+    expect(drawn.hubCalls.calls.map((call) => call.fn)).toContain('widgets/draw');
+  });
+
+  it('draws diagrams with the browser when it answers, without it otherwise, and says which types need it', async () => {
+    const browser = await start({ browser: 'svg' });
+    const flow = (await browser.kit.call('create', { kind: 'diagram', title: 'Flow', source: FLOW })).result.artifact.id;
+    const svg = await browser.kit.call('export', { id: flow, format: 'svg' });
+    expect(svg.result.mime).toBe('image/svg+xml');
+    expect(browser.seen.calls.find((call) => call.fn === 'web/render')?.args).toMatchObject({ scripts: ['mermaid'], format: 'svg' });
+    await browser.kit.stop();
+    const absent = await start({ browser: 'fails' });
+    const pie = (await absent.kit.call('create', { kind: 'diagram', title: 'Pie', source: 'pie title P\n "a" : 1 --> x' })).result.artifact.id;
+    const failed = await absent.kit.run('export', { id: pie, format: 'png' });
+    expect(failed.outcome).toMatchObject({ status: 'failed', error: { message: matching(/couldn't draw the diagram/) } });
+    const flowAgain = (await absent.kit.call('create', { kind: 'diagram', title: 'Flow', source: FLOW })).result.artifact.id;
+    expect((await absent.kit.call('export', { id: flowAgain, format: 'png' })).result.mime).toBe('image/png');
+  });
+
+  it('imports Markdown as it is and Word through the hub\'s Markdown form, saying what was lost', async () => {
+    const { kit: running } = await start();
+    const md = await running.call('import', { uri: 'hub://resources/uploads/notes.md' });
+    expect(md.result).toMatchObject({ artifact: { title: 'notes', kind: 'document' }, lost: [] });
+    const word = await running.call('import', { uri: 'hub://resources/uploads/plan.docx', title: 'Plan' });
+    expect(word.result.artifact.title).toBe('Plan');
+    expect(word.result.lost.join(' ')).toMatch(/layout.*Pictures inside the file/s);
+    expect((await running.run('import', { uri: 'hub://resources/uploads/plan.docx', kind: 'diagram' })).outcome).toMatchObject({ status: 'invalid-input' });
+    expect((await running.run('import', { uri: 'hub://resources/uploads/none.md' })).outcome).toMatchObject({ status: 'invalid-input' });
+    expect((await running.run('import', { uri: 'not a uri' })).outcome).toMatchObject({ status: 'invalid-input' });
+  });
+});
+
+const DECK = '---\ntitle: Launch\n---\n\n# Launch\n\nThe plan\n\n---\n\n# Goals\n\n- Fifty people\n';
+const PAGE = '<!doctype html>\n<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Tip</title></head>\n<body><h1 id="title">Tip</h1><p id="total">0</p>\n<script>document.getElementById("total").textContent = "18";</script></body></html>\n';
+
+describe('artifacts: sheets, decks, pages and sharing', () => {
+  it('makes a sheet, changes it by range, checks errors by cell, reads grids, and exports xlsx, csv and png', async () => {
+    const { kit: running } = await start({ widgets: true });
+    const made = await running.call('create', { kind: 'sheet', title: 'Budget', source: '' });
+    const id = made.result.artifact.id;
+    expect(made.result.check).toMatchObject({ ok: true, warnings: 1 });
+    const set = await running.call('sheet_set', { id, range: 'A1', values: [['Item', 'Cost', 'Share'], ['Rent', 1200, '=B2/B$4'], ['Food', 450, null], ['Total', '=SUM(B2:B3)', null]] });
+    expect(set.result).toMatchObject({ changed: 10, check: { ok: true } });
+    const filled = await running.call('sheet_fill', { id, from: 'C2', to: 'C2:C3' });
+    expect(filled.result.changed).toBe(1);
+    const both = await running.call('sheet_read', { id, show: 'both' });
+    expect(both.result.grid).toContain('=SUM(B2:B3) → 1650');
+    expect(both.result).toMatchObject({ sheet: 'Sheet1', range: 'A1:C4' });
+    const broken = await running.call('sheet_set', { id, range: 'D1', values: [['=1/0']] });
+    expect(broken.result.check).toMatchObject({ ok: false, errors: 1, problems: [{ where: 'Sheet1!D1', message: matching(/divides by zero/) }] });
+    await running.call('sheet_clear', { id, range: 'D1' });
+    await running.call('sheet_format', { id, range: 'B2:B4', format: '$#,##0.00', bold: true, width: 120 });
+    expect((await running.run('sheet_format', { id, range: 'B2' })).outcome).toMatchObject({ status: 'invalid-input' });
+    const rows = await running.call('sheet_rows', { id, action: 'insert', at: 3 });
+    expect(rows.result.note).toContain('Inserted 1 row');
+    await running.call('sheet_rows', { id, action: 'delete', at: 3 });
+    await running.call('sheet_cols', { id, action: 'insert', at: 'C' });
+    await running.call('sheet_cols', { id, action: 'delete', at: 'C' });
+    expect((await running.run('sheet_cols', { id, action: 'insert', at: '9' })).outcome).toMatchObject({ status: 'invalid-input', invalid: { problems: [{ path: 'at' }] } });
+    await running.call('sheet_sheets', { id, action: 'rename', name: 'Sheet1', to: 'Budget' });
+    await running.call('sheet_sheets', { id, action: 'add', name: 'Notes' });
+    await running.call('sheet_sheets', { id, action: 'freeze', name: 'Budget', rows: 1 });
+    expect((await running.run('sheet_sheets', { id, action: 'add' })).outcome).toMatchObject({ status: 'invalid-input' });
+    expect((await running.run('sheet_sheets', { id, action: 'rename', name: 'Budget' })).outcome).toMatchObject({ status: 'invalid-input' });
+    await running.call('sheet_sheets', { id, action: 'remove', name: 'Notes' });
+    expect((await running.run('sheet_sheets', { id, action: 'remove' })).outcome).toMatchObject({ status: 'invalid-input' });
+    await running.call('sheet_name', { id, name: 'Total', ref: 'Budget!B4' });
+    await running.call('sheet_sort', { id, range: 'A1:C3', by: [{ column: 'B' }] });
+    await running.call('sheet_chart', { id, title: 'Costs', range: 'A1:B3', type: 'pie' });
+    expect((await running.run('sheet_chart', { id, title: 'X' })).outcome).toMatchObject({ status: 'invalid-input' });
+    const outline = await running.call('sheet_outline', { id });
+    expect(outline.result.sheets[0]).toMatchObject({ name: 'Budget', used: 'A1:C4', charts: [{ title: 'Costs', type: 'pie' }], frozen: { rows: 1 } });
+    expect(outline.result.names).toEqual([{ name: 'Total', ref: 'Budget!$B$4' }]);
+    const checked = await running.call('sheet_check', { id, assertions: [{ cell: 'Budget!B4', equals: 1650 }, { cell: 'C2', between: [0, 0.5] }] });
+    expect(checked.result.assertions.map((each) => each.ok)).toEqual([true, true]);
+    const table = await running.call('sheet_table', { id, range: 'Budget!A1:B3' });
+    expect(table.result.rows).toEqual([['Food', 450], ['Rent', 1200]]);
+    expect((await running.run('sheet_table', { id, range: 'zz' })).outcome).toMatchObject({ status: 'invalid-input' });
+    for (const format of ['xlsx', 'csv', 'json', 'png'] as const) {
+      const file = await running.call('export', { id, format });
+      expect(file.result.format).toBe(format);
+    }
+    const drawn = await running.call('render', { id, range: 'A1:B2' });
+    expect(drawn.result.images[0]?.width).toBe(1024);
+    expect((await running.run('sheet_set', { id, range: 'A1:B2', values: [[1]] })).outcome).toMatchObject({ status: 'invalid-input', invalid: { problems: [{ path: 'range' }] } });
+    const doc = (await running.call('create', { kind: 'document', title: 'D', source: '# D' })).result.artifact.id;
+    expect((await running.run('sheet_read', { id: doc })).outcome).toMatchObject({ status: 'invalid-input' });
+    expect((await running.run('sheet_set', { id: doc, range: 'A1', values: [[1]] })).outcome).toMatchObject({ status: 'invalid-input', invalid: { problems: [{ path: 'id' }] } });
+    const bad = (await running.call('create', { kind: 'sheet', title: 'Bad', source: '{oops' })).result;
+    expect(bad.check.ok).toBe(false);
+    expect((await running.run('sheet_set', { id: bad.artifact.id, range: 'A1', values: [[1]] })).outcome).toMatchObject({ status: 'invalid-input', invalid: { problems: [{ path: 'id', message: matching(/doesn't read/) }] } });
+    expect((await running.run('sheet_outline', { id: bad.artifact.id })).outcome).toMatchObject({ status: 'invalid-input' });
+  });
+
+  it('imports CSV and XLSX as sheets and HTML as a page', async () => {
+    const xlsx = toXlsx({ sheets: [{ name: 'Q1', cells: { A1: 'n', A2: 2, A3: '=A2*2' } }] });
+    const { kit: running } = await start({ xlsx });
+    const csv = await running.call('import', { uri: 'hub://resources/uploads/budget.csv' });
+    expect(csv.result.artifact).toMatchObject({ kind: 'sheet', title: 'budget' });
+    const book = await running.call('import', { uri: 'hub://resources/uploads/book.xlsx' });
+    expect(book.result.lost[0]).toContain('Charts');
+    expect((await running.call('sheet_read', { id: book.result.artifact.id, range: 'A3', show: 'both' })).result.grid).toContain('=A2*2 → 4');
+    const page = await running.call('import', { uri: 'hub://resources/uploads/app.html' });
+    expect(page.result.artifact.kind).toBe('page');
+    expect((await running.run('import', { uri: 'hub://resources/uploads/plan.docx', kind: 'sheet' })).outcome).toMatchObject({ status: 'invalid-input' });
+    expect((await running.run('import', { uri: 'hub://resources/uploads/plan.docx', kind: 'page' })).outcome).toMatchObject({ status: 'invalid-input' });
+  });
+
+  it('changes a deck by slide id and exports it', async () => {
+    const { kit: running } = await start();
+    const id = (await running.call('create', { kind: 'deck', title: 'Launch', source: DECK })).result.artifact.id;
+    const outline = await running.call('deck_outline', { id });
+    expect(outline.result.slides.map((slide) => slide.id)).toEqual(['launch', 'goals']);
+    expect(Stored.parse(running.records('Artifact')[0]?.value).source).toContain('<!-- slide: goals -->');
+    const read = await running.call('deck_read_slide', { id, slide: 'goals' });
+    expect(read.result.markdown).toContain('Fifty people');
+    await running.call('deck_replace_slide', { id, slide: 'goals', markdown: '# Goals\n\n- Eighty people', layout: 'content' });
+    const inserted = await running.call('deck_insert_slide', { id, after: 'end', markdown: '# Risks\n\n- Late', slide: 'risks' });
+    expect(inserted.result.slide).toBe('risks');
+    await running.call('deck_move_slide', { id, slide: 'risks', after: 'launch' });
+    await running.call('deck_notes', { id, slide: 'risks', notes: 'Say it calmly.' });
+    await running.call('deck_style', { id, theme: 'dark' });
+    await running.call('deck_remove_slide', { id, slide: 'risks' });
+    expect((await running.run('deck_read_slide', { id, slide: 'nope' })).outcome).toMatchObject({ status: 'invalid-input', invalid: { problems: [{ path: 'slide' }] } });
+    expect((await running.run('deck_move_slide', { id, slide: 'nope', after: 'end' })).outcome).toMatchObject({ status: 'invalid-input', invalid: { problems: [{ path: 'slide' }] } });
+    for (const format of ['pdf', 'pptx', 'html', 'md', 'png'] as const) {
+      expect((await running.call('export', { id, format })).result.format).toBe(format);
+    }
+    expect((await running.call('render', { id, page: 2 })).result.pages).toBe(2);
+  });
+
+  it('edits a page by selector, draws it with the web system, and says plainly when the web system is missing', async () => {
+    const web = await start({ browser: 'svg' });
+    const id = (await web.kit.call('create', { kind: 'page', title: 'Tip', source: PAGE })).result.artifact.id;
+    const outline = await web.kit.call('page_outline', { id });
+    expect(outline.result.elements.map((element) => element.id)).toContain('total');
+    const read = await web.kit.call('page_read', { id, selector: '#total' });
+    expect(read.result.matches[0]?.html).toBe('<p id="total">0</p>');
+    const edited = await web.kit.call('page_edit', { id, selector: '#title', action: 'inner', html: 'Tips' });
+    expect(edited.result.changed).toBe(1);
+    expect((await web.kit.run('page_edit', { id, selector: 'p, h1', action: 'remove' })).outcome).toMatchObject({ status: 'invalid-input', invalid: { problems: [{ path: 'selector' }] } });
+    expect((await web.kit.run('page_read', { id, selector: '[[' })).outcome).toMatchObject({ status: 'invalid-input' });
+    const drawn = await web.kit.call('render', { id });
+    expect(drawn.result.note).toContain('console');
+    expect(web.seen.calls.find((call) => call.fn === 'web/render' && JSON.stringify(call.args).includes('Content-Security-Policy'))).toBeDefined();
+    expect((await web.kit.call('export', { id, format: 'pdf' })).result.mime).toBe('application/pdf');
+    expect((await web.kit.call('export', { id, format: 'html' })).result.mime).toBe('text/html');
+    await web.kit.stop();
+    const none = await start();
+    const other = (await none.kit.call('create', { kind: 'page', title: 'Tip', source: PAGE })).result.artifact.id;
+    const failed = await none.kit.run('render', { id: other });
+    expect(failed.outcome).toMatchObject({ status: 'failed', error: { message: matching(/needs the web system/) } });
+    await none.kit.stop();
+    const fails = await start({ browser: 'fails' });
+    const third = (await fails.kit.call('create', { kind: 'page', title: 'Tip', source: PAGE })).result.artifact.id;
+    expect((await fails.kit.run('export', { id: third, format: 'png' })).outcome).toMatchObject({ status: 'failed' });
+  });
+
+  it('shares a copy into the shared library, updates it on sharing again, copies it back, and only the sharer unshares', async () => {
+    const { kit: running } = await start();
+    const id = (await running.call('create', { kind: 'document', title: 'Plan', source: DOC })).result.artifact.id;
+    const shared = await running.call('share', { id });
+    expect(shared.result).toMatchObject({ updated: false, shared: { title: 'Plan', shared: { from: id } } });
+    const sharedId = shared.result.shared.id;
+    await running.call('edit', { id, edits: [{ find: 'ten dollars', replace: 'nine dollars' }] });
+    expect((await running.call('share', { id })).result).toMatchObject({ updated: true, shared: { id: sharedId } });
+    expect(running.records('SharedArtifact')).toHaveLength(1);
+    expect((await running.call('list', { library: 'shared' })).result.items.map((item) => item.id)).toEqual([sharedId]);
+    expect((await running.call('search', { query: 'dollars', library: 'shared' })).result.hits).toHaveLength(1);
+    expect((await running.call('read', { id: sharedId })).result.source).toContain('nine dollars');
+    expect((await running.run('read', { id: sharedId, version: 1 })).outcome).toMatchObject({ status: 'invalid-input' });
+    expect((await running.run('edit', { id: sharedId, edits: [{ find: 'Plan', replace: 'X' }] })).outcome).toMatchObject({ status: 'invalid-input', invalid: { problems: [{ message: matching(/artifacts\/copy/) }] } });
+    expect((await running.call('export', { id: sharedId, format: 'md' })).result.format).toBe('md');
+    const copy = await running.call('copy', { id: sharedId, title: 'My plan' });
+    expect(copy.result.artifact).toMatchObject({ title: 'My plan', about: matching(/Copied from the shared "Plan"/) });
+    expect((await running.call('copy', { id })).result.artifact.about).toMatch(/Copied from "Plan"/);
+    const unshared = await running.run('unshare', { id });
+    expect(unshared.outcome).toMatchObject({ status: 'done', result: { removed: true, title: 'Plan' } });
+    expect(running.records('SharedArtifact')).toHaveLength(0);
+    if (unshared.outcome.status === 'done' && unshared.outcome.undo !== undefined) {
+      const undone = await running.hub.peer().call('undo', { run: running.hub.runInfo(QualifiedName.parse('artifacts/unshare')), fn: 'unshare', kind: 'native', payload: unshared.outcome.undo });
+      expect(undone).toMatchObject({ status: 'undone' });
+      expect(running.records('SharedArtifact')).toHaveLength(1);
+    }
+    expect((await running.run('unshare', { id: 'rec_00000000000000000000000000' })).outcome).toMatchObject({ status: 'invalid-input' });
+    expect((await running.run('unshare', { id: 'nope' })).outcome).toMatchObject({ status: 'invalid-input' });
+    expect((await running.run('share', { id: sharedId })).outcome).toMatchObject({ status: 'invalid-input' });
+  });
+});
+
+describe('search text and sections', () => {
+  it('reads a document without markup, a diagram by its labels, and finds the best section', () => {
+    expect(searchText('document', '# Title\n\n**Bold** words\n\n```widget\n{"widget": "widgets/sales"}\n```')).toContain('widgets/sales');
+    expect(searchText('diagram', FLOW)).toContain('Order');
+    expect(searchText('sheet', 'raw')).toBe('raw');
+    expect(searchText('sheet', '{"sheets": [{"name": "S", "cells": {"A1": "Rent"}}]}')).toContain('Rent');
+    expect(searchText('deck', '# One\n\nWords')).toContain('Words');
+    expect(searchText('page', '<title>T</title><p>Hello</p>')).toContain('Hello');
+    expect(bestSection(DOC, 'goals people')).toMatchObject({ section: 'Plan > Goals' });
+    expect(bestSection('no headings here', 'zzz').section).toBeUndefined();
+  });
+});

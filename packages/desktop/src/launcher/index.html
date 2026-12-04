@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:;">
+  <title>fnloom</title>
+  <link rel="stylesheet" href="launcher.css">
+</head>
+<body>
+  <main class="page">
+    <header class="brand">
+      <img src="mark.svg" alt="" width="44" height="44">
+      <div>
+        <h1>fnloom</h1>
+        <p class="lede">Open your own hub on this computer, or connect to one somewhere else.</p>
+      </div>
+    </header>
+
+    <p id="notice" class="notice" role="alert" hidden></p>
+
+    <section id="first-run" class="card" aria-labelledby="first-run-title" hidden>
+      <div class="card-head"><h2 id="first-run-title">Where should fnloom work?</h2></div>
+      <p class="hint">Your hub reads and saves files in this folder. You can change it later on this page.</p>
+      <p class="folder"><code id="first-run-folder"></code></p>
+      <div class="actions">
+        <button id="first-run-use" class="primary" type="button">Use this</button>
+        <button id="first-run-choose" type="button">Choose folder…</button>
+        <button id="first-run-cancel" type="button" class="link">Not now</button>
+      </div>
+    </section>
+
+    <section id="first-run-background" class="card ask" aria-labelledby="ask-background-title" hidden>
+      <h2 id="ask-background-title">Keep fnloom running in the background?</h2>
+      <p class="hint">Your hub keeps running after you close fnloom and starts when you sign in to this computer, so your phone can use it whenever this computer is on. You can change this later here or in the tray menu.</p>
+      <label class="check"><input id="ask-background" type="checkbox" checked> Keep fnloom running in the background</label>
+      <div class="actions"><button id="ask-background-continue" class="primary" type="button">Continue</button></div>
+    </section>
+
+    <section id="local-card" class="card" aria-labelledby="local-title">
+      <div class="card-head">
+        <h2 id="local-title">This computer</h2>
+        <span id="local-status" class="pill" data-tone="idle">Stopped</span>
+      </div>
+      <p class="hint">Runs your own hub here. Your chats, context and keys stay on this computer, and your phone can use it too.</p>
+      <div class="actions">
+        <button id="open-local" class="primary" type="button">Open</button>
+        <button id="toggle-local" type="button">Start</button>
+        <button id="restart-local" type="button" hidden>Restart</button>
+      </div>
+      <div id="local-problem" class="problem" hidden>
+        <p id="local-problem-text"></p>
+        <pre id="local-recent"></pre>
+        <button id="show-log" type="button" class="link">Show the hub's log</button>
+      </div>
+      <dl class="facts">
+        <div>
+          <dt>Folder it works in</dt>
+          <dd><code id="root-path"></code>
+            <span class="inline-actions">
+              <button type="button" class="link" data-folder="root" data-do="choose">Change</button>
+              <button type="button" class="link" data-folder="root" data-do="open">Show</button>
+              <button type="button" class="link" data-folder="root" data-do="reset" id="reset-root" hidden>Use the default</button>
+            </span>
+          </dd>
+        </div>
+        <div>
+          <dt>Where it keeps its data</dt>
+          <dd><code id="data-path"></code>
+            <span class="inline-actions">
+              <button type="button" class="link" data-folder="data" data-do="choose">Change</button>
+              <button type="button" class="link" data-folder="data" data-do="open">Show</button>
+              <button type="button" class="link" data-folder="data" data-do="reset" id="reset-data" hidden>Use the default</button>
+            </span>
+          </dd>
+        </div>
+      </dl>
+      <label class="check"><input id="network" type="checkbox"> Phones and other computers on this network can use it</label>
+      <div id="background-choice" hidden>
+        <label class="check"><input id="background" type="checkbox"> Keep my hub running in the background</label>
+        <p class="hint small">It keeps running when you quit fnloom and starts when you sign in, so phones can use your hub whenever this computer is on.</p>
+        <p id="background-problem" class="problem-line" role="alert" hidden></p>
+      </div>
+      <p class="hint small">Folder and network changes apply the next time it starts.</p>
+    </section>
+
+    <section id="remote-card" class="card" aria-labelledby="remote-title">
+      <div class="card-head"><h2 id="remote-title">Another hub</h2></div>
+      <p class="hint">A hub on another computer, at work or on your network. You sign in with that hub's account.</p>
+      <ul id="hubs" class="hubs"></ul>
+      <form id="connect" class="connect" autocomplete="off">
+        <label for="hub-url" class="visually-hidden">Hub address</label>
+        <input id="hub-url" type="text" inputmode="url" placeholder="Hub address, like https://hub.example.com" required>
+        <label for="hub-name" class="visually-hidden">Name (optional)</label>
+        <input id="hub-name" type="text" placeholder="Name (optional)">
+        <button class="primary" type="submit">Connect</button>
+      </form>
+      <p id="connect-problem" class="problem-line" role="alert" hidden></p>
+    </section>
+
+    <section class="prefs" aria-label="App settings">
+      <label class="check"><input id="launch-at-login" type="checkbox"> Open fnloom when I sign in to this computer</label>
+      <label class="check"><input id="close-to-tray" type="checkbox"> Keep running in the tray when the window closes</label>
+      <p class="foot"><span id="version"></span> · <span id="updates"></span> <button id="check-updates" type="button" class="link" hidden>Check now</button><button id="install-update" type="button" class="link" hidden>Restart to update</button></p>
+    </section>
+  </main>
+  <script src="launcher.js"></script>
+</body>
+</html>

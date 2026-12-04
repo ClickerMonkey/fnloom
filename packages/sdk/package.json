@@ -1,0 +1,73 @@
+{
+  "name": "@fnloom/sdk",
+  "private": true,
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "The system author SDK: contracts (system, fn, type, ...), the serve runtime and client renderers.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/server/index.ts",
+    "./server/testing": "./src/server/testing.ts",
+    "./server/socket-guard": "./src/server/socket-guard.ts",
+    "./program": "./src/program/index.ts",
+    "./build": "./src/build.ts",
+    "./client": "./src/client-runtime.ts",
+    "./client-ui": "./src/client-ui/index.ts",
+    "./client-ui/state": "./src/client-ui/state.ts",
+    "./client-ui/testing": "./src/client-ui/testing.ts",
+    "./AUTHORING.md": "./AUTHORING.md",
+    "./testing": "./src/testing/index.ts"
+  },
+  "dependencies": {
+    "@aeye/ai": "^0.13.0",
+    "@aeye/core": "^0.13.0",
+    "@aeye/gin": "^0.13.0",
+    "@aeye/schema": "^0.13.0",
+    "@aeye/models": "^0.13.0",
+    "@aeye/openrouter": "^0.13.0",
+    "@aeye/resources": "^0.13.0",
+    "@ayepi/core": "^0.7.0",
+    "@ayepi/env": "^0.7.0",
+    "@ayepi/log": "^0.7.0",
+    "@ayepi/mcp": "^0.7.0",
+    "@ayepi/updown": "^0.7.0",
+    "@ayepi/work": "^0.7.0",
+    "@fnloom/core": "*",
+    "better-sqlite3": "^12.4.1",
+    "kysely": "^0.28.8",
+    "qrcode": "^1.5.4",
+    "sqlite-vec": "^0.1.7-alpha.2",
+    "ws": "^8.18.0",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.0",
+    "vitest": "*",
+    "vite": "*",
+    "@vitejs/plugin-vue": "*",
+    "puppeteer": "*"
+  },
+  "devDependencies": {
+    "@fnloom/system-fs": "*",
+    "@types/pg": "^8.23.1",
+    "@types/qrcode": "^1.5.6",
+    "pg": "^8.23.1",
+    "tarn": "^3.0.2",
+    "tedious": "^20.0.0"
+  },
+  "peerDependenciesMeta": {
+    "vitest": {
+      "optional": true
+    },
+    "vite": {
+      "optional": true
+    },
+    "@vitejs/plugin-vue": {
+      "optional": true
+    },
+    "puppeteer": {
+      "optional": true
+    }
+  }
+}

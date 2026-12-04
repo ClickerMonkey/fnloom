@@ -1,0 +1,235 @@
+/**
+ * The store module: the hub's one database behind a port. SQLite (better-sqlite3 + sqlite-vec, typed with Kysely) is
+ * the implementation now; Postgres + pgvector can replace it behind the same port. The same database file backs the
+ * ayepi ports the hub uses (work queue/store/pubsub and the rate store, from `@ayepi/sqlite`), so one file holds
+ * everything. Every row read is parsed with its table's schema from core's `HUB_TABLES`.
+ *
+ * The implementation is `SqliteStore` (`store/sqlite.ts`, opened with `openSqliteStore`); `HybridSearch`
+ * (`store/hybrid.ts`) merges the vector and text indexes by reciprocal rank on any `HubStore`.
+ */
+import type { IndexedKind, KeyOf, Page, QualifiedName, RowOf, TableName } from '@fnloom/core';
+import type { Logger } from '@ayepi/log';
+import type { RateLimitResult, RateLimitRule, RateLimitStore } from '@ayepi/rate';
+import type { SqliteDeadLetter } from '@ayepi/sqlite';
+import type { PubSub, PulledWork, PushOptions, Queue, Store } from '@ayepi/work';
+import type { StoreTuning } from './env.ts';
+import type { ScalarKey } from './schema.ts';
+import type { RecordQueries } from './records.ts';
+import type { ListQueries } from './lists.ts';
+
+export type { RecordCount, RecordFind, RecordFound, RecordQueries } from './records.ts';
+export type { ListColumn, ListFind, ListFound, ListQueries } from './lists.ts';
+
+export type { ScalarKey } from './schema.ts';
+
+/**
+ * A filter on one column: equal to a value, one of some values, a bound (`gt`, `gte`, `lt`, `lte`), or whether the
+ * field is set at all (`exists`, for optional fields).
+ */
+export type ColumnFilter<V> =
+  | V
+  | { in: readonly V[] }
+  | { gt: V }
+  | { gte: V }
+  | { lt: V }
+  | { lte: V }
+  | { exists: boolean };
+
+/**
+ * A filter comparing a column with another column of the same row, in the database: true where the column differs from
+ * `differsFrom`'s value (absent differs from a value; two absent values don't), with `prefix`, a constant text, put
+ * before that value first (a text column only). For "is this row's derived field out of date", without reading rows.
+ */
+export interface ColumnCompare<Row> {
+  readonly differsFrom: ScalarKey<Row>;
+  readonly prefix?: string;
+}
+
+/**
+ * A filter on columns. All given columns must match. Only scalar fields (strings, numbers, booleans, enums) are
+ * columns that can be filtered; objects, arrays and JSON fields can't, and naming one doesn't compile.
+ */
+export type Where<Row> = { [K in ScalarKey<Row>]?: ColumnFilter<Exclude<Row[K], undefined>> | ColumnCompare<Row> };
+
+/** An order: scalar fields, each ascending or descending. Absent fields sort first ascending, last descending. */
+export type Order<Row> = ReadonlyArray<readonly [ScalarKey<Row>, 'asc' | 'desc']>;
+
+/** A bounded, ordered read. Nothing reads a whole table. Rows with equal order values are ordered by key. */
+export interface TableQuery<Row> {
+  where?: Where<Row> | undefined;
+  order?: Order<Row> | undefined;
+  /** The most rows to return: a whole number of at least 1. */
+  limit: number;
+  /** The cursor of the previous page. */
+  cursor?: string | undefined;
+}
+
+/**
+ * One table, typed by its row and by the key its readers pass (core's `KeyOf`: the key field's branded value, or
+ * the parts of a composite key by name), so a key of another table, or a hand-joined string, doesn't compile.
+ */
+export interface Table<Row, Key> {
+  get(key: Key): Promise<Row | undefined>;
+  find(query: TableQuery<Row>): Promise<Page<Row>>;
+  count(where?: Where<Row>): Promise<number>;
+  /** Insert; refused when the key exists. */
+  insert(row: Row): Promise<Row>;
+  /** Insert or replace by key. */
+  put(row: Row): Promise<Row>;
+  /** Insert or replace many rows by key, in as few statements as the database allows. */
+  putAll(rows: readonly Row[]): Promise<void>;
+  /** Change some fields; refused when the key doesn't exist. The result is parsed with the row schema. */
+  update(key: Key, patch: Partial<Row>): Promise<Row>;
+  remove(key: Key): Promise<boolean>;
+}
+
+/** The table of one hub table name. */
+export type HubTable<K extends TableName> = Table<RowOf<K>, KeyOf<K>>;
+
+/** One indexed item: its kind and its key within that kind. */
+export interface IndexedItem {
+  readonly kind: IndexedKind;
+  readonly key: string;
+}
+
+/** The most items a `within` filter sends to the database in one statement; longer lists go in several. */
+export const WITHIN_CHUNK = 500;
+
+/**
+ * A vector index per embedder (sqlite-vec now, pgvector later). An embedder's dimensions come from its declaration
+ * (`EmbedderDecl.dimensions`): `ensure` makes its table at that size, and remakes it (dropping vectors of another
+ * size, which can't be compared) when the size changed.
+ */
+export interface VectorIndex {
+  /** Make the embedder's table at this size if needed; true when vectors of another size were dropped. */
+  ensure(embedder: QualifiedName, dimensions: number): Promise<boolean>;
+  /** Store vectors; refused (`unknown-embedder`) until the embedder's size is ensured, and for a vector of another size. */
+  upsert(embedder: QualifiedName, entries: ReadonlyArray<{ kind: IndexedKind; key: string; vector: readonly number[] }>): Promise<void>;
+  /** Remove vectors by key; nothing to do for an embedder with no table yet. */
+  remove(embedder: QualifiedName, kind: IndexedKind, keys: readonly string[]): Promise<void>;
+  /**
+   * Nearest by cosine distance; `score` is similarity in [0, 1]. An embedder with no table yet has no vectors, so none.
+   * What `where` keeps to (`IndexWhere`) the database applies in the nearest-neighbour search, so `limit` hits still come.
+   */
+  nearest(embedder: QualifiedName, vector: readonly number[], limit: number, where?: IndexWhere): Promise<Array<{ kind: IndexedKind; key: string; score: number }>>;
+}
+
+/**
+ * What an index search keeps to, each applied by the database itself: these `kinds`, only the items `within`, only keys
+ * starting with `prefix`, and never a key in `excludeKeys` (of any kind: what a chat was suggested before, say).
+ */
+export interface IndexWhere {
+  readonly kinds?: readonly IndexedKind[] | undefined;
+  readonly within?: ReadonlyArray<IndexedItem> | undefined;
+  readonly prefix?: string | undefined;
+  readonly excludeKeys?: readonly string[] | undefined;
+}
+
+/** Full-text search over indexed text (SQLite FTS5 now). `score` is higher for better matches. */
+export interface TextIndex {
+  upsert(entries: ReadonlyArray<{ kind: IndexedKind; key: string; text: string }>): Promise<void>;
+  remove(kind: IndexedKind, keys: readonly string[]): Promise<void>;
+  /** What the query keeps to (`within`, `prefix`, `excludeKeys`) is applied inside the database's search. */
+  search(query: TextQuery): Promise<Array<{ kind: IndexedKind; key: string; score: number }>>;
+}
+
+/** One text search: the words, the kinds of item, how many hits, and what else to keep to (`IndexWhere`). */
+export interface TextQuery extends Omit<IndexWhere, 'kinds'> {
+  readonly text: string;
+  readonly kinds: readonly IndexedKind[];
+  readonly limit: number;
+}
+
+/**
+ * A work queue on the hub's database: an `@ayepi/work` `Queue` whose every operation is a promise (it waits for the
+ * connection), that also reports its size and dead letters.
+ */
+export interface HubQueue extends Queue {
+  push(body: string, opts?: PushOptions): Promise<void>;
+  pop(max: number, visibility: number): Promise<PulledWork[]>;
+  heartbeat(pulled: PulledWork, visibility: number): Promise<void>;
+  ack(pulled: PulledWork): Promise<void>;
+  fail(pulled: PulledWork, delay?: number): Promise<void>;
+  deadLetter(body: string, error: string): Promise<void>;
+  /** Items in the queue, leased or not. */
+  size(): Promise<number>;
+  /** Items that ran out of retries, oldest first (default 100). */
+  dead(limit?: number): Promise<SqliteDeadLetter[]>;
+}
+
+/** The `@ayepi/work` key/value store on the hub's database, every operation a promise, with delete and increment. */
+export interface HubKeyValue extends Store {
+  get(key: string): Promise<string | undefined>;
+  set(key: string, value: string, ttl?: number): Promise<void>;
+  delete(key: string): Promise<void>;
+  setIfNotExists(key: string, value: string, ttl?: number): Promise<boolean>;
+  increment(key: string, by: number, ttl?: number): Promise<number>;
+}
+
+/** The `@ayepi/rate` store on the hub's database, every operation a promise. */
+export interface HubRateStore extends RateLimitStore {
+  consume(key: string, rule: RateLimitRule, now: number, cost: number): Promise<RateLimitResult>;
+  reset(key: string): Promise<void>;
+}
+
+/**
+ * The work engine's pub/sub (its wake-ups). SQLite's is in process: a publish reaches every subscriber before it returns.
+ * A database's (Postgres, `HubExtension.storeDrivers`) reaches this process's subscribers once the message is stored,
+ * when the promise settles, and other processes' after that.
+ */
+export interface HubPubSub extends PubSub {
+  publish(message: string): void | Promise<void>;
+}
+
+/**
+ * The ayepi ports on the hub's database. On the store they wait for the connection, so they never land inside an
+ * open transaction; on a transaction's store (`tx`) they run as part of it, so work enqueued in a transaction is
+ * only queued if it commits.
+ */
+export interface AyepiPorts {
+  /** The default work queue, the key/value store and pub/sub, to spread into `createWork`. */
+  readonly work: { queue: HubQueue; store: HubKeyValue; pubsub: HubPubSub };
+  /** A named queue in the same table, for a work type that should not share the default one. */
+  queue(name: string): HubQueue;
+  readonly rate: HubRateStore;
+}
+
+/** The storage port. */
+export interface HubStore {
+  table<K extends TableName>(name: K): HubTable<K>;
+  /**
+   * Run `fn` in one transaction; everything it does through `store` (tables, indexes and ports) commits or rolls back
+   * together. Nested `tx` on that store is a savepoint. Inside `fn`, use only `store`: the outer store waits for the
+   * transaction to finish, so awaiting it there never returns.
+   */
+  tx<T>(fn: (store: HubStore) => Promise<T>): Promise<T>;
+  readonly vectors: VectorIndex;
+  readonly text: TextIndex;
+  /** Build 8: queries on the data system's records by the fields inside their values. */
+  readonly recordQueries: RecordQueries;
+  /** A list's filters, sort and page run in SQL over one table (`lists.ts`). */
+  readonly lists: ListQueries;
+  readonly ports: AyepiPorts;
+  /** Create or upgrade tables. Safe to run on every start. */
+  migrate(): Promise<void>;
+  close(): Promise<void>;
+}
+
+/** How to open a store: a SQLite file (`:memory:` for tests). */
+export interface StoreOptions {
+  file: string;
+  /**
+   * Embedders whose vector tables `migrate` makes at once (tests); any other embedder's table is made when the
+   * index learns its declared size (`vectors.ensure`).
+   */
+  dimensions?: Readonly<Record<string, number>>;
+  /** The clock of the key/value store's expiries and the queue's leases (default `Date.now`). */
+  now?: () => number;
+  /** Where the store logs migrations (default `@ayepi/log`'s logger). */
+  log?: Logger;
+  /** Tunables; the defaults come from the `storeEnv` slice. */
+  tuning?: Partial<StoreTuning>;
+}
+
+/** Opens a store. The SQLite implementation is the default; tests use `:memory:`. */
+export type StoreFactory = (options: StoreOptions) => Promise<HubStore>;

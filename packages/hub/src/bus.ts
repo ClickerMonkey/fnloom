@@ -1,0 +1,151 @@
+/**
+ * The hub's internal event bus: how modules tell each other what happened without importing each other's
+ * implementations. Events are typed by `HubEvents`; the api module relays the browser-facing ones as web events
+ * (`SessionEvent`, `UserEvent`) and the link module relays the subscribed ones to systems (`SystemEvent`).
+ *
+ * Owner: the api lane implements `EventBus` (`bus/memory.ts`); every module publishes and subscribes through it.
+ */
+import type {
+  ActorId, Approval, AuthSessionId, BudgetRule, ChatMessage, DeliveryView, FnRecord, FnStats, HandlerCall, HubMcpId, MessageId, PairingRequest, Presence, QualifiedName, ResourceChange,
+  FormKind, OutputLine, ResourceRoot, ResourceUri, RunId, RunUpdate, SessionControls, SessionId, SessionSummary, StateFieldValue, SystemName, SystemStatus, Notification,
+  HubIdentity, ModelRole, StreamedCite, TurnId, Compaction,
+  ZdrUse, AccessTarget, ShareRule, VaultUse, ModelCallId, Modality, Usd, ContextStatusAction,
+} from '@fnloom/core';
+
+/** Every internal event, by name. */
+export interface HubEvents {
+  'message': { message: ChatMessage };
+  'message.token': { session: SessionId; message: MessageId; text: string };
+  'message.reasoning': { session: SessionId; message: MessageId; text: string };
+  /** A whole cite of an assistant message streaming in (citations on); the token after it carries its marker. */
+  'message.cite': { session: SessionId; message: MessageId; cite: StreamedCite };
+  'session.changed': { session: SessionSummary; participants: readonly ActorId[] };
+  /** A session was deleted for good. */
+  'session.deleted': { session: SessionId; participants: readonly ActorId[] };
+  'session.controls': { session: SessionId; controls: SessionControls };
+  /** A/B compare: a compared turn of a chat changed (a variant started or settled, or one was chosen). */
+  'turn.compare': { session: SessionId; turn: TurnId };
+  /** A chat's compaction started, finished, failed or was undone (`execution/compaction.ts`). */
+  'compaction': { compaction: Compaction };
+  'run.update': { run: RunId; fn: QualifiedName; session?: SessionId; update: RunUpdate };
+  /** A run sent its person a notice (`ctx.notify`): it and the runs above it, nearest first (the settled run event's `notified`). */
+  'run.notified': { runs: RunId[] };
+  'state.changed': { session: SessionId; system: SystemName; fields: StateFieldValue[] };
+  'delivery': { session: SessionId; delivery: DeliveryView };
+  'handler': { session?: SessionId; call: HandlerCall };
+  /** `approvers` answer it; `turnUser` is the person whose turn asked (who also sees it wait). */
+  'approval': { session?: SessionId; approval: Approval; approvers: readonly ActorId[]; turnUser: ActorId };
+  'presence': { presence: Presence };
+  'notification': { notification: Notification };
+  'system.status': { system: SystemName; status: SystemStatus };
+  /** A connected system has applied a config version the hub pushed (its `configure` call answered). */
+  'system.configured': { system: SystemName; version: number };
+  /** Build 7: a system kept going past what it declared, so its functions were switched off. */
+  'system.paused': { system: SystemName; refusals: number };
+  /** Build 7: a system told its admins something (`notifyAdmins`). */
+  'system.notice': { system: SystemName; title: string; body: string };
+  'system.output': { system: SystemName; line: OutputLine };
+  'pairing': { pairing: PairingRequest };
+  /** A person's access ended: one sign-in (`session`, signed out) or all of theirs (turned off). Their live events stop. */
+  'access.ended': { user: ActorId; session?: AuthSessionId };
+  /** Build 8: the hub's display name changed. */
+  'identity': { identity: HubIdentity };
+  /**
+   * Fns came, went or changed. `added` holds new and re-declared fns alike (what most listeners re-read); `updated`
+   * says which of them already existed (a saved fn saved again: a new version), for listeners that tell the two apart.
+   */
+  'catalog.changed': { added: QualifiedName[]; removed: QualifiedName[]; fns: readonly FnRecord[]; updated?: QualifiedName[] };
+  /** A fn's running numbers after one of its runs settled. */
+  'fn.stats': { fn: QualifiedName; system: SystemName; stats: FnStats };
+  'resources.changed': { system: SystemName; changes: ResourceChange[] };
+  /** A system's roots, as it offered them on connect or after it said they changed. */
+  'resources.roots': { system: SystemName; roots: readonly ResourceRoot[] };
+  /** A resource's forms or primary form changed (a form was made), so browsers refresh its badges and open viewer. */
+  'resource.forms': { uri: ResourceUri; forms: FormKind[] };
+  /** A context item was written, linked or forgotten. */
+  'context.changed': { name: QualifiedName };
+  'capabilities.changed': Record<string, never>;
+  /** Plan item 7: an admin set or cleared a model role, so the fns that need it (`FnDecl.roles`) are worked out again. */
+  'model.role.changed': { role: ModelRole };
+  /** Zero data retention is required and these models the hub is set to use can't keep it (none: all can, or it's off). */
+  'zdr.problems': { problems: readonly ZdrUse[] };
+  /** A hub MCP was made, changed, given a new secret or removed: its endpoint is rebuilt (or taken down). */
+  'mcp.changed': { mcp: HubMcpId; removed: boolean };
+  /**
+   * A budget whose rule says `ask` is used up: a run's call is waiting for someone to raise it, or (no `run`) the hub's
+   * own work (`purpose`) is falling back meanwhile.
+   */
+  'budget.reached': { budget: BudgetRule; run?: RunId | undefined; purpose?: string | undefined; reason: string; session?: SessionId | undefined };
+  // ─── Auditable events (`AUDIT_EVENTS`): a stable contract an extension subscribes to ───
+  /** A person signed in: with a password, or through a sign-in provider (`external`). */
+  'auth.signed-in': { user: ActorId; method: 'password' | 'external'; device: string };
+  /** A sign-in was refused (wrong password, unknown or turned-off person, a provider's claims refused). */
+  'auth.sign-in-refused': { method: 'password' | 'external'; reason: string };
+  /** An admin-only web API call succeeded: who, the endpoint's name, and whether it only read (`api/web/admin-actions.ts`). */
+  'admin.action': { by: ActorId; endpoint: string; read: boolean };
+  /** Who sees and may use something changed. */
+  'permission.changed': { by: ActorId; change: PermissionChange };
+  /** A Vault entry was used, refused, revealed or changed: its audit row, without even a value's last characters. */
+  'vault.used': { use: Omit<VaultUse, 'last4'> };
+  /** A model call ended (done, failed or stopped), with what it cost. */
+  'model.call': {
+    /** Its record; absent for a call a hook refused before the records opened (`refused`). */
+    call?: ModelCallId | undefined;
+    modality: Modality; provider: string; model: string; status: 'done' | 'failed' | 'aborted' | 'refused'; cost: Usd; tokens: number;
+    /** Why a hook refused it (`status` `refused`, or `failed` when refused after the records opened). */
+    refused?: string | undefined;
+    run?: RunId | undefined; purpose?: string | undefined;
+  };
+  /** An MCP client called a fn on one of the hub's MCPs: the run it started, or why it was refused. */
+  'mcp.call': { mcp: HubMcpId; fn: QualifiedName; actor: ActorId; run?: RunId | undefined; refused?: string | undefined };
+  /** Someone decided context proposals: accepted (wholly or partly) or rejected. */
+  'context.decision': ContextDecision;
+}
+
+export type HubEventName = keyof HubEvents;
+
+/** What changed in who may see or do what (`permission.changed`). */
+export type PermissionChange =
+  /** A fn, resource root, context item or connection's sharing. */
+  | { readonly kind: 'sharing'; readonly target: AccessTarget; readonly owner: ActorId; readonly visibility: ShareRule['visibility']; readonly with: readonly ActorId[] }
+  /** A person's role or sign-in. */
+  | { readonly kind: 'role'; readonly user: ActorId; readonly role?: 'admin' | 'member' | undefined; readonly disabled?: boolean | undefined }
+  /** A person joined or left a group. */
+  | { readonly kind: 'membership'; readonly group: ActorId; readonly user: ActorId; readonly member: boolean }
+  /** A context group (its managers, members and rules) was added, changed or removed. */
+  | { readonly kind: 'context-group'; readonly group: string; readonly action: 'added' | 'updated' | 'removed' };
+
+/** Someone decided about context (`context.decision`): proposals accepted or rejected, or items' status set. */
+export interface ContextDecision {
+  readonly by: ActorId;
+  /** Proposals (`hub/ctx_decide`) or items' status (`hub/ctx_status`: approve, hide, restore, confirm removal). */
+  readonly on: 'proposals' | 'status';
+  readonly decision: 'accept' | 'reject' | ContextStatusAction;
+  /** Each proposal or item decided (its id or name) and where it ended. */
+  readonly items: ReadonlyArray<{ readonly id: string; readonly status: string }>;
+}
+
+/**
+ * The auditable events: a stable list an extension subscribes to (`HubExtension.events`) for an audit log or its
+ * export to security monitoring. Names and fields only grow; one is never renamed or removed without a major version.
+ */
+export const AUDIT_EVENTS = {
+  'auth.signed-in': 'A person signed in.',
+  'auth.sign-in-refused': 'A sign-in was refused.',
+  'admin.action': 'An admin-only web API call succeeded.',
+  'permission.changed': 'Who sees and may do what changed: sharing, a role, a membership, a context group.',
+  'vault.used': 'A Vault entry was used, refused, revealed or changed.',
+  'model.call': 'A model call ended, or a hook refused it.',
+  'mcp.call': 'An MCP client called a fn.',
+  'context.decision': 'Context proposals were accepted or rejected, or context items were approved, hidden, restored or removed.',
+} as const satisfies { readonly [E in HubEventName]?: string };
+
+/** An auditable event's name. */
+export type AuditEventName = keyof typeof AUDIT_EVENTS;
+
+/** A typed publish/subscribe bus. Listeners run after the publishing call returns; a listener that throws or rejects is logged, not propagated. */
+export interface EventBus {
+  publish<E extends HubEventName>(event: E, data: HubEvents[E]): void;
+  /** Returns the unsubscribe. */
+  subscribe<E extends HubEventName>(event: E, listener: (data: HubEvents[E]) => void | Promise<void>): () => void;
+}

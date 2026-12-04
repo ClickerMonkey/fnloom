@@ -1,0 +1,106 @@
+# Builds the desktop app for macOS and Linux and smoke-tests each, without releasing anything: run it by hand
+# (Actions › desktop check › Run workflow) to check them between releases, and pick which with the inputs.
+#
+# - `mac` runs on a GitHub-hosted macOS runner (Apple Silicon): an approved exception, like the release workflow's
+#   `desktop-macos` job. Signing and notarization turn on only when the Apple secrets are set.
+# - `linux` runs on the self-hosted Windows runner: the AppImage and deb are built in a Linux container and the
+#   AppImage smoke-tested in another under xvfb (packages/desktop/scripts/linux-docker.mjs).
+#
+# By hand only, never on pull requests, so no fork's code reaches the self-hosted runner. The builds and their smoke
+# screenshots are kept as artifacts for a week.
+name: desktop check
+
+on:
+  workflow_dispatch:
+    inputs:
+      mac:
+        description: Build and smoke-test the Mac app
+        type: boolean
+        default: true
+      linux:
+        description: Build and smoke-test the Linux app
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-check
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    if: inputs.mac
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Build the web app and the fnloom package
+        run: |
+          npm run build -w @fnloom/web
+          npx tsx scripts/release/pack.ts --skip-build
+      - run: npm --prefix packages/desktop ci
+      - name: Build the dmg and zip (universal)
+        run: npm run desktop:dist
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Smoke test the built app
+        run: |
+          npm install --prefix "$RUNNER_TEMP/playwright" --no-save --no-audit --no-fund playwright@1.64.1
+          NODE_PATH="$RUNNER_TEMP/playwright/node_modules" npm run desktop:smoke -- --shots "$RUNNER_TEMP/smoke-shots"
+      - name: Say whether it is signed
+        run: node -p "const b = require('./packages/desktop/dist/build-info.json'); 'signed: ' + b.signed + ' (' + b.method + ')'"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-check-mac
+          path: |
+            ${{ runner.temp }}/smoke-shots
+            packages/desktop/release/*.dmg
+            packages/desktop/release/*.zip
+          if-no-files-found: ignore
+          retention-days: 7
+
+  linux:
+    if: inputs.linux
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 120
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Build the web app and the fnloom package
+        run: |
+          npm run build -w @fnloom/web
+          npx tsx scripts/release/pack.ts --skip-build
+      - name: Build the AppImage and deb in Docker, and smoke-test the AppImage
+        run: npm run desktop:linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-check-linux
+          path: |
+            packages/desktop/release/linux-smoke
+            packages/desktop/release/*.AppImage
+            packages/desktop/release/*.deb
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1,0 +1,287 @@
+/**
+ * The spend ledger. Before an LLM call the hub holds an estimate against every budget that applies to the turn and
+ * against the turn's own cap; after it, the real cost is settled as a ledger line. A budget refuses a call that would
+ * take it over by more than the allowed overrun (estimates are rough, so a small overrun beats blocking), or asks it
+ * to wait for its window when its rule says so. A budget whose rule says `ask` holds the call the same way and
+ * announces `budget.reached`, so an admin is asked to raise it; the call goes ahead once it is raised (or its window
+ * frees up). Besides the budgets a turn's limits name, every system, fn and model budget that covers a call's site
+ * counts. Every line also adds to its turn's cost.
+ *
+ * A budget's `maxTokens` and `maxCalls` hold the same way as its `maxCost`: a call holds its estimated tokens and one
+ * call, and settles what it really used. The hub's own work (no run: search decisions and embeddings, suggestions,
+ * dictation, indexing) is held too (`reserveWork`), against the hub budget, the hub-work budget, the budgets of the
+ * person it serves (their own and their groups') and the model's, and settled as a ledger line with its `purpose` and
+ * no run. On an `ask` its features fall back while the admins are asked (once per budget per window).
+ */
+import {
+  BudgetId, mintId, type ActorId, type BudgetRule, type LedgerEntry, type LimitScope, type ReservationId, type ResolvedLimits, type RunId, type TurnId, type Usd,
+} from '@fnloom/core';
+import type { CallSite, Ledger } from './index.ts';
+import { allRows, rows } from '../store/rows.ts';
+import type { ExecutionBase } from './ports.ts';
+import { budgetLabel, NO_USE, TURN_LABEL, type SpendReader, type SpendUse } from './spend.ts';
+
+/** The id that stands for a turn's own cap (the lowest per-turn budget, or the hub default) in refusals. */
+export const TURN_CAP = BudgetId.parse('bgt_turn');
+
+/** Whether a system, fn or model budget covers a call made at a site. The levels of a turn are resolved with its limits. */
+export function coversSite(target: LimitScope, site: CallSite): boolean {
+  switch (target.scope) {
+    case 'system': return site.system !== undefined && target.system === site.system;
+    case 'fn': return target.fn === site.fn;
+    case 'model': return target.model === site.model;
+    case 'hub': case 'work': case 'group': case 'user': case 'session': case 'turn': return false;
+  }
+}
+
+/** Whether a window or all-time budget counts a call of the hub's own work done for `actor` (in `groups`) on `model`. */
+export function coversWork(target: LimitScope, work: { actor: ActorId; groups: ReadonlySet<ActorId>; model: string }): boolean {
+  switch (target.scope) {
+    case 'hub': case 'work': return true;
+    case 'user': return target.user === work.actor;
+    case 'group': return work.groups.has(target.group);
+    case 'model': return target.model === work.model;
+    case 'session': case 'turn': case 'system': case 'fn': return false;
+  }
+}
+
+/** What a call holds against a budget's use: its estimated cost and tokens, and itself. */
+interface Want {
+  readonly estimate: Usd;
+  readonly tokens: number;
+}
+
+/** Which of a budget's limits a use plus a call would go over (the cost one first), or undefined when none. */
+export function overLimit(rule: Pick<BudgetRule, 'maxCost' | 'maxTokens' | 'maxCalls'>, used: SpendUse, want: Want, overrun: number): 'cost' | 'tokens' | 'calls' | undefined {
+  if (used.cost + want.estimate > rule.maxCost * overrun) return 'cost';
+  if (rule.maxTokens !== undefined && used.tokens + want.tokens > rule.maxTokens * overrun) return 'tokens';
+  // a call is whole: no overrun
+  if (rule.maxCalls !== undefined && used.calls + 1 > rule.maxCalls) return 'calls';
+  return undefined;
+}
+
+/** A budget's limit in words, for its refusal ("$2.00", "50,000 tokens", "100 calls"). */
+function limitText(rule: Pick<BudgetRule, 'maxCost' | 'maxTokens' | 'maxCalls'>, over: 'cost' | 'tokens' | 'calls'): string {
+  switch (over) {
+    case 'cost': return `$${rule.maxCost.toFixed(2)}`;
+    case 'tokens': return `${(rule.maxTokens ?? 0).toLocaleString('en-US')} tokens`;
+    case 'calls': return `${(rule.maxCalls ?? 0).toLocaleString('en-US')} calls`;
+  }
+}
+
+/** The ledger's dependencies. */
+export type LedgerDeps = Pick<ExecutionBase, 'store' | 'clock' | 'random' | 'settings' | 'bus'>;
+
+/** An estimate held until its call settles: its cost and tokens, and one call. */
+interface Hold {
+  readonly budgets: readonly BudgetId[];
+  /** The turn it is for; absent for the hub's own work. */
+  readonly turn: TurnId | undefined;
+  readonly estimate: Usd;
+  readonly tokens: number;
+}
+
+/** A refusal from `reserve`. */
+type Refused = { ok: false; wait?: number; reason: string; budget: BudgetId };
+
+/**
+ * The ledger on the hub store. Open holds are kept in memory too, and reservations are checked one at a time, so
+ * concurrent calls see each other's holds.
+ */
+export class HubLedger implements Ledger {
+  readonly #deps: LedgerDeps;
+  readonly #spend: SpendReader;
+  readonly #holds = new Map<ReservationId, Hold>();
+  /** The last reservation being checked; the next one starts after it. */
+  #checking: Promise<unknown> = Promise.resolve();
+
+  constructor(deps: LedgerDeps, spend: SpendReader) {
+    this.#deps = deps;
+    this.#spend = spend;
+  }
+
+  spent(rule: BudgetRule, input: { actor?: ActorId | undefined; now: number }): Promise<Usd> {
+    return this.#spend.spent(rule, input);
+  }
+
+  used(rule: BudgetRule, input: { actor?: ActorId | undefined; now: number }): Promise<SpendUse> {
+    return this.#spend.used(rule, input);
+  }
+
+  reserve(input: Parameters<Ledger['reserve']>[0]): ReturnType<Ledger['reserve']> {
+    const checked = this.#checking.then(() => this.#reserve(input));
+    this.#checking = checked.catch(() => undefined);
+    return checked;
+  }
+
+  async #reserve(input: Parameters<Ledger['reserve']>[0]): ReturnType<Ledger['reserve']> {
+    const { store, clock } = this.#deps;
+    const run = await store.table('runs').get(input.run);
+    if (run === undefined) throw new Error(`no run ${input.run} to reserve budget for`);
+    const now = clock();
+    const want: Want = { estimate: input.estimate, tokens: input.tokens ?? 0 };
+    const cap = await this.#turnCap(run.turn, input.limits.turn, want);
+    if (cap !== undefined) return cap;
+    const rules = await this.#rules(input.limits, input.site);
+    const refused = await this.#check(rules, run.actor, want, now, (rule, reason) => {
+      this.#deps.bus.publish('budget.reached', { budget: rule, run: run.id, reason, session: run.session });
+    });
+    return refused ?? this.#hold(rules, run.turn, want, now);
+  }
+
+  reserveWork(input: Parameters<Ledger['reserveWork']>[0]): ReturnType<Ledger['reserveWork']> {
+    const checked = this.#checking.then(() => this.#reserveWork(input));
+    this.#checking = checked.catch(() => undefined);
+    return checked;
+  }
+
+  async #reserveWork(input: Parameters<Ledger['reserveWork']>[0]): ReturnType<Ledger['reserveWork']> {
+    const now = this.#deps.clock();
+    const want: Want = { estimate: input.estimate, tokens: input.tokens ?? 0 };
+    const groups = new Set((await allRows(this.#deps.store.table('memberships'), { where: { user: input.work.actor } })).map((m) => m.group));
+    const rules = (await allRows(this.#deps.store.table('budgets')))
+      .filter((rule) => rule.period !== 'per-turn' && coversWork(rule.target, { actor: input.work.actor, groups, model: input.model }));
+    // a budget that asks has the admins asked to raise it (`budget.reached` with no run); the work falls back meanwhile
+    const refused = await this.#check(rules, input.work.actor, want, now, (rule, reason) => {
+      this.#deps.bus.publish('budget.reached', { budget: rule, purpose: input.work.purpose, reason });
+    });
+    return refused ?? this.#hold(rules, undefined, want, now);
+  }
+
+  /** The turn's own cap: refused when the call's cost, tokens or the turn's calls would go over it. */
+  async #turnCap(turn: TurnId, cap: ResolvedLimits['turn'], want: Want): Promise<Refused | undefined> {
+    const overrun = 1 + this.#deps.settings.execution.FNLOOM_BUDGET_OVERRUN;
+    const used = await this.#turnUsed(turn, cap.tokens !== undefined || cap.calls !== undefined);
+    const over = overLimit({ maxCost: cap.cost, maxTokens: cap.tokens, maxCalls: cap.calls }, used, want, overrun);
+    if (over === undefined) return undefined;
+    return { ok: false, budget: TURN_CAP, reason: `this message's budget of ${limitText({ maxCost: cap.cost, maxTokens: cap.tokens, maxCalls: cap.calls }, over)} is used up` };
+  }
+
+  /**
+   * The first budget a call would take over its cost, tokens or calls, as its rule says to answer: refused, waiting
+   * for its window (`FNLOOM_BUDGET_RECHECK`), or waiting while someone is asked (`ask`, when given).
+   */
+  async #check(rules: readonly BudgetRule[], actor: ActorId, want: Want, now: number, ask: ((rule: BudgetRule, reason: string) => void) | undefined): Promise<Refused | undefined> {
+    const { settings } = this.#deps;
+    const overrun = 1 + settings.execution.FNLOOM_BUDGET_OVERRUN;
+    for (const rule of rules) {
+      const over = overLimit(rule, await this.#counted(rule, actor, now), want, overrun);
+      if (over === undefined) continue;
+      const reason = `the ${budgetLabel(rule.target, rule.share)} of ${limitText(rule, over)} is used up`;
+      const refuse = { ok: false, budget: rule.id, reason } as const;
+      const wait = { ...refuse, wait: settings.execution.FNLOOM_BUDGET_RECHECK };
+      switch (rule.onLimit) {
+        case 'refuse': return refuse;
+        // an all-time budget never frees up by itself, so waiting on it would never end
+        case 'wait': return rule.period === 'all-time' ? refuse : wait;
+        case 'ask':
+          ask?.(rule, reason);
+          return wait;
+      }
+    }
+    return undefined;
+  }
+
+  /** Hold a call's estimate against its budgets. */
+  async #hold(rules: readonly BudgetRule[], turn: TurnId | undefined, want: Want, now: number): Promise<{ ok: true; reservation: ReservationId }> {
+    const id = mintId('reservation', this.#deps.random);
+    const budgets = rules.map((r) => r.id);
+    this.#holds.set(id, { budgets, turn, estimate: want.estimate, tokens: want.tokens });
+    await this.#deps.store.table('reservations').insert({ id, budgets, estimate: want.estimate, ...(want.tokens > 0 ? { tokens: want.tokens } : {}), createdAt: now });
+    return { ok: true, reservation: id };
+  }
+
+  async settle(reservation: ReservationId, entry: Omit<LedgerEntry, 'id' | 'at'>): Promise<void> {
+    const { store, clock } = this.#deps;
+    const held = await store.table('reservations').get(reservation);
+    if (held === undefined) throw new Error(`no reservation ${reservation}`);
+    this.#holds.delete(held.id);
+    if (held.settled !== undefined) return;
+    const at = clock();
+    await store.table('reservations').update(held.id, { settled: { cost: entry.cost, at } });
+    await this.record(entry);
+  }
+
+  async record(entry: Omit<LedgerEntry, 'id' | 'at'>): Promise<void> {
+    const { store, clock } = this.#deps;
+    // an A/B compare variant's spend is its chat's, so the chat's budget counts every variant
+    const chat = entry.session === undefined ? undefined : (await store.table('sessions').get(entry.session))?.forkOf;
+    await store.table('ledger').insert({ ...entry, ...(chat === undefined ? {} : { session: chat }), id: mintId('ledger', this.#deps.random), at: clock() });
+    // the hub's own work has no turn to add to
+    if (entry.cost === 0 || entry.run === undefined) return;
+    const run = await store.table('runs').get(entry.run);
+    if (run === undefined) return;
+    await store.tx(async (tx) => {
+      const turn = await tx.table('turns').get(run.turn);
+      if (turn !== undefined) await tx.table('turns').update(turn.id, { cost: turn.cost + entry.cost });
+    });
+  }
+
+  async remaining(limits: ResolvedLimits, who?: { turn: TurnId; actor: ActorId }): Promise<{ cost: Usd; limitedBy: string }> {
+    const now = this.#deps.clock();
+    let cost = limits.turn.cost - (who === undefined ? 0 : await this.#turnSpent(who.turn));
+    let limitedBy = TURN_LABEL;
+    for (const rule of await this.#rules(limits)) {
+      const left = rule.maxCost - (await this.#counted(rule, who?.actor, now)).cost;
+      if (left < cost) {
+        cost = left;
+        limitedBy = budgetLabel(rule.target, rule.share);
+      }
+    }
+    return { cost: Math.max(0, cost), limitedBy };
+  }
+
+  /** What a turn has spent and holds. */
+  async #turnSpent(turn: TurnId): Promise<Usd> {
+    return (await this.#turnUsed(turn, false)).cost;
+  }
+
+  /**
+   * What a turn has used and holds: its cost, and with `counts` (a per-turn token or call cap applies) its tokens and
+   * model calls, from the ledger lines of its runs.
+   */
+  async #turnUsed(turn: TurnId, counts: boolean): Promise<SpendUse> {
+    const row = await this.#deps.store.table('turns').get(turn);
+    const held = this.#heldUse((hold) => hold.turn === turn);
+    let tokens = 0;
+    let calls = 0;
+    if (counts) {
+      const runs: RunId[] = (await allRows(this.#deps.store.table('runs'), { where: { turn } })).map((r) => r.id);
+      if (runs.length > 0) {
+        for await (const line of rows(this.#deps.store.table('ledger'), { where: { run: { in: runs } } })) {
+          tokens += line.tokens;
+          calls += 1;
+        }
+      }
+    }
+    return { cost: (row?.cost ?? 0) + held.cost, tokens: tokens + held.tokens, calls: calls + held.calls };
+  }
+
+  /** What a budget counts: settled use in its period plus what open calls hold against it. */
+  async #counted(rule: BudgetRule, actor: ActorId | undefined, now: number): Promise<SpendUse> {
+    const used = await this.#spend.used(rule, { actor, now });
+    const held = this.#heldUse((hold) => hold.budgets.includes(rule.id));
+    return { cost: used.cost + held.cost, tokens: used.tokens + held.tokens, calls: used.calls + held.calls };
+  }
+
+  #heldUse(applies: (hold: Hold) => boolean): SpendUse {
+    let use: SpendUse = NO_USE;
+    for (const hold of this.#holds.values()) {
+      if (applies(hold)) use = { cost: use.cost + hold.estimate, tokens: use.tokens + hold.tokens, calls: use.calls + 1 };
+    }
+    return use;
+  }
+
+  /**
+   * The window and all-time budgets a turn's limits name, as stored now (a rule removed since no longer counts), and
+   * with a call site, every window and all-time budget that covers it.
+   */
+  async #rules(limits: ResolvedLimits, site?: CallSite): Promise<BudgetRule[]> {
+    const table = this.#deps.store.table('budgets');
+    const named = (await Promise.all(limits.budgets.map((b) => table.get(b.rule)))).filter((r): r is BudgetRule => r !== undefined);
+    if (site === undefined) return named;
+    const ids = new Set(named.map((r) => r.id));
+    const covering = (await allRows(table)).filter((r) => r.period !== 'per-turn' && !ids.has(r.id) && coversSite(r.target, site));
+    return [...named, ...covering];
+  }
+}

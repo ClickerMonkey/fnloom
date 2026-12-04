@@ -1,0 +1,529 @@
+# Extending the hub
+
+An **extension** is a package that adds to a fnloom hub without the public code knowing it exists. The hub loads the
+packages `FNLOOM_EXTENSIONS` names when it starts; each one plugs into the **extension points** below. The public
+code defines the points and reads **capabilities**; it never asks which build it is, and it never imports an extension.
+
+This page is the contract for an extension's author: every point, its interface, where it lives, and an example.
+
+## Loading
+
+- `FNLOOM_EXTENSIONS` is a comma-separated list of package names, resolved from the hub's own `node_modules`, or
+  absolute paths to a module. Empty (the default) loads nothing. The operator sets it (an image, a service file); the
+  npm package never does.
+- Each module's default export, or its `extension` export, is a `HubExtension` (`packages/hub/src/extensions/index.ts`).
+- At start, for each extension in order (`extensions/load.ts`):
+  1. its settings (`env`) are set from the same sources as the hub's (`.env` under the environment) and parsed; a bad
+     value fails the start with every problem listed, like the hub's own; a setting may not reuse a hub setting's name;
+  2. its license is checked offline against the public key it carries;
+  3. its points are registered (below).
+
+```ts
+// an extension package's entry, e.g. node_modules/example-audit/index.ts
+import type { HubExtension } from '@fnloom/hub';
+import { env } from '@ayepi/env';
+import { z } from 'zod';
+
+const settings = env({
+  EXAMPLE_AUDIT_LICENSE: z.string().optional().describe('The license for example-audit.'),
+  EXAMPLE_AUDIT_URL: z.url().describe('Where audit records are sent.'),
+});
+
+const extension: HubExtension = {
+  name: 'example-audit',
+  version: '1.0.0',
+  capabilities: ['audit.export'],
+  license: {
+    publicKey: 'MCowBQYDK2VwAyEA…',   // the issuer's Ed25519 public key, carried by the extension
+    token: (s) => (s.audit as { EXAMPLE_AUDIT_LICENSE?: string }).EXAMPLE_AUDIT_LICENSE,
+  },
+  env: { audit: settings },
+  events: ({ capabilities, settings: parsed }) => ({
+    'auth.signed-in': async (event) => {
+      if (!capabilities.has('audit.export')) return;
+      await fetch((parsed.audit as { EXAMPLE_AUDIT_URL: string }).EXAMPLE_AUDIT_URL, { method: 'POST', body: JSON.stringify(event) });
+    },
+  }),
+};
+
+export default extension;
+```
+
+## Capabilities
+
+`Capabilities` (`@fnloom/core`, `capabilities.ts`) is the one set every part reads: `has(name)`, `list()`, `seats`,
+`notices()` and `view()`. The hub has it as `hub.capabilities`; the web app reads it at `GET /api/hubCapabilities`
+(signed in). What modules and extensions are given is a read-only view: it can't check licenses again, so nothing
+but the loader (with the hub's clock) changes what is on.
+
+- **Names** are `<area>.<feature>`, lower case and dot-separated. Families share an area: `store.<dialect>`,
+  `files.<backend>`, `queue.<backend>`, `sso.<protocol>`. `KNOWN_CAPABILITIES` lists the ones fnloom itself reads:
+
+  | Capability | Turns on |
+  |---|---|
+  | `people.manage`, `groups.manage` | more than one person; groups of people |
+  | `sharing.people` | sharing with named people and groups |
+  | `sso.oidc`, `sso.saml`, `scim.provision` | sign-in protocols; provisioning by a directory |
+  | `audit.export` | the audit log and its export |
+  | `telemetry.export` | metrics and logs exported to a collector |
+  | `model.policy`, `redaction.personal`, `retention.policy` | model policy, personal-information redaction, retention |
+  | `marketplace.public`, `marketplace.private` | the public index; a private marketplace |
+  | `store.sqlite`, `store.postgres`, `store.sqlserver` | store drivers |
+  | `files.local`, `files.s3` | files stores |
+  | `queue.store`, `queue.shared` | job queue backends |
+
+  Any other well-formed name is allowed, so an extension can define its own.
+- **The public build** (`PERSONAL_CAPABILITIES`) is one person (`seats` 1) with `store.sqlite`, `files.local`,
+  `queue.store` and `marketplace.public`.
+- **Notices** are the licenses' (`extension` names the extension) and the hub's own (no `extension`): a hub for one
+  person that has other people says so (below).
+- **An extension turns on only what its license grants**: the capabilities it lists (`HubExtension.capabilities`)
+  that a valid, unexpired license also lists. The seats are the largest a valid license gives.
+
+## One person or several
+
+The public build is for one person, the hub's **owner** (the first account made at first start). `PeopleRules`
+(`access/people.ts`, in `@fnloom/hub/extend`) is what the public code keeps to while the people capabilities are off:
+
+- **The owner** is kept in a hub option (`HUB_OWNER_OPTION`), written as the first account is made; a hub from before
+  has it found once by the old rule (the first account given a password, else the first person) and then kept. On a
+  one-person hub a turned-off owner is turned back on at start (`keepOwnerOn`).
+- **Signing in:** only the owner, until `people.manage` is back on. Another person whose password is right is refused
+  with a plain reason (`ONE_PERSON_SIGN_IN`); `signInWith` refuses them too, rolling back whatever its link wrote. Their
+  sessions end (`endKeptSessions`: removed, and `access.ended` ends their live events) at start, when the
+  `license.check` job finds the capabilities changed (it also publishes `capabilities.changed`), and at their next
+  call or refresh. A hub MCP bound to them runs nothing, and none can be bound to them.
+- **Naming no one:** what a person or model reads never names the people the hub keeps (`shownActors`): the actors
+  and actor settings lists, the people and groups lists (`hub/query`), pickers, and the context group tree show only
+  the owner of the people, and groups only with `groups.manage`.
+- **Naming others:** a budget's or priority rule's level, a policy's subject or approver, an actor setting, a context
+  group's rules or owner, an item's owner, a Vault entry's rules, a connection's or a thing's sharing: naming another
+  person needs `people.manage`, a group `groups.manage`, and sharing with them also `sharing.people`. Refused with
+  403 `PEOPLE_OFF` and the reason in words. Agents, systems, MCP clients and the hub are always fine. A revert never
+  puts back an owner refused now, and undoing a turn keeps the owner an item has. `access/actor-fields.test.ts` keeps
+  a reviewed list of every web and link endpoint that takes an actor's id, with how each is gated.
+- **Who-can-see controls:** `accessInfo.multiUser` is true only with `people.manage` and more than one person who can
+  sign in; `UiVisibility` offers "Me and chosen people" only with `sharing.people` (a `shared` rule it already has still
+  shows).
+- **A hub that already has other people** (made before, or by an extension that is gone) keeps them and everything
+  they made: nothing is removed. It logs `people.one-person` at start, and `GET /api/hubCapabilities` carries a notice
+  for the admin's banner. Turning the extension back on (with its license) lets them sign in again.
+
+## Licenses
+
+A license (`@fnloom/core`, `license.ts`) is one line, `fl1.<payload>.<signature>`:
+
+- `payload`: base64url of the JSON `{ customer, seats, capabilities, issued, expires }` (`issued` and `expires` are
+  ISO 8601 date-times);
+- `signature`: base64url of the Ed25519 signature of the UTF-8 bytes of `fl1.<payload>`.
+
+The public key is the extension's (`HubExtension.license.publicKey`: 32 raw bytes in base64 or base64url, or an SPKI
+PEM block); fnloom's public code carries no key. `verifyLicense` checks it with WebCrypto, offline. The issuer signs with
+`signLicense(payload, privateKey)`.
+
+- **Issued in the future** (past five minutes of clock drift, `LICENSE_CLOCK_SKEW`): refused.
+- **No license, a forged one, another key's:** nothing is turned on; it is logged (`license.problem`) and becomes a
+  notice (`capabilities.notices()`) the admin's banner shows.
+- **Expired:** the same, with the date: "example-audit's license for Example Co expired on …, so audit.export are off."
+  The hub checks licenses again every hour (the `license.check` job), so one that expires while it runs turns its
+  capabilities off then.
+
+**The trust model.** Each extension carries its own public key, and a license is checked against that key. So the
+signature proves the license came from whoever holds the extension's private key; it doesn't make an extension
+trustworthy. The operator trusts what they list in `FNLOOM_EXTENSIONS`: an extension runs in the hub's process with the
+hub's rights, can register any point, and could carry a key of its own making. That is the same trust as installing any
+package into the hub's `node_modules`. An enterprise build should:
+
+- pin its license key in its own code (a constant in the extension package, never read from a setting or a file a
+  customer can change), so a license signed with any other key turns nothing on;
+- ship as a signed image (or a lockfile-pinned package with integrity hashes), so the extension package itself, and
+  with it the key, can't be swapped;
+- keep the private key with the license issuer only.
+
+## The points
+
+Each point lives beside the code it extends. Factories that take an `ExtensionContext` get `{ hub, capabilities,
+settings, log }`: `hub` is every service, read inside methods (modules are built on first use), and `settings` are
+the extension's own, parsed, by slice name.
+
+### Modules (`modules`, `replaceModules`)
+
+- `modules: { [name]: (context: ModuleContext & ExtensionContext) => ModuleBuild }` adds a module, built after the
+  hub's own. Its `hooks` (`work`, `links`, `installed`) run with theirs; its `linkPlugins` are served on the system
+  link.
+- `replaceModules: Partial<HubModules>` replaces a hub module's factory (`boot/modules.ts`), the store's included.
+  Two extensions replacing one module: the last wins, with a warning.
+
+```ts
+modules: {
+  retention: ({ hub }) => ({ services: {}, hooks: { work: { up: async () => { /* start */ } } } }),
+},
+```
+
+### Store driver (`storeDrivers`)
+
+`StoreDriver` (`store/driver.ts`) is the dialect seam: the store's tables, list and record queries and migrations
+are Kysely over the driver's connection (`store/driver-store.ts`); the driver gives what Kysely doesn't translate.
+`FNLOOM_STORE` names the driver (default `sqlite`); it needs `store.<name>` on.
+
+```ts
+interface StoreDriver {
+  readonly name: string;                 // FNLOOM_STORE: 'postgres'
+  readonly capability: CapabilityName;   // 'store.postgres'
+  readonly sql: StoreSql;                // the SQL the dialect writes its own way
+  connect(options: StoreOptions): Promise<StoreConnection>;
+}
+interface StoreSql {
+  readonly columnTypes: Record<ColumnKind, ColumnType>;   // text, integer, real, bool, json: text/integer; text/bigint/jsonb; nvarchar(max)/bigint/bit
+  cell(value: FilterValue, json: boolean): FilterCell;    // how a filter value compares with a column, or (json) with a value inside JSON (SQLite: booleans as 1 and 0; Postgres: jsonb)
+  jsonValue(column, path): RawBuilder;                    // json_extract; ->> / #>>; JSON_VALUE
+  anyElement(column, path, match): RawBuilder<SqlBool>;   // exists over json_each; jsonb_array_elements; OPENJSON
+  containsText(value, needle, json): RawBuilder<SqlBool>; // case-insensitive contains: instr(lower(..)); strpos(lower(..)); charindex
+  columns(db, table): Promise<Set<string>>;               // pragma_table_info; information_schema.columns
+  order(value, 'asc' | 'desc'): RawBuilder;               // absent values first ascending, last descending: nulls first/last; SQL Server's default
+  concat(a, b): RawBuilder;                               // a || b; a + b or concat()
+  upsert(db, { table, key, rows, conflict }): Promise<bigint>;  // on conflict do nothing / do update; merge
+  generatedKey(column): ColumnDefinitionBuilder;          // integer primary key; generated always as identity; identity(1,1)
+}
+interface StoreConnection {
+  readonly root: Scope;                        // the connection and transaction model: its Kysely dialect, transactions,
+                                               // savepoints, and `exclusive` (work nothing else may interleave with)
+  text(scope): TextIndex;                      // FTS5; tsvector + GIN; full-text catalogs
+  vectors(scope): VectorIndex;                 // sqlite-vec; pgvector; SQL Server's vector type or another store
+  ports(scope): AyepiPorts;                    // the work queue, key/value, pub/sub and rate store
+  migrateIndexes(scope): Promise<{ embedders; rebuiltVectors }>;   // the indexes' own tables (FTS5's virtual table, vec0 tables)
+  close(): Promise<void>;
+}
+```
+
+Everything else is the store's, written once in Kysely over `StoreSql`: the hub's tables (`store/table.ts`,
+`store/query.ts`: filters, `is distinct from`, cursors), list and record queries (`store/lists.ts`, `store/records.ts`),
+migrations (`store/migrate.ts`: tables, columns and indexes from the row schemas, the `_tables` meta table) and the
+bookkeeping tables' DDL (`store/auxTables.ts`). SQLite's own parts are the driver's: its connection, the
+immediate-transaction dialect and the gate (`store/sqlite-connection.ts`), its SQL (`store/sqlite-sql.ts`), FTS5
+(`store/text.ts`) and sqlite-vec (`store/vectors.ts`).
+
+SQLite (`store/sqlite.ts`, `sqliteDriver`) is the public driver. The store's tests open their stores through
+`openTestStore` (`store/fixtures.ts`), which uses the driver `FNLOOM_TEST_STORE_DRIVER` names among the ones
+registered with `registerTestDriver` (SQLite by default), so a driver package runs the same tests against its database;
+the hub's shared test store (`testStore`, `testing.ts`) opens on it too. A driver over the network registers it with
+`busy` (whether a statement is still waiting for its answer), and the tests' `settle` then waits for its answers as
+SQLite's come at once. A driver package imports the seam's types
+(`StoreSql`, `StoreConnection`, `Scope`, `Db`, the index and port interfaces) and the helpers it shares with SQLite's
+(`queryWords`, `vectorTable`, `similarity`, `chunks`, `WITHIN_CHUNK`, `StoreError`, `PORT_PREFIX`, `DriverStore`) from
+`@fnloom/hub/extend`, and `registerTestDriver` and `openTestStore` from `@fnloom/hub/extend/testing`.
+
+### Files store (`filesStores`)
+
+`FilesBackend` (`resources/storage.ts`): `{ name, capability, open(options: ContentFilesOptions): ContentFiles }`,
+where `ContentFilesOptions` is `{ at, dir, database, store?, busyTimeout, clock, onError? }` and `ContentFiles` is
+`{ files: FileStore, close(): void }`. `FNLOOM_CONTENT_AT` names it: the public `files` (under the data folder) and
+`database` (`resources/sqlite-files.ts`, a table in the hub's SQLite file, so it is refused unless `FNLOOM_STORE` is
+`sqlite`), both `files.local`. Anything giving an `@ayepi/files` `FileStore` works: S3-compatible storage through `@ayepi/files`.
+
+### Job queue backend (`queueBackends`)
+
+`QueueBackend` (`execution/queue-backends.ts`): `{ name, capability, open({ store, settings, log }): { ports, close? } }`,
+where `ports` are the `@ayepi/work` queue, key/value store and pub/sub plus a rate store (`AyepiPorts`).
+`FNLOOM_QUEUE` names it; the public `store` (`queue.store`) is the store's own ports. The hub's run and model-call
+queues run on it, with the Vault's guard in front of every job.
+
+### Identity providers (`identityProviders`)
+
+`IdentityProviderFactory` (`api/identity-providers.ts`): `(context: IdentityContext) => IdentityProvider`. The public
+provider is `password` (local sign-in); OpenID Connect, SAML and SCIM are an extension's.
+
+```ts
+interface IdentityContext {
+  auth: Pick<Authenticator, 'signInWith'>;   // sign the person in
+  handoffs: Pick<SignInHandoffs, 'issue'>;     // hand the session to the browser that started the sign-in
+  store; log; clock; settings;                 // the hub's (settings.hubEnv.FNLOOM_URL is where providers send people back)
+  capabilities: Capabilities;
+  extensionSettings: Record<string, object>;   // the extension's own settings, by slice
+}
+interface IdentityProvider {
+  name: string;                                // unique: 'oidc', 'saml'
+  capability?: CapabilityName;                 // left out while it is off
+  routes?: FileRoute[];                        // a start and a callback, a SAML consumer, SCIM endpoints
+  options?(): SignInOption[];                  // sign-in page buttons: { id, label, href } (setup's signInOptions)
+  takesOverPasswords?(): boolean;              // then only the owner signs in with a password (break-glass)
+}
+```
+
+- **Signing a person in:** `auth.signInWith(link, device)`, where `link(store)` runs in one store transaction and
+  answers `{ user }` (found, made or synced as the provider decides) or `{ refused: reason }`. The hub opens the
+  session, refusing a person turned off or anyone but the owner on a one-person hub, and publishes `auth.signed-in`
+  (`method: 'external'`) or `auth.sign-in-refused`. Any refusal rolls the transaction back, so nothing the link wrote
+  is kept. **The hub trusts the link:** it never checks who the person is. The provider must verify the identity
+  itself (an ID token's signature, issuer, audience and nonce; a SAML assertion's signature) before its link names
+  anyone, and must never sign someone in from what the browser alone says.
+- **Handing the session over:** `handoffs.issue(tokens, next)` keeps the tokens under a one-time code and answers the
+  redirect (`/sign-in?next=…#signin=<code>`) and a signed httpOnly cookie on the redeem endpoint's path (`setCookie`
+  writes it). The sign-in page swaps the code once, within a minute, and only with that cookie (`redeemSignIn`).
+
+A provider answers its own HTTP routes, and its provisioning endpoints go in its routes or an API slice. The list is
+`hub.api.signIns`.
+
+### Model-call hooks (`modelCallHooks`)
+
+An ordered chain around every model call of every modality (`execution/model-hooks.ts`). The built-ins have fixed
+places: `vault.mask` (100), `budget` (200: the hold before, the settlement after), `records` (300: the model call and
+interaction records). An extension's hook:
+
+```ts
+interface ModelCallHook {
+  readonly name: string;
+  readonly order?: number;   // between 100 and 200 (default 150: after the mask, before the hold) or above 300; never before the mask
+  before?(call: ModelCallView): undefined | { refuse: string } | Promise<…>;   // change call.request in place, or refuse
+  after?(call: ModelCallView, end: ModelCallEnd): void | Promise<void>;       // record
+}
+```
+
+`ModelCallView` has the modality, the request, the model, the estimate, and the run, person, system, fn, session and
+purpose. A refused call fails with `ModelCallRefused` (the reason in it); refused before the hold, nothing is held or
+recorded; after the records opened, it is recorded as failed with the reason. After hooks run once the built-ins have
+settled the call; one that throws is logged. Example: a policy that allows only some models for a group refuses in
+`before`; a redaction hook rewrites `call.request.messages`.
+
+### Auditable events (`events`)
+
+`AUDIT_EVENTS` (`bus.ts`) is a stable list; names and fields only grow:
+
+| Event | When | Fields |
+|---|---|---|
+| `auth.signed-in` | a person signed in (a password, a provider, or making the first admin) | `user`, `method` (`password`, `external`), `device` |
+| `auth.sign-in-refused` | a sign-in was refused | `method`, `reason` |
+| `admin.action` | an admin-only web API call succeeded, in any slice | `by`, `endpoint`, `read` (it only read; `api/web/admin-actions.ts`) |
+| `permission.changed` | who may see or do what changed | `by`, `change`: `sharing` (`target`, `owner`, `visibility`, `with`), `role` (`user`, `role`, `disabled`), `membership` (`group`, `user`, `member`) or `context-group` (`group`, `action`) |
+| `vault.used` | a Vault entry was used, refused, revealed or changed | `use` (its audit row, no value) |
+| `model.call` | a model call ended, or a hook refused it | `call` (absent when refused before its records), `modality`, `provider`, `model`, `status` (`done`, `failed`, `aborted`, `refused`), `cost`, `tokens`, `run`, `purpose`, `refused` |
+| `mcp.call` | an MCP client called a fn | `mcp`, `fn`, `actor`, `run` or `refused` |
+| `context.decision` | context proposals decided, or items' status set | `by`, `on` (`proposals`, `status`), `decision` (`accept`, `reject`, `approve`, `hide`, `restore`, `confirm_removal`), `items` |
+
+Pairing a system (a phone scanning its code, an admin approving it) signs no person in: the admin's approval is an
+`admin.action`.
+
+`events: (context) => ({ 'auth.signed-in': (data) => … })` subscribes; a listener that throws is logged.
+
+### Telemetry (`telemetry`)
+
+- **Metrics** (`telemetry/index.ts`): `HUB_METRICS` is the contract of names, types and labels dashboards and
+  alerts are written against; label values are bounded (never ids, never anything a person authors: runs of the fns
+  a person saved share `fn="llm:saved"`).
+
+  | Metric | Type | Labels |
+  |---|---|---|
+  | `fnloom_info` | gauge | `version` |
+  | `fnloom_runs_total` | counter | `system`, `fn`, `status` |
+  | `fnloom_run_duration_seconds` | histogram | `system`, `status` |
+  | `fnloom_model_calls_total` | counter | `provider`, `model`, `modality`, `status` (`refused` too) |
+  | `fnloom_model_cost_usd_total`, `fnloom_model_tokens_total` | counter | `provider`, `model` |
+  | `fnloom_queue_depth`, `fnloom_queue_dead_letters` | gauge | `queue` |
+  | `fnloom_http_requests_total` | counter | `route`, `method`, `status` (`2xx`…) |
+  | `fnloom_http_request_duration_seconds` | histogram | `route`, `method` |
+  | `fnloom_systems_connected` | gauge | |
+
+  `hub.telemetry.registry` keeps them; `render()` gives the Prometheus text format, `families()` the samples.
+- **Exporters**: `exporters: [(context) => ({ name, start(telemetry), stop?() })]`, started once the hub listens and
+  stopped before it stops taking requests. A Prometheus or Mimir scrape is a route (below) answering
+  `telemetry.registry.render()`; an OpenTelemetry exporter pushes `families()`.
+- **The public build exposes no metrics endpoint.** The hub's port is often on a network, and an unauthenticated
+  `/metrics` would show what it does to anyone who can reach it; the app's Metrics page already reads the stored
+  records. An extension with `telemetry.export` serves or pushes them.
+- **Logs** are `@ayepi/log` records with a stable dotted key. `FNLOOM_LOG_JSON=true` writes JSON lines to stdout for a
+  collector; `logTransports: [(settings) => Transport]` adds a transport (for example Loki's push API). Every record
+  is masked by the Vault's guard before any transport sees it.
+
+### Scheduled jobs (`jobs`)
+
+`ScheduledJob` (`jobs/index.ts`): `{ name, every, runAtStart?, run(signal) }`. Jobs run from when the hub listens
+until it stops taking requests; a run never overlaps the last; one that throws is logged. The hub's own are
+`content.uploads.sweep` and `license.check`. The scheduler is `RunningHub.extensions.jobs`.
+
+### Web API slices (`apiSlices`)
+
+`apiSlices: [(context) => plugin({ name, spec }).handlers(…)]`: `@ayepi/plugin` plugins installed after the hub's
+own, merged into the same spec (and its docs at `/docs/*` when on), served under `/api`. Use the hub's middleware
+(`hubAuth`, `adminOnly`) from `@fnloom/core` in the slice's spec to require a sign-in or an admin.
+
+### HTTP routes (`routes`)
+
+`routes: [(context) => FileRoute]` (`api/serve.ts`: `serve(req, res, path): Promise<boolean>`), tried after the
+hub's own routes and before the web app's fallback. A `/metrics` endpoint, a webhook, provisioning endpoints.
+
+### Marketplace sources (`marketplaceSources`)
+
+`MarketplaceSource` (`marketplace/index.ts`): `{ name, capability, search({ text, limit }, signal) }` answering
+listings (`name`, `description`, `version`, `install`: an npm spec, a git URL or a package URL, `publisher`,
+`reviewed`, `homepage`). The public source reads the public index (`FNLOOM_MARKETPLACE_URL`, `marketplace.public`);
+`RunningHub.extensions.marketplace.search` asks every source that is on.
+
+### Hub fns (`hubFns`)
+
+Fns of the hub's own `hub` system that chat calls (`extensions/hub-fns.ts`): an admin's People writes, say, done by
+asking. Each `ExtensionHubFn` is declared as the hub declares its own and runs on the hub's own executor:
+
+```ts
+interface ExtensionHubFn {
+  readonly name: string;                    // its local name: it runs as hub/<name>
+  readonly def: FnDef;                      // fn({ description, instructions, args, returns, examples, tags, group }) or adminEndpointFn(...)
+  readonly capability?: CapabilityName | readonly CapabilityName[];   // all needed: left out while any is off at start, refused while any is off
+  implement(context: ExtensionContext): { run(args, call: HubFnCall): Promise<result> };   // made once, on its first run
+}
+interface HubFnCall { user: UserInfo; run: RunId; session?: SessionId; signal: AbortSignal; progress(report): void }
+```
+
+- **Declaring:** `fn()` with gin types, or `adminEndpointFn(description, instructions, endpoint, examples, group?)` for
+  an endpoint of the extension's own API slice: its args are the endpoint's body (read them back with
+  `toolArgsOf(endpoint.cfg.body).read(args)`), its result the endpoint's response, and it is tagged `admin`, exactly as
+  the hub's own admin fns are. It must be native and have at least one example; `group` is one of the hub's API groups
+  (`HUB_GROUP_NAMES`: `people`, `rules`, `systems`, …) or none. Write the description and instructions for a model that
+  sees only the fn: what it does, what each arg means, where ids come from, what it answers and when it is refused.
+- **The same as the hub's own:** its declaration joins the hub's contract where the catalog imports it
+  (`boot/hub-manifest.ts`), so it is listed, searched, grouped, described and versioned with the built-in fns, and its
+  runs are the hub's runs: the same policies (a fn tagged `read` runs without asking; any other waits for the person's
+  approval unless a policy allows it), budgets, run records, metrics, MCP rules and audit events (whatever its
+  implementation publishes on the bus, such as `permission.changed`).
+- **Admins only:** a fn tagged `admin` runs only for an admin (the person whose turn it is); anyone else's run fails
+  with "only an admin can change this", as a built-in admin fn's does.
+- **Capabilities:** name every capability the fn's work needs (a fn that adds a group needs `people.manage` and
+  `groups.manage`). A fn with one off when the hub starts is neither added to the hub's contract nor implemented
+  (logged `extension.hub-fn.off`), so no one is offered it and nothing can run it by name; a license that turns it on
+  takes effect at the next start. A run while one is off (a license that expired since) fails with code
+  `capability-off` and the reason in words.
+- **Refused before asking:** both rules are checked before the policies (`RunExecutor.refusal`, which `HubFns` answers
+  from `registerRefusal`), so a run that would be refused fails at once and no one is asked to approve it; they are
+  checked again as the run starts.
+- **No replacing, no shadowing:** a name the hub's own contract has, or one another extension adds, fails the load
+  (`prepareExtensions`) with every problem listed, as does a bad name, a missing example or an unknown group; the hub
+  checks again as it starts.
+
+```ts
+import { adminEndpointFn, toolArgsOf, type ExtensionHubFn, type HubServices } from '@fnloom/hub/extend';
+import { mintId, type ActorId } from '@fnloom/core';
+import { endpoint, spec } from '@ayepi/core';
+import { z } from 'zod';
+
+// an endpoint of the extension's own API slice (`apiSlices`), which the fn is declared from
+const teamsSlice = spec({ endpoints: {
+  addTeam: endpoint({ body: z.object({ name: z.string() }), response: z.object({ id: z.string() }), ws: 'addTeam' }),
+} });
+const { addTeam } = teamsSlice.endpoints;
+
+/** What the endpoint's handler and the fn both run. */
+async function addTeamFor(hub: HubServices, data: { name: string }, by: ActorId): Promise<{ id: string }> {
+  const id = mintId('actor');
+  await hub.store.table('actors').insert({ id, kind: 'group', name: data.name, about: '', createdAt: hub.clock(), disabled: false });
+  hub.log.info('team.added', { actor: id, by });
+  return { id };
+}
+
+const addTeamFn: ExtensionHubFn = {
+  name: 'add_team', capability: ['people.manage', 'groups.manage'],
+  def: adminEndpointFn('Add a team: a group of people with this name. Answers its actor id.', 'Use it when an admin makes a team. …', addTeam,
+    [{ args: { name: 'Finance' }, note: 'A team called Finance.' }], 'people'),
+  implement: ({ hub }) => ({ run: (args, call) => addTeamFor(hub, toolArgsOf(addTeam.cfg.body).read(args), call.user.id) }),
+};
+// in the HubExtension: hubFns: [addTeamFn]
+```
+
+### Settings (`env`)
+
+`env: { [slice]: env({...}) }`: `@ayepi/env` slices, set from the hub's sources and parsed at start. They are the
+extension's own: `.env.example` lists only the public hub's settings, so document them in the extension.
+
+### Web bundle (`web`)
+
+`web: { dir, entry }`: `dir` is an absolute path to a folder holding only what browsers may load (the bundle's build,
+never the package root), `entry` the ES module the app imports, a path inside it. The hub serves that folder's files at
+`/extensions/<name>/<path>`: never a dotfile, a `..`, or a link that leads out of the folder. It lists every extension at
+`GET /api/extensions` (anyone may read it, so the app can load bundles before sign-in; with no extensions it answers
+`200 []`, never 404):
+
+```json
+[{ "name": "example-audit", "version": "1.0.0", "webBundle": "/extensions/example-audit/bundle.js", "capabilities": ["audit.export"] }]
+```
+
+`capabilities` are the ones its license turned on. `ExtensionView` (`@fnloom/core`) is the schema.
+
+## Building against fnloom
+
+An extension imports only what fnloom promises it:
+
+- `@fnloom/core`: schemas, `Capabilities`, licenses (`verifyLicense`,
+  `signLicense`), the web spec and its middleware (`tel`, `hubAuth`, `adminOnly`).
+- `@fnloom/hub/extend`: the contract (`HubExtension` and every point's interface) and the helpers a point needs:
+  `PeopleRules`, `hubOwner`, `SignInHandoffs`, `setCookie`, `clearCookie`, `signInPage`, `safeNext`, `SignedPayloads`,
+  `cookiesOf`, `proxyTrust`, `findUserByEmail`, `breakGlassAdmin`, `personViews`, `hubReads` (lists searched and paged
+  in SQL), `allRows`, `FullHandlers`, `deviceOf`; for hub fns, the SDK's `fn`, `g`, `adminEndpointFn` and `toolArgsOf`,
+  and `HUB_GROUP_NAMES`.
+- `@fnloom/hub/extend/testing`: a whole hub in a test (`startHub`, `prepareExtensions`, `fakeModules`, `testSettings`,
+  `recordingPush`, `memoryLog`, `SETUP_FILE`, `severalPeople`), and for hub fns every real module (`hubModules`) with a
+  scripted model whose tool calls drive chat turns (`ScriptedProvider`, `SCRIPTED_AS`, `TEST_MODEL`, `calls`, `says`).
+- `@fnloom/web/extensions` (types): `WebExtensionApi` and the contributions. A web bundle keeps `vue` and
+  `@fnloom/sdk` external (`sharedModules` and `inlineCss` from `@fnloom/sdk/build`).
+
+The extension runs in the hub's process, so it must share the hub's copy of every library (zod, ayepi, vue): install it
+into the hub's `node_modules` beside fnloom, never with its own copies.
+
+## Keeping the public build clean
+
+`npm run no-enterprise -- --check` (part of `npm run check`, and of the release workflow before it publishes) fails
+when any tracked code, configuration or Markdown file (tests and `test-fixtures/` included) names an extension
+package, when one other than a test or fixture sets `FNLOOM_EXTENSIONS`, and when the npm package's files
+(`scripts/release/contents.ts`, and `.release/stage` and `.release/packages` after `npm run release:pack`) hold a test or fixture or name an
+extension package. It also fails when a
+tracked file is an internal note kept outside this repository, or when a staged package holds one.
+
+## Testing an extension point
+
+`packages/hub/src/extensions/test-fixtures/test-extension.ts` uses every point; `extensions/points.test.ts` starts a
+hub with it and proves each is registered and used, `extensions/hub-fns.test.ts` runs its hub fns from chat on a hub
+with every real module, and `extensions/load.test.ts` covers loading, settings and licenses. They never ship.
+
+## The web app
+
+The app never names an extension; it loads what the hub lists. The code is in `packages/web/src/extensions/`.
+
+**Loading.** Before it mounts (waiting at most 4 seconds; what loads later still joins), the app reads
+`GET /api/extensions`. The hub answers `200 []` when it has none (never 404); the app still reads a 404, as an older hub
+would answer, the same way. A 404 or an empty list means no extensions and the public build's capabilities; a 401 is read
+again on sign-in. Signed in, it reads `GET /api/hubCapabilities`, whose set wins over the list's union. For each
+`webBundle`, in the hub's order, it imports the module (it must be on the hub's own address; the dev server proxies
+`/extensions`) and calls its `register(api)` (named, or the default export). Bundles keep `vue` and `@fnloom/sdk`
+external, like systems' client builds. One bundle's registrations commit together: a bundle that won't import, has no
+`register`, throws, or claims a path the app already answers adds nothing; it is logged and admins see a banner at the
+top of the admin area (with the hub's notices). The rest of the app carries on.
+
+**Registering** (`WebExtensionApi`):
+
+| Call | Adds | URL | Route name |
+|---|---|---|---|
+| `addPage` | a page; `nav: { label, icon }` puts it in the sidebar after the systems' pages; `admin`, `public`, `bare` as the app's routes | its `path` | `extension:<name>:page:<id>` |
+| `addAdminPage` | an admin page; `nav: { label, icon, group }` joins an admin nav group (`systems`, `fns`, `models`, `people`, `rules`, `activity`, `mcps`), or none for a group of its own at the end | `/admin/<path>` | `extension:<name>:admin:<id>` |
+| `addSettingsSection` | a Settings tab after the app's own (`adminOnly`) | `/settings/<id>` | `extension:<name>:settings:<id>` |
+| `addPeopleTab` | a tab on the admin People page | `/admin/people/<id>` | `extension:<name>:people:<id>` |
+| `addToSlot(name, entry)` | a component in a named slot | | |
+
+Each takes an `id` (lower case, digits, dashes; unique per kind), an optional `order` (lower first, ties in registration
+order) and an optional `capability` (added only while it is on); a page takes `component` or `load` (imported on first
+visit). `api.capabilities`, `api.stores`, `api.hub` and `api.routeName(kind, id)` are there for the bundle's own code,
+and:
+
+- `api.components`: the app's own components, the ones system pages get (`SharedComponents` and `AppPartComponents`
+  of `@fnloom/sdk`: `Frame`, `Input`, `Button`, `Select`, `Dialog`, `Card`, `Tabs`, `Switch`, `Banner`, `Badge`,
+  `LoadState`, `Facts`, `Confirm`, …), so an extension's pages look and behave like the app's;
+- `api.call(endpoint, body?, { method })`: an endpoint of the hub's web API by name (the extension's own slice, which
+  `api.hub` doesn't know), over HTTP as the signed-in person; an expired sign-in is renewed once; a refusal throws an
+  `ExtensionCallError` with the hub's `status`, `code` and words.
+
+**The People page** (`/admin/people`) shows only the tabs extensions add (`addPeopleTab`), opening the first; with none
+(a hub for one person) it isn't in the admin nav. The password sign-in limits and proxy setting are the hub's own, in
+Settings › Hub.
+
+**Slots** (`<ExtensionSlot name bind>`; nothing registered draws nothing, no wrapper): `admin.top` (under the admin nav),
+`people.page` (under the People page's tab, `tab`), `settings.hub` and `settings.account` (the end of those sections),
+`context.group-dialog` (the Context group dialog after its rules, `group` and `parent`).
+
+**Capabilities in the UI:** `useCapabilities()` gives `has(name)`, `all(...)`, `any(...)`, `list()`, `seats`, and
+`can(...)`, a computed for a `v-if`. Without extensions (or a provider, as in a component test) it is the public build's set.

@@ -1,0 +1,337 @@
+/**
+ * The artifacts client's logic, apart from any component: links to the Artifacts page, what the card and the page say
+ * about a check, the Markdown a preview draws (a diagram fenced, a widget left for its own view), a deck's slides as
+ * the browser splits them, the page's reads (the person's artifacts and the shared library through the hub's records,
+ * read fns run as the person: versions, diff, export, render, widgets/draw) and its writes (rewrite, revert, a sheet's
+ * cells, share and copy as the person's own runs, so their checks and undo are the chat's). Every output read from the
+ * hub is parsed, never assumed.
+ */
+import { QualifiedName, RecordId, ResourceUri, jsonOf, systemPagePath, type DataRecord, type Json, type ReadFnArgs, type RecordGet, type RecordPage, type RecordQuery } from '@fnloom/core';
+import type { PageHost, RunOutcome } from '@fnloom/sdk';
+import { imageEmbeds, resolveImageEmbeds } from '@fnloom/system-images';
+import { z } from 'zod';
+import { LIBRARY_PAGE, splitFences, readWidgetFence, type ArtifactKind, type CellInput, type ArtifactValue, type CheckResult, type DocPiece, type ExportFormat, type WidgetEmbed } from '../shared/index.ts';
+
+/** The type the page reads. */
+export const ARTIFACT_TYPE = QualifiedName.parse('artifacts/Artifact');
+/** The shared library's type. */
+export const SHARED_TYPE = QualifiedName.parse('artifacts/SharedArtifact');
+
+/** Which library the page shows. */
+export type LibraryScope = 'mine' | 'shared';
+
+/** The Artifacts page, or one artifact on it. */
+export function libraryHref(id?: string): string {
+  return systemPagePath('artifacts', LIBRARY_PAGE, id === undefined ? [] : [id]);
+}
+
+/** A check in a few words: "No problems", "2 errors, 1 warning". */
+export function checkLine(check: Pick<CheckResult, 'errors' | 'warnings'>): string {
+  if (check.errors === 0 && check.warnings === 0) { return 'No problems'; }
+  const parts = [
+    ...(check.errors === 0 ? [] : [`${String(check.errors)} ${check.errors === 1 ? 'error' : 'errors'}`]),
+    ...(check.warnings === 0 ? [] : [`${String(check.warnings)} ${check.warnings === 1 ? 'warning' : 'warnings'}`]),
+  ];
+  return parts.join(', ');
+}
+
+const KIND_LABELS: Readonly<Record<ArtifactKind, string>> = { document: 'Document', diagram: 'Diagram', sheet: 'Sheet', deck: 'Deck', page: 'Page' };
+
+/** A kind in words. */
+export function kindLabel(kind: ArtifactKind): string {
+  return KIND_LABELS[kind];
+}
+
+/** The downloads a kind offers, in the order shown. */
+export function downloadsOf(kind: ArtifactKind): Array<{ format: ExportFormat; label: string }> {
+  switch (kind) {
+    case 'diagram': return [{ format: 'svg', label: 'SVG' }, { format: 'png', label: 'PNG' }, { format: 'pdf', label: 'PDF' }, { format: 'mmd', label: 'Mermaid' }];
+    case 'sheet': return [{ format: 'xlsx', label: 'Excel' }, { format: 'csv', label: 'CSV' }, { format: 'png', label: 'PNG' }, { format: 'json', label: 'JSON' }];
+    case 'deck': return [{ format: 'pptx', label: 'PowerPoint' }, { format: 'pdf', label: 'PDF' }, { format: 'html', label: 'HTML' }, { format: 'md', label: 'Markdown' }];
+    case 'page': return [{ format: 'html', label: 'HTML' }, { format: 'pdf', label: 'PDF' }, { format: 'png', label: 'PNG' }];
+    case 'document': return [{ format: 'pdf', label: 'PDF' }, { format: 'docx', label: 'Word' }, { format: 'html', label: 'HTML' }, { format: 'md', label: 'Markdown' }];
+  }
+}
+
+/** One slide as the browser shows it: its id, layout, Markdown (directives taken out) and notes. */
+export interface PreviewSlide {
+  readonly id: string;
+  readonly layout: string;
+  readonly markdown: string;
+  readonly notes: string;
+}
+
+/** A deck's look from its front matter, as the preview draws it. */
+export interface PreviewDeck {
+  readonly theme: string;
+  readonly size: string;
+  readonly slides: PreviewSlide[];
+}
+
+const DIRECTIVE = /^\s*<!--\s*(slide|layout|notes|column)\s*:?([\s\S]*?)-->\s*$/;
+
+/**
+ * A deck split into slides the way the server reads it: front matter first, slides between lines that are only ---
+ * (outside code fences), and the directive comments (slide id, layout, notes, column) taken out of each body.
+ */
+export function deckSlides(source: string): PreviewDeck {
+  let body = source.replace(/\r\n/g, '\n');
+  let theme = 'light';
+  let size = '16:9';
+  const front = /^---\n([\s\S]*?)\n---\n?/.exec(body);
+  if (front !== null) {
+    theme = /^theme:\s*["']?(\w+)/m.exec(front[1] ?? '')?.[1] ?? theme;
+    size = /^size:\s*["']?(\d+:\d+)/m.exec(front[1] ?? '')?.[1] ?? size;
+    body = body.slice(front[0].length);
+  }
+  const chunks: string[][] = [[]];
+  let fence = '';
+  for (const line of body.split('\n')) {
+    const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (marker !== undefined) { fence = fence === '' ? marker : (line.trim().startsWith(fence) ? '' : fence); }
+    if (fence === '' && line.trim() === '---') { chunks.push([]); continue; }
+    chunks[chunks.length - 1]?.push(line);
+  }
+  const slides = chunks.map((lines, index): PreviewSlide => {
+    let id = `s${String(index + 1)}`;
+    let layout = 'content';
+    const notes: string[] = [];
+    const text = lines.join('\n').replace(/<!--([\s\S]*?)-->/g, (comment) => {
+      const directive = DIRECTIVE.exec(comment);
+      if (directive === null) { return comment; }
+      const value = (directive[2] ?? '').trim();
+      if (directive[1] === 'slide') { id = value || id; }
+      if (directive[1] === 'layout') { layout = value || layout; }
+      if (directive[1] === 'notes') { notes.push(value); }
+      return directive[1] === 'column' ? '\n\n' : '';
+    });
+    return { id, layout, markdown: text.trim(), notes: notes.join('\n') };
+  }).filter((slide) => slide.markdown !== '' || slide.notes !== '');
+  return { theme, size, slides };
+}
+
+/** One piece a preview draws: Markdown (with Mermaid fences the app draws), or a widget to run. */
+export type PreviewPiece = { readonly kind: 'markdown'; readonly text: string } | { readonly kind: 'widget'; readonly embed: WidgetEmbed; readonly key: string } | { readonly kind: 'problem'; readonly text: string };
+
+/** What a preview draws for a source: a diagram as one Mermaid fence, a document split at its widgets. */
+export function previewPieces(kind: ArtifactKind, source: string): PreviewPiece[] {
+  if (kind === 'diagram') { return [{ kind: 'markdown', text: `\`\`\`mermaid\n${source}\n\`\`\`` }]; }
+  // front matter shows as its title, not as a code block
+  const body = source.replace(/^---\n[\s\S]*?\n---\n/, (front) => {
+    const title = /^title:\s*["']?(.+?)["']?\s*$/m.exec(front)?.[1];
+    return title === undefined ? '' : `# ${title}\n\n`;
+  });
+  return splitFences(body, ['widget']).map((piece: DocPiece, index): PreviewPiece => {
+    if (piece.kind === 'text') { return { kind: 'markdown', text: piece.text }; }
+    const read = readWidgetFence(piece.body);
+    return read.ok ? { kind: 'widget', embed: read.embed, key: `${String(index)}:${piece.body}` } : { kind: 'problem', text: read.problem };
+  });
+}
+
+/** An artifact's value as the page reads it from a record. */
+const StoredValue = z.object({
+  kind: z.enum(['document', 'diagram', 'sheet', 'deck', 'page']),
+  title: z.string(),
+  about: z.string(),
+  source: z.string(),
+  text: z.string(),
+  tags: z.array(z.string()),
+  chat: z.string().optional(),
+  madeBy: z.string().optional(),
+  errors: z.number(),
+  warnings: z.number(),
+  sharedFrom: z.string().optional(),
+  sharedBy: z.string().optional(),
+});
+
+/** An artifact as the page shows it: its record, value and version, and for a shared copy, who shared it. */
+export interface Opened {
+  readonly id: string;
+  readonly version: number;
+  readonly value: ArtifactValue;
+  readonly updatedAt: number;
+  readonly shared?: { readonly from: string; readonly by: string };
+}
+
+/** A record as the page shows it, when it is an artifact. */
+export function openedOf(record: DataRecord): Opened | undefined {
+  const parsed = StoredValue.safeParse(record.value);
+  if (!parsed.success) { return undefined; }
+  const { chat, madeBy, sharedFrom, sharedBy, ...rest } = parsed.data;
+  const value: ArtifactValue = { ...rest, ...(chat === undefined ? {} : { chat }), ...(madeBy === undefined ? {} : { madeBy }) };
+  const shared = sharedFrom === undefined || sharedBy === undefined ? {} : { shared: { from: sharedFrom, by: sharedBy } };
+  return { id: record.id, version: record.version, value, updatedAt: record.updatedAt, ...shared };
+}
+
+/** The hub calls the page makes, as `host.hub` gives them. */
+export interface LibraryHub {
+  records(query: RecordQuery): Promise<RecordPage>;
+  record(query: RecordGet): Promise<{ record?: DataRecord | undefined }>;
+  readFn(call: ReadFnArgs): Promise<Json>;
+  download(query: { uri: ResourceUri }): Promise<{ url: string; mime: string; size: number }>;
+  run(fn: QualifiedName, args: Json): Promise<RunOutcome>;
+}
+
+/** The page's hub calls, from its host. */
+export function libraryHub(host: Pick<PageHost, 'hub' | 'runs'>): LibraryHub {
+  let runs: ReturnType<PageHost['runs']> | undefined;
+  const records = host.hub.caller('records');
+  const record = host.hub.caller('record');
+  const readFn = host.hub.caller('readFn');
+  const download = host.hub.caller('downloadResource');
+  return {
+    records: (query) => records.call(query),
+    record: (query) => record.call(query),
+    readFn: (call) => readFn.call(call),
+    download: (query) => download.call(query),
+    run: (fn, args) => {
+      runs ??= host.runs({ title: () => 'Artifacts' });
+      return runs.run(fn, args);
+    },
+  };
+}
+
+/** One version as the page lists it. */
+export interface VersionRow {
+  readonly version: number;
+  readonly change: string;
+  readonly at: number;
+  readonly title: string;
+  readonly size: number;
+}
+
+const Versions = z.object({ items: z.array(z.object({ version: z.number(), change: z.string(), at: z.union([z.number(), z.string()]), title: z.string(), size: z.number() })) });
+const Diff = z.object({ diff: z.string() });
+const Rendered = z.object({ images: z.array(z.object({ uri: ResourceUri })), pages: z.number() });
+const Exported = z.object({ uri: ResourceUri, name: z.string() });
+const Problem = z.object({ severity: z.enum(['error', 'warning']), message: z.string(), line: z.number().optional(), where: z.string().optional() });
+const Written = z.object({ artifact: z.object({ version: z.number() }), check: z.object({ ok: z.boolean(), errors: z.number(), warnings: z.number(), problems: z.array(Problem) }) });
+const Drawn = z.object({ title: z.string(), problem: z.string().optional() });
+const Shared = z.object({ shared: z.object({ id: z.string() }), updated: z.boolean() });
+const Copied = z.object({ artifact: z.object({ id: z.string() }) });
+const DrawnResult = z.object({ result: z.record(z.string(), z.custom<Json>(() => true)) });
+const ImageRead = z.object({ uri: z.string() });
+
+/** A fn by name. */
+const fnName = (name: string): QualifiedName => QualifiedName.parse(name);
+
+/** The page's reads and writes, over its hub calls. */
+export class Library {
+  readonly #hub: LibraryHub;
+
+  constructor(hub: LibraryHub) {
+    this.#hub = hub;
+  }
+
+  /** The person's artifacts (or the shared library), newest change first, or the best matches for some words. */
+  async list(search: string, kind: ArtifactKind | '', scope: LibraryScope = 'mine'): Promise<Opened[]> {
+    const words = search.trim();
+    const page = await this.#hub.records({
+      type: scope === 'shared' ? SHARED_TYPE : ARTIFACT_TYPE, ...(words === '' ? {} : { search: words }),
+      query: { filters: kind === '' ? [] : [{ field: 'kind', op: 'is', value: kind }], limit: 50 },
+    });
+    return page.items.map(openedOf).filter((opened): opened is Opened => opened !== undefined);
+  }
+
+  /** One artifact (the person's own, else a shared copy), or undefined when it is gone (or the id isn't one). */
+  async open(id: string): Promise<Opened | undefined> {
+    const parsed = RecordId.safeParse(id);
+    if (!parsed.success) { return undefined; }
+    const own = await this.#hub.record({ type: ARTIFACT_TYPE, id: parsed.data });
+    if (own.record !== undefined) { return openedOf(own.record); }
+    const shared = await this.#hub.record({ type: SHARED_TYPE, id: parsed.data });
+    return shared.record === undefined ? undefined : openedOf(shared.record);
+  }
+
+  /** Set one cell of a sheet (null clears it) against the version read; the new version and check, or why not. */
+  async setCell(id: string, sheet: string, cell: string, input: CellInput | null, expect: number): Promise<{ ok: true; version: number; check: CheckResult } | { ok: false; problem: string }> {
+    return this.#written(await this.#hub.run(fnName('artifacts/sheet_set'), { id, sheet, range: cell, values: [[input]], expect }));
+  }
+
+  /** Share a copy into the shared library; the shared copy's id. */
+  async share(id: string): Promise<{ ok: true; id: string; updated: boolean } | { ok: false; problem: string }> {
+    const outcome = await this.#hub.run(fnName('artifacts/share'), { id });
+    if (!outcome.ok) { return { ok: false, problem: outcome.problem }; }
+    const shared = Shared.safeParse(outcome.output);
+    return shared.success ? { ok: true, id: shared.data.shared.id, updated: shared.data.updated } : { ok: false, problem: 'The share gave no copy.' };
+  }
+
+  /** Make the person's own copy; its id. */
+  async copy(id: string): Promise<{ ok: true; id: string } | { ok: false; problem: string }> {
+    const outcome = await this.#hub.run(fnName('artifacts/copy'), { id });
+    if (!outcome.ok) { return { ok: false, problem: outcome.problem }; }
+    const copied = Copied.safeParse(outcome.output);
+    return copied.success ? { ok: true, id: copied.data.artifact.id } : { ok: false, problem: 'The copy gave no artifact.' };
+  }
+
+  /** A write's outcome as the page reads it. */
+  #written(outcome: RunOutcome): { ok: true; version: number; check: CheckResult } | { ok: false; problem: string } {
+    if (!outcome.ok) { return { ok: false, problem: outcome.problem }; }
+    const written = Written.safeParse(outcome.output);
+    if (!written.success) { return { ok: false, problem: 'The save gave no check.' }; }
+    const { problems, ...counts } = written.data.check;
+    const check: CheckResult = { ...counts, problems: problems.map(({ line, where, ...rest }) => ({ ...rest, ...(line === undefined ? {} : { line }), ...(where === undefined ? {} : { where }) })) };
+    return { ok: true, version: written.data.artifact.version, check };
+  }
+
+  /** Save a new source over the version read; the run's check, or why it didn't save. */
+  async save(id: string, source: string, expect: number): Promise<{ ok: true; version: number; check: CheckResult } | { ok: false; problem: string }> {
+    return this.#written(await this.#hub.run(fnName('artifacts/rewrite'), { id, source, expect }));
+  }
+
+  /** Bring an earlier version back. */
+  async revert(id: string, version: number): Promise<RunOutcome> {
+    return this.#hub.run(fnName('artifacts/revert'), { id, version });
+  }
+
+  /** The versions, newest first. */
+  async versions(id: string): Promise<VersionRow[]> {
+    const output = Versions.parse(await this.#hub.readFn({ fn: fnName('artifacts/versions'), args: { id, limit: 30 } }));
+    return output.items.map((row) => ({ ...row, at: typeof row.at === 'number' ? row.at : Date.parse(row.at) }));
+  }
+
+  /** What changed from a version to the current one. */
+  async diff(id: string, from: number): Promise<string> {
+    return Diff.parse(await this.#hub.readFn({ fn: fnName('artifacts/diff'), args: { id, from } })).diff;
+  }
+
+  /** The exact look of one page, as a picture kept as a resource. */
+  async render(id: string, page: number): Promise<{ uri: ResourceUri; pages: number }> {
+    const output = Rendered.parse(await this.#hub.readFn({ fn: fnName('artifacts/render'), args: { id, page } }));
+    const [first] = output.images;
+    if (first === undefined) { throw new Error('No picture was drawn.'); }
+    return { uri: first.uri, pages: output.pages };
+  }
+
+  /** Make a file and give its download link and name. */
+  async download(id: string, format: ExportFormat): Promise<{ url: string; name: string }> {
+    const output = Exported.parse(await this.#hub.readFn({ fn: fnName('artifacts/export'), args: { id, format } }));
+    const got = await this.#hub.download({ uri: output.uri });
+    return { url: got.url, name: output.name };
+  }
+
+  /**
+   * A source with each library image it shows (`![…](images:<id>)`) pointing at that image's current picture, so the
+   * preview draws it; an image that can't be read (gone, or the images system not there) is left as it is.
+   */
+  async withImages(source: string): Promise<string> {
+    const embeds = imageEmbeds(source);
+    if (embeds.length === 0) { return source; }
+    const found = new Map<string, string>();
+    await Promise.all(embeds.map(async (embed) => {
+      const read = ImageRead.safeParse(await this.#hub.readFn({ fn: fnName('images/read'), args: { image: embed.id } }).catch(() => null));
+      if (read.success) { found.set(embed.id, read.data.uri); }
+    }));
+    return resolveImageEmbeds(source, (id) => found.get(id));
+  }
+
+  /** A widget run once, live, as its result for the app's result view (or why it can't be drawn). */
+  async widget(embed: WidgetEmbed): Promise<{ result: Json; title: string } | { problem: string }> {
+    const args: Record<string, Json> = { ...('widget' in embed ? { widget: embed.widget } : { spec: jsonOf(embed.spec) }), ...(embed.args === undefined ? {} : { args: embed.args }), format: 'result' };
+    const output = await this.#hub.readFn({ fn: fnName('widgets/draw'), args });
+    const drawn = Drawn.parse(output);
+    const result = DrawnResult.safeParse(output);
+    if (!result.success) { return { problem: drawn.problem ?? 'The widget could not be drawn.' }; }
+    return { result: result.data.result, title: drawn.title };
+  }
+}

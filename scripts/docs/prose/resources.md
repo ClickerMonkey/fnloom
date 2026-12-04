@@ -1,0 +1,38 @@
+### Resources
+
+A system can **serve resources**: things with a URI that the hub lists, indexes, searches, shows and hands to the LLM
+(files, pages, records). The implementation's optional `resources` is a `ResourceProvider`:
+
+- `roots()`: the roots it serves (`{ uri, name, description, index: 'all' | 'on-read' | 'none', ignore, watch }`).
+- `list(uri, cursor?)`: a page of stats under a URI (`{ items, cursor? }`; `cursor` absent on the last page).
+- `stat(uri)`: what is known without reading (`ResourceStat`: name, type, mime, `format` for picking a sectioner
+  and a viewer, size, modified time, and a `version` that changes whenever the content does), or `undefined`.
+- `read(uri, want)`: `want` lists `text`, `links` and `bytes`; small text goes inline (`{ inline }`), large text and
+  bytes by `ContentRef`.
+- `watch(uris, onChange)`, optional: report changes until the returned function is called.
+
+URIs are absolute (`notes://all/n1`, `file:///…`) and belong to the system whose root contains them. Every reader
+goes through the hub (`ctx.resources.text(uri)` from any system), which routes each URI to the system that serves it.
+Build readers on `@aeye/resources` where they fit; the fs system serves folders this way.
+
+Serve resources for things that live outside the hub (files, pages, an external store); records of a stored type
+need none, since the hub already keeps and searches them (**Stored types and the data system**). The fs system is the
+reference provider (`systems/fs/server/resources.ts`).
+
+### Embedders
+
+An **embedder** is a model provider's embedding model (**Model providers**): a model with `capabilities:
+['embedding']` (text) or `['imageEmbedding']` (images) and its vectors' `dimensions`, whose vectors come from the aeye
+provider's `embed`. There is no `embedders` section: a contract or implementation that still has one is refused when
+it is built or served. The embedder system (`systems/embedder`) is the reference. An admin chooses which embedders the
+index uses (Admin › Models › Roles › Search meaning), and instances serving the same model pool into one embedder
+(**Model providers**).
+
+### Sectioners
+
+A **sectioner** is a way of cutting resources into sections for search and context, offered to people as a choice for
+matching resources. Declare it with `sectioner({ description, match })`, where `match` picks resources by `format`,
+`mime`, a `glob` over the URI, or a `form` (`table` for any spreadsheet's tables). Implement it as
+`async (text, stat) => sections`. Section keys must come from structure (a heading path, a symbol name), never from
+position, so they survive edits: make them with `sectionKeys(paths)`, which joins each outline path with ` > ` and
+numbers repeats (` ~2`) the same way the hub's own sectioners do.

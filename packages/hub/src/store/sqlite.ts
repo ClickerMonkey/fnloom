@@ -1,0 +1,88 @@
+/**
+ * The SQLite store driver, the public one (`driver.ts`): one better-sqlite3 connection (sqlite-vec loaded, WAL for
+ * files) holding the hub's tables, the FTS5 text index, the sqlite-vec vector index and every ayepi port, behind one
+ * gate (`sqlite-connection.ts`); its SQL is `SQLITE_SQL` (`sqlite-sql.ts`). `sqliteDriver` is the `StoreDriver`; `openSqliteStore` its `StoreFactory`; `SqliteStore.open` opens
+ * a store at once (tests). Call `migrate()` once on start before using a store.
+ */
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { type Logger, logger as defaultLogger } from '@ayepi/log';
+import { type SqliteOptions, type SqliteQueue, sqlitePubSub, sqliteQueue, sqliteStore } from '@ayepi/sqlite';
+import { sqliteRateStore } from '@ayepi/sqlite/rate';
+import Database from 'better-sqlite3';
+import * as sqliteVec from 'sqlite-vec';
+import { RootScope, openKysely } from './sqlite-connection.ts';
+import { SQLITE_SQL } from './sqlite-sql.ts';
+import type { StoreConnection, StoreDriver } from './driver.ts';
+import { DriverStore, storeOn } from './driver-store.ts';
+import { type StoreTuning, storeEnv } from './env.ts';
+import type { StoreFactory, StoreOptions } from './index.ts';
+import { PORT_PREFIX, type RawPorts, ScopedPorts } from './ports.ts';
+import { SqliteTextIndex, createTextTables } from './text.ts';
+import { SqliteVectorIndex, createVectorTables } from './vectors.ts';
+
+export { SQLITE_SQL };
+
+/** Open a SQLite connection on a file (`:memory:` for tests), making its folder if needed, with the ayepi ports' tables. */
+export function connectSqlite(options: StoreOptions): StoreConnection {
+  const tuning: StoreTuning = { ...storeEnv.parse(), ...options.tuning };
+  const log: Logger = options.log ?? defaultLogger;
+  const onDisk = options.file !== ':memory:' && options.file !== '';
+  if (onDisk) mkdirSync(dirname(options.file), { recursive: true });
+  const database = new Database(options.file);
+  sqliteVec.load(database);
+  database.pragma(`busy_timeout = ${tuning.FNLOOM_DB_BUSY_TIMEOUT}`);
+  if (onDisk) database.pragma('journal_mode = WAL');
+  database.pragma('synchronous = NORMAL');
+  const portOptions: SqliteOptions = options.now === undefined ? { prefix: PORT_PREFIX } : { prefix: PORT_PREFIX, now: options.now };
+  const raw: RawPorts = {
+    database,
+    options: portOptions,
+    queue: sqliteQueue(database, portOptions),
+    store: sqliteStore(database, { ...portOptions, sweepEvery: tuning.FNLOOM_KV_SWEEP_EVERY }),
+    // one process: messages stay in memory and never touch the database
+    pubsub: sqlitePubSub(database, { ...portOptions, poll: false }),
+    rate: sqliteRateStore(database, { prefix: PORT_PREFIX, sweepEvery: tuning.FNLOOM_KV_SWEEP_EVERY }),
+  };
+  const root = openKysely(database);
+  /** Named queues, shared by every scope of the store so each is made once. */
+  const named = new Map<string, SqliteQueue>();
+  /** Each embedder's table size, as made in the database (grows as `vectors.ensure` makes tables). */
+  const dimensions = new Map(Object.entries(options.dimensions ?? {}));
+  return {
+    root: new RootScope(root),
+    text: (scope) => new SqliteTextIndex(scope),
+    vectors: (scope) => new SqliteVectorIndex(scope, dimensions, log),
+    ports: (scope) => new ScopedPorts(raw, scope, named),
+    migrateIndexes: async (scope) => {
+      await createTextTables(scope);
+      const rebuiltVectors = await createVectorTables(scope, dimensions, log);
+      return { embedders: [...dimensions.keys()], rebuiltVectors };
+    },
+    close: async () => {
+      raw.pubsub.close();
+      await root.destroy();
+    },
+  };
+}
+
+/** The SQLite store driver. */
+export const sqliteDriver: StoreDriver = {
+  name: 'sqlite',
+  capability: 'store.sqlite',
+  sql: SQLITE_SQL,
+  connect: (options) => Promise.resolve(connectSqlite(options)),
+};
+
+/** A hub store on SQLite. */
+export type SqliteStore = DriverStore;
+
+/** Open a SQLite store at once (tests and tools); the hub opens it through `openSqliteStore`. */
+export const SqliteStore = {
+  open(options: StoreOptions): DriverStore {
+    return DriverStore.on(connectSqlite(options), SQLITE_SQL, options);
+  },
+};
+
+/** The default `StoreFactory`. */
+export const openSqliteStore: StoreFactory = storeOn(sqliteDriver);

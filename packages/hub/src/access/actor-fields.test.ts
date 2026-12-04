@@ -1,0 +1,65 @@
+/**
+ * Every place the web API (and so the hub fns that run the same operations) and the system link take an actor's id,
+ * and how each keeps to one person on a hub without the people capabilities. The census fails when an endpoint gains
+ * or loses an actor field, so a new one is reviewed here before it ships. Each "gated" row names where the refusal is
+ * and the test that proves it.
+ */
+import { hubLinkSpec, hubWebSpec } from '@fnloom/core';
+import { describe, expect, it } from 'vitest';
+import { actorPaths } from './actor-fields.ts';
+
+/** The web endpoints that name an actor, each path, and how a one-person hub keeps to its owner there. */
+const WEB: Readonly<Record<string, { readonly paths: readonly string[]; readonly gate: string }>> = {
+  setBudget: { paths: ['.target.group', '.target.user'], gate: 'admin-ops set_budget: onlyOwn (web.test "signs only its owner in…")' },
+  setPriority: { paths: ['.target.group', '.target.user'], gate: 'admin-ops set_priority: onlyOwn' },
+  setPolicy: { paths: ['.decision.approver.actor', '.decision.approver.group', '.subject.actor', '.subject.group'], gate: 'admin-ops set_policy: onlyOwn' },
+  setActorSetting: { paths: ['.actor'], gate: 'admin-ops set_actor_setting: onlyOwn' },
+  resolveLimits: { paths: ['.user'], gate: 'admin slice resolveLimits: onlyOwn' },
+  addContextGroup: { paths: ['.add.with[]', '.manage.with[]', '.view.with[]'], gate: 'context owners addGroup: onlyOwn with sharing' },
+  updateContextGroup: { paths: ['.add.with[]', '.manage.with[]', '.owner', '.view.with[]'], gate: 'context owners updateGroup: onlyOwn' },
+  setContextOwner: { paths: ['.owner'], gate: 'context owners setOwner and persist: onlyOwn (owners.test)' },
+  decideProposals: { paths: ['.edits[].patch.owner'], gate: 'context owners persist: a decided owner keeps to onlyOwn' },
+  createMcp: { paths: ['.user'], gate: 'mcp registry: onlyOwn; the runner runs nothing for a kept person (mcp.test)' },
+  updateMcp: { paths: ['.user'], gate: 'mcp registry: onlyOwn (mcp.test)' },
+  setAccess: { paths: ['.sharing.with[]'], gate: 'access #write: onlyOwn with sharing (access service.test)' },
+  updateConnection: { paths: ['.share.with[]'], gate: 'connections update: onlyOwn with sharing' },
+  saveRecord: { paths: ['.owner'], gate: 'data save: onlyOwn' },
+  llmFnTry: { paths: ['.share.with[]'], gate: 'a dry run: nothing is stored, sharing included' },
+  llmFnSave: { paths: ['.share.with[]'], gate: 'saved through access own → #write: onlyOwn with sharing' },
+  vaultSet: { paths: ['.target.group'], gate: 'vault set: onlyOwn' },
+  vaultClear: { paths: ['.target.group'], gate: 'vault clear: onlyOwn' },
+  vaultShare: { paths: ['.change.with[]', '.see.with[]', '.use.with[]'], gate: 'vault share: onlyOwn with sharing' },
+  vaultReveal: { paths: ['.target.group'], gate: 'vault reveal: onlyOwn' },
+};
+
+/** The system link's endpoints that name an actor (a connected system asks). */
+const LINK: Readonly<Record<string, { readonly paths: readonly string[]; readonly gate: string }>> = {
+  manifest: { paths: ['.types[].audience.with[]'], gate: 'a type\'s audience a system declares: it only narrows who sees the type, never lets anyone in' },
+  patch: { paths: ['.upsert.types[].audience.with[]'], gate: 'as manifest' },
+  shareFn: { paths: ['.share.with[]'], gate: 'access give → #write: onlyOwn with sharing' },
+  propose: { paths: ['.for'], gate: 'runs propose: waits for that person\'s approval, about their own run or record; a kept person never signs in to give it' },
+  saveRecord: { paths: ['.owner'], gate: 'data save: onlyOwn' },
+};
+
+/** Every endpoint of a spec that names an actor, with its paths. */
+function census(endpoints: Readonly<Record<string, unknown>>): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [name, endpoint] of Object.entries(endpoints)) {
+    const cfg: unknown = typeof endpoint === 'object' && endpoint !== null ? Reflect.get(endpoint, 'cfg') : undefined;
+    const body: unknown = typeof cfg === 'object' && cfg !== null ? Reflect.get(cfg, 'body') : undefined;
+    const paths = actorPaths(body);
+    if (paths.length > 0) out[name] = paths;
+  }
+  return out;
+}
+
+describe('where an actor is named', () => {
+  it('is reviewed for every web endpoint: each keeps to one person on a hub without people.manage', () => {
+    expect(census(hubWebSpec.endpoints)).toEqual(Object.fromEntries(Object.entries(WEB).map(([name, row]) => [name, [...row.paths]])));
+    for (const row of Object.values(WEB)) expect(row.gate).not.toBe('');
+  });
+
+  it('is reviewed for every system link endpoint', () => {
+    expect(census(hubLinkSpec.endpoints)).toEqual(Object.fromEntries(Object.entries(LINK).map(([name, row]) => [name, [...row.paths]])));
+  });
+});

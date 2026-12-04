@@ -1,0 +1,101 @@
+/**
+ * Test doubles for the context pages: callers answering from the in-memory graph (`ContextGraphDouble`, which the
+ * mock hub answers from too), a context-event channel a test pushes into, and the store built on them.
+ */
+import { ContextProposalId, IDS, QualifiedName } from '@fnloom/core';
+import { fakeCaller } from '../../test/fakes.ts';
+import type { ContextEvents } from '../api/context.ts';
+import { ContextStore } from '../state/context.ts';
+import { ContextGraphDouble, fixtureGraph, T_CONTEXT } from './graph.ts';
+import { reviewSamples, type ReviewWho } from './review.ts';
+import { PlanDouble } from './plans.ts';
+import { OwnersDouble, sampleHistory } from './owners.ts';
+
+export { contextLink, contextRecord, fixtureGraph, T_CONTEXT } from './graph.ts';
+export { reviewSamples } from './review.ts';
+export { OwnersDouble, sampleGroups, sampleHistory, sampleProposals } from './owners.ts';
+
+/** The fixture graph with the Review samples (duplicates, contradictions, waiting items, splits, metadata and history). */
+export function reviewGraph(author = IDS.actor.parse('act_ada')): ReturnType<typeof fixtureGraph> {
+  const graph = fixtureGraph(author);
+  return { records: [...graph.records, ...reviewSamples(T_CONTEXT, author)], links: graph.links };
+}
+
+/** A context-event channel a test pushes into. */
+export function fakeContextEvents(): { readonly events: ContextEvents; push(name: QualifiedName): void; readonly listeners: number } {
+  const listeners = new Set<(name: QualifiedName) => void>();
+  return {
+    events: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    push: (changed) => { for (const listener of listeners) { listener(changed); } },
+    get listeners() { return listeners.size; },
+  };
+}
+
+/** Run `work` as a call would: its answer resolved, its refusal rejected. */
+const answer = <R>(work: () => R): Promise<R> => Promise.resolve().then(work);
+
+/** Callers answering from an in-memory graph the way the hub does. */
+export function fakeContextApi(graph = fixtureGraph(), who: ReviewWho = { actor: IDS.actor.parse('act_ada'), admin: true }) {
+  const state = new ContextGraphDouble(who.actor, undefined, graph);
+  const plans = new PlanDouble(who.actor);
+  const owners = new OwnersDouble();
+  return {
+    state,
+    plans,
+    owners,
+    api: {
+      list: fakeCaller<'contexts'>((query) => answer(() => state.list(query ?? {}))),
+      item: fakeCaller<'contextItem'>((body) => answer(() => state.item(body.name))),
+      remember: fakeCaller<'remember'>((args) => answer(() => state.remember(args))),
+      updateMemory: fakeCaller<'updateMemory'>((args) => answer(() => state.update(args))),
+      forget: fakeCaller<'forget'>((body) => answer(() => state.forget(body.name))),
+      link: fakeCaller<'linkContext'>((body) => answer(() => state.link(body))),
+      unlink: fakeCaller<'unlinkContext'>((body) => answer(() => state.unlink(body))),
+      fromResource: fakeCaller<'contextFromResource'>((args) => answer(() => state.fromResource(args))),
+      values: fakeCaller<'listValues'>((body) => answer(() => state.values(body.field))),
+      metadata: fakeCaller<'contextMetadata'>((body) => answer(() => state.review.metadata(body.name))),
+      setStatus: fakeCaller<'setContextStatus'>((args) => answer(() => state.review.setStatus(args, who))),
+      review: fakeCaller<'contextReview'>((query) => answer(() => state.review.review(query))),
+      merge: fakeCaller<'mergeContext'>((args) => answer(() => state.review.merge(args, who))),
+      notDuplicate: fakeCaller<'notDuplicate'>((args) => answer(() => state.review.notDuplicate(args, who))),
+      reextract: fakeCaller<'reextractContext'>((args) => answer(() => state.review.reextract(args.names, who))),
+      newStatus: fakeCaller<'newContextStatus'>(() => answer(() => state.review.setting)),
+      setNewStatus: fakeCaller<'setNewContextStatus'>((body) => answer(() => state.review.setNewStatus(body.value, who))),
+      plans: fakeCaller<'contextPlans'>(() => answer(() => plans.list())),
+      plan: fakeCaller<'contextPlan'>((body) => answer(() => plans.get(body))),
+      answerPlan: fakeCaller<'answerPlan'>((args) => answer(() => plans.answer(args, who.actor))),
+      groups: fakeCaller<'contextGroups'>(() => answer(() => ({ groups: owners.groups }))),
+      addGroup: fakeCaller<'addContextGroup'>((args) => answer(() => {
+        const made = { id: 'grp_new', name: args.name, parent: args.parent, owner: who.actor, level: 'manage' as const, path: [args.name], items: 0, proposals: 0, wellKnown: false };
+        owners.groups = [...owners.groups, made];
+        return made;
+      })),
+      updateGroup: fakeCaller<'updateContextGroup'>((args) => answer(() => {
+        const found = owners.groups.find((group) => group.id === args.id);
+        if (found === undefined) { throw new Error('no such group'); }
+        const next = { ...found, ...(args.name === undefined ? {} : { name: args.name }) };
+        owners.groups = owners.groups.map((group) => (group.id === args.id ? next : group));
+        return next;
+      })),
+      removeGroup: fakeCaller<'removeContextGroup'>((args) => answer(() => { owners.groups = owners.groups.filter((group) => group.id !== args.id); return { removed: true, moved: 0 }; })),
+      edit: fakeCaller<'editContext'>((args) => answer(() => ({ name: args.name, applied: true }))),
+      move: fakeCaller<'moveContext'>((args) => answer(() => owners.move(args.names, args.group))),
+      setOwner: fakeCaller<'setContextOwner'>((args) => answer(() => ({ changed: [], proposed: args.names.map((name) => ({ name, proposal: ContextProposalId.parse('cpr_owner1') })), skipped: [] }))),
+      history: fakeCaller<'contextHistory'>((query) => answer(() => sampleHistory(query.name))),
+      revert: fakeCaller<'revertContext'>((args) => answer(() => ({ name: args.name, applied: true }))),
+      proposals: fakeCaller<'contextProposals'>((query) => answer(() => owners.page(query))),
+      decide: fakeCaller<'decideProposals'>((args) => answer(() => owners.decide(args))),
+      sweep: fakeCaller<'sweepContext'>((args) => answer(() => owners.sweep(args.groups))),
+      exportGroup: fakeCaller<'exportContextGroup'>(() => answer(() => ({ files: [{ path: 'lunch.md', text: '---\nkey: lunch\n---\nLunch is at noon.\n' }] }))),
+      importGroup: fakeCaller<'importContextGroup'>((args) => answer(() => ({ created: args.files.map(() => QualifiedName.parse('memory/imported-1')), updated: [], proposed: [], skipped: [] }))),
+    },
+  };
+}
+
+/** The context store on fakes. */
+export function fakeContext(graph = fixtureGraph(), who?: ReviewWho) {
+  const { api, state, plans, owners } = fakeContextApi(graph, who);
+  const events = fakeContextEvents();
+  const context = new ContextStore({ api, events: events.events });
+  return { context, api, state, events, plans, owners };
+}

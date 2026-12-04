@@ -1,0 +1,137 @@
+{
+  "name": "fnloom-repo",
+  "private": true,
+  "version": "0.8.0",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ClickerMonkey/fnloom.git"
+  },
+  "homepage": "https://fnloom.com",
+  "bugs": {
+    "url": "https://github.com/ClickerMonkey/fnloom/issues"
+  },
+  "type": "module",
+  "description": "fnloom, the self-building agent harness: one hub that owns every model call, and systems that connect over WebSocket to add fns, types and resources.",
+  "engines": {
+    "node": ">=22.21"
+  },
+  "release": {
+    "name": "fnloom",
+    "bin": "fnloom",
+    "description": "The self-building agent harness you run yourself: one hub that owns every model call, permission and budget, and systems that add fns, types, resources and screens.",
+    "keywords": [
+      "agent",
+      "agents",
+      "harness",
+      "llm",
+      "ai",
+      "mcp",
+      "fns",
+      "self-hosted"
+    ],
+    "repository": "https://github.com/ClickerMonkey/fnloom",
+    "homepage": "https://fnloom.com",
+    "packages": [
+      "packages/core",
+      "packages/sdk",
+      "packages/hub",
+      "packages/web"
+    ]
+  },
+
+  "workspaces": [
+    "packages/core",
+    "packages/sdk",
+    "packages/hub",
+    "packages/cli",
+    "packages/build",
+    "packages/web",
+    "systems/fs",
+    "systems/embedder",
+    "systems/web",
+    "systems/template",
+    "systems/input",
+    "systems/google-calendar",
+    "systems/database",
+    "systems/widgets",
+    "systems/mcp",
+    "systems/code",
+    "systems/api",
+    "systems/claude",
+    "systems/schedule",
+    "systems/ollama",
+    "systems/artifacts",
+    "systems/images"
+  ],
+  "scripts": {
+    "typecheck": "node --max-old-space-size=12288 node_modules/vue-tsc/bin/vue-tsc.js -b",
+    "test": "vitest run --project unit --project web",
+    "test:watch": "vitest --project unit --project web",
+    "test:live": "vitest run --project live",
+    "coverage": "vitest run --project unit --project web --coverage",
+    "lint": "tsx scripts/lint.ts",
+    "web:manifest": "tsx scripts/web-manifest.ts",
+    "env:example": "tsx scripts/env-example.ts",
+    "docs:authoring": "tsx scripts/docs/authoring.ts",
+    "docs:hub-surface": "tsx scripts/docs/hub-surface.ts",
+    "no-enterprise": "tsx scripts/no-enterprise.ts",
+    "build": "npm run web:manifest && npm run typecheck && npm run build -w @fnloom/web",
+    "dev": "tsx scripts/dev.ts",
+    "live": "tsx scripts/live.ts",
+    "e2e": "vitest run --project e2e",
+    "test:browser": "vitest run --project browser",
+    "check": "tsx scripts/web-manifest.ts --check && tsx scripts/env-example.ts --check && tsx scripts/docs/authoring.ts --check && tsx scripts/docs/hub-surface.ts --check && tsx scripts/artifacts-fonts.ts --check && tsx scripts/no-enterprise.ts --check && npm run typecheck && tsx scripts/lint.ts && npm run coverage",
+    "check:full": "npm run check && npm run test:live && npm run e2e",
+    "context:sync": "ayepi-context docs/ayepi --prune",
+    "aeye:local": "tsx scripts/aeye-local.ts",
+    "dictation:live": "tsx scripts/dictation-live.ts",
+    "dev:web": "npm run dev -w @fnloom/web",
+    "e2e:mock": "npm run e2e:mock -w @fnloom/web",
+    "ui-tests": "tsx ui-tests/run.ts",
+    "ui-tests:go-live": "tsx ui-tests/go-live.ts",
+    "ui-tests:mock": "tsx ui-tests/mock.ts",
+    "charts:shots": "tsx scripts/chart-shots.ts",
+    "gallery": "tsx scripts/gallery.ts",
+    "app:images": "tsx scripts/app-images.ts",
+    "mock:serve": "tsx scripts/mock-serve.ts",
+    "test:stack": "tsx scripts/test-stack.ts",
+    "release:pack": "npm run build && tsx scripts/release/pack.ts --skip-build",
+    "release:version": "tsx scripts/release/version.ts",
+    "desktop:install": "npm --prefix packages/desktop ci",
+    "desktop:dev": "npm --prefix packages/desktop run dev --",
+    "desktop:dist": "npm --prefix packages/desktop run dist --",
+    "desktop:test": "npm --prefix packages/desktop test",
+    "desktop:typecheck": "npm --prefix packages/desktop run typecheck",
+    "desktop:smoke": "npm --prefix packages/desktop run smoke --",
+    "desktop:linux": "npm --prefix packages/desktop run linux --",
+    "artifacts:fonts": "tsx scripts/artifacts-fonts.ts"
+  },
+  "devDependencies": {
+    "@ayepi/context": "^0.7.0",
+    "@ayepi/mock": "^0.7.0",
+    "@ayepi/stress": "^0.7.0",
+    "@eslint/js": "^10.0.1",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.20.5",
+    "@types/ws": "^8.18.2",
+    "@vitest/coverage-v8": "^5.1.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.14.0",
+    "eslint-plugin-vue": "^10.12.0",
+    "globals": "^17.14.0",
+    "marked": "^16.4.2",
+    "puppeteer": "^25.16.0",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9",
+    "typescript-eslint": "^8.72.1",
+    "vitest": "^5.1.0",
+    "vue-eslint-parser": "^10.4.2",
+    "vue-tsc": "^3.3.14",
+    "xlsx": "^0.18.5"
+  },
+  "dependencies": {
+    "@ayepi/env": "^0.7.0",
+    "zod": "^4.6.7"
+  }
+}

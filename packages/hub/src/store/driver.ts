@@ -1,0 +1,117 @@
+/**
+ * The store's dialect seam: what a database driver gives the hub's store so the same tables, lists, records and
+ * migrations run on it. Kysely writes the ordinary queries for any database; a `StoreDriver` supplies the parts
+ * Kysely doesn't translate:
+ *
+ * - the connection and its transaction model (`StoreConnection.root`, a `Scope`): its Kysely dialect lives here;
+ * - the text index and the vector index (`TextIndex`, `VectorIndex`), and the tables they keep (`migrateIndexes`);
+ * - the work queue, key/value store, pub/sub and rate store the hub runs on (`AyepiPorts`);
+ * - the SQL a dialect writes its own way (`StoreSql`): a value inside a JSON column, "any element of a JSON array
+ *   matches", case-insensitive "contains", how a filter value is compared, column types, and a table's columns.
+ *
+ * SQLite (`store/sqlite.ts`) is the public driver. Another (Postgres, SQL Server) is added by an extension
+ * (`HubExtension.storeDrivers`) and chosen with `FNLOOM_STORE`; it needs its capability (`store.<name>`) on.
+ */
+import type { CapabilityName, FilterValue } from '@fnloom/core';
+import type { ColumnDefinitionBuilder, CreateTableBuilder, RawBuilder, SqlBool } from 'kysely';
+import type { Db, Scope, StoredRow } from './db.ts';
+import type { AyepiPorts, StoreOptions, TextIndex, VectorIndex } from './index.ts';
+import type { ColumnKind } from './schema.ts';
+
+/** A filter value bound as the database compares it: a plain value, or SQL around it (a cast). */
+export type FilterCell = string | number | boolean | RawBuilder<unknown>;
+
+/** A column's declared type, as Kysely's `addColumn` takes it (`text`, `integer`, `jsonb`, `nvarchar(max)`). */
+export type ColumnType = Parameters<CreateTableBuilder<string, string>['addColumn']>[1];
+
+/** The SQL a dialect writes its own way. Every value is bound, never spliced into SQL text. */
+export interface StoreSql {
+  /** How each column kind is declared (`text`, `integer`, `real`, `bool`, `json`). */
+  readonly columnTypes: Readonly<Record<ColumnKind, ColumnType>>;
+  /**
+   * A filter value as the database compares it with a plain column (`json` false), or with a value read from inside a
+   * JSON column (`jsonValue`, an element of `anyElement`; `json` true). SQLite compares both alike, reading booleans
+   * back as 1 and 0; Postgres compares a JSON value as `jsonb`, so it answers the value as `jsonb` there.
+   */
+  cell(value: FilterValue, json: boolean): FilterCell;
+  /** The value inside a JSON column at a path (`$.type`, checked to be plain dotted names): SQLite's `json_extract`. */
+  jsonValue(column: RawBuilder<unknown>, path: string): RawBuilder<unknown>;
+  /**
+   * True when any element of the JSON array at `path` in `column` matches (`match` is given the element's value):
+   * SQLite's `exists (select 1 from json_each(column, path) …)`.
+   */
+  anyElement(column: RawBuilder<unknown>, path: string, match: (element: RawBuilder<unknown>) => RawBuilder<SqlBool>): RawBuilder<SqlBool>;
+  /** True when the value, as text, holds `needle` in any case (`json`: the value was read from inside a JSON column). */
+  containsText(value: RawBuilder<unknown>, needle: string, json: boolean): RawBuilder<SqlBool>;
+  /** The columns a table has in the database (empty when the table doesn't exist). */
+  columns(db: Db, table: string): Promise<Set<string>>;
+  /**
+   * One `order by` item with the store's null placement: absent values first ascending, last descending (SQLite and
+   * Postgres: `nulls first` / `nulls last`; SQL Server already orders nulls that way).
+   */
+  order(value: RawBuilder<unknown>, direction: 'asc' | 'desc'): RawBuilder<unknown>;
+  /** Two text values joined (`a || b`; SQL Server `a + b` or `concat`). */
+  concat(a: RawBuilder<unknown>, b: RawBuilder<unknown>): RawBuilder<unknown>;
+  /**
+   * Write rows keyed by `key`: `nothing` keeps a row whose key exists, `update` replaces the `columns` of one that does
+   * (SQLite and Postgres: `on conflict`; SQL Server: `merge`). Answers how many rows were inserted or updated.
+   */
+  upsert(db: Db, write: { readonly table: string; readonly key: string; readonly rows: readonly StoredRow[]; readonly conflict: 'nothing' | { readonly update: readonly string[] } }): Promise<bigint>;
+  /** A generated integer key column: SQLite's `integer primary key`, Postgres' identity column. */
+  generatedKey(column: ColumnDefinitionBuilder): ColumnDefinitionBuilder;
+}
+
+/** An open connection to a driver's database: what the store is built on. */
+export interface StoreConnection {
+  /** The whole store's scope: atomic work opens a transaction, exclusive work waits for the connection. */
+  readonly root: Scope;
+  /** The text index, in a scope (the store's or a transaction's). */
+  text(scope: Scope): TextIndex;
+  /** The vector index, in a scope. */
+  vectors(scope: Scope): VectorIndex;
+  /** The ayepi ports, in a scope: on a transaction's store they run as part of it. */
+  ports(scope: Scope): AyepiPorts;
+  /** Make the indexes' own tables (inside `migrate`'s transaction); the embedders whose vectors were dropped and remade. */
+  migrateIndexes(scope: Scope): Promise<{ readonly embedders: readonly string[]; readonly rebuiltVectors: readonly string[] }>;
+  close(): Promise<void>;
+}
+
+/** A database driver for the hub's store. */
+export interface StoreDriver {
+  /** Its name, what `FNLOOM_STORE` names: `sqlite`, `postgres`. */
+  readonly name: string;
+  /** The capability that must be on to use it (`store.<name>`). */
+  readonly capability: CapabilityName;
+  readonly sql: StoreSql;
+  /** Open a connection. Tables are made by the store's `migrate()`. */
+  connect(options: StoreOptions): Promise<StoreConnection>;
+}
+
+/** The store drivers the hub knows, by name. */
+export class StoreDrivers {
+  readonly #drivers = new Map<string, StoreDriver>();
+
+  constructor(drivers: readonly StoreDriver[] = []) {
+    for (const driver of drivers) this.add(driver);
+  }
+
+  /** Add a driver; refused for a name already taken. */
+  add(driver: StoreDriver): void {
+    if (this.#drivers.has(driver.name)) throw new Error(`a store driver named ${driver.name} is already registered`);
+    this.#drivers.set(driver.name, driver);
+  }
+
+  get(name: string): StoreDriver | undefined {
+    return this.#drivers.get(name);
+  }
+
+  names(): readonly string[] {
+    return [...this.#drivers.keys()];
+  }
+}
+
+/** What the store is built from: a driver's SQL and an open connection. */
+export interface DriverParts {
+  readonly sql: StoreSql;
+  readonly connection: StoreConnection;
+}

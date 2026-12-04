@@ -1,0 +1,21 @@
+/**
+ * Whether an admin-only web API call only reads or changes something, for the auditable event `admin.action`. The
+ * web API's endpoints carry no such flag, so it is said here by name: an endpoint is a change when its name starts
+ * with one of `CHANGE_VERBS` (or is one of `CHANGES`), and a read otherwise. Tests check every admin-only endpoint is
+ * classified as intended (`admin-actions.test.ts`), so a new endpoint whose name hides what it does fails there.
+ */
+
+/** The verbs that start a changing endpoint's name. */
+export const CHANGE_VERBS = [
+  'add', 'approve', 'clear', 'configure', 'create', 'decide', 'delete', 'enable', 'go', 'install', 'reextract', 'reimport', 'reject', 'remove', 'restart',
+  'revoke', 'rotate', 'set', 'start', 'stop', 'switch', 'test', 'update', 'upgrade',
+] as const;
+
+/** Changing endpoints whose names don't start with a verb. */
+export const CHANGES: ReadonlySet<string> = new Set(['systemStoreMove', 'systemStoreMoveAnswer', 'systemStoreBackupDelete']);
+
+/** Whether an admin-only endpoint only reads. */
+export function adminRead(endpoint: string): boolean {
+  if (CHANGES.has(endpoint)) return false;
+  return !CHANGE_VERBS.some((verb) => endpoint.startsWith(verb) && /^[A-Z]?$/.test(endpoint.charAt(verb.length)));
+}

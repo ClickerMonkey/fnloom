@@ -1,0 +1,276 @@
+# Publishes fnloom to npm when a version tag (v1.2.3) is pushed: the app (`fnloom`, the root package.json
+# `release.name`) and the libraries (`release.packages`: @fnloom/core, sdk, hub, web), all at the root `version`, which
+# the tag must match (`npm run release:version <x.y.z>` sets it). Run it by hand (workflow_dispatch) with dry_run to
+# build and check the tarballs without publishing.
+#
+# The jobs:
+# - `pack` runs on this repository's self-hosted runner: checks, build, the tarballs (`scripts/release/pack.ts`, which
+#   refuses secrets, internal notes and extension packages), uploaded as an artifact.
+# - `publish` runs on a GitHub-hosted runner, because npm trusted publishing (OIDC: no token is stored anywhere) only
+#   accepts GitHub-hosted runners. It runs no repository code: it downloads the tarballs and publishes
+#   each one that isn't on npm at that version yet. npm adds provenance itself, since the repository is public.
+# - `desktop-windows` and `desktop-linux` build the desktop app's installers on the self-hosted Windows runner (Linux
+#   in Docker containers there) and attach them to the tag's release. `desktop-macos` is the other GitHub-hosted job (macOS, an approved exception): it builds the
+#   Mac app, smoke-tests it and attaches it. No other job may use a GitHub-hosted runner.
+#
+# Self-hosted runners must never run code from a fork: this workflow runs only on tags and by hand, never on pull
+# requests. Keep it that way, and keep "Require approval for all outside collaborators" on in the repository's Actions
+# settings.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and pack only; publish nothing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - run: npm ci
+
+      - name: The tag matches the version
+        id: version
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match package.json version $version"
+            exit 1
+          fi
+
+      - name: No enterprise code or internal notes
+        run: npx tsx scripts/no-enterprise.ts --check
+
+      - name: Build (typecheck and the web app)
+        run: npm run build
+
+      - name: Pack
+        run: npx tsx scripts/release/pack.ts --skip-build
+
+      - name: The packages hold no internal notes or extension code
+        run: npx tsx scripts/no-enterprise.ts --check
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarballs
+          path: |
+            .release/*.tgz
+            .release/release.json
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: pack
+    if: github.event_name == 'push' || !inputs.dry_run
+    runs-on: ubuntu-latest
+    environment: npm
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarballs
+          path: release
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      # trusted publishing needs npm 11.5.1 or later
+      - run: npm install -g npm@latest && npm --version
+
+      - name: Publish each package not yet on npm at this version
+        working-directory: release
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const { packages } = require("./release.json");
+            for (const { name, version, tarball } of packages) {
+              let published = false;
+              try { execFileSync("npm", ["view", `${name}@${version}`, "version"], { stdio: "pipe" }); published = true; } catch {}
+              if (published) { console.log(`::notice::${name}@${version} is already on npm`); continue; }
+              console.log(`publishing ${name}@${version} (${tarball})`);
+              execFileSync("npm", ["publish", tarball, "--access", "public"], { stdio: "inherit" });
+            }
+          '
+
+  # The desktop app's installers, attached to the GitHub release for the tag (and the files installed apps update
+  # from: latest*.yml and the .blockmap files), one job per platform, since each platform builds its own installer.
+  # Windows runs on a self-hosted runner unless the repository variable DESKTOP_WINDOWS is `off`; macOS always runs, on
+  # a GitHub-hosted runner (below); Linux runs in Docker on the Windows runner unless DESKTOP_LINUX is `off`. Signing turns on by itself when its secrets are set
+  # (packages/desktop/scripts/signing.cjs); without them the installers are unsigned. Run by hand (workflow_dispatch),
+  # they build without attaching anything.
+  desktop-windows:
+    if: vars.DESKTOP_WINDOWS != 'off'
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Build the web app and the fnloom package
+        run: |
+          npm run build -w @fnloom/web
+          npx tsx scripts/release/pack.ts --skip-build
+      - run: npm --prefix packages/desktop ci
+      - name: Build the installer
+        run: npm run desktop:dist
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          FNLOOM_AZURE_SIGN_ENDPOINT: ${{ vars.FNLOOM_AZURE_SIGN_ENDPOINT }}
+          FNLOOM_AZURE_SIGN_ACCOUNT: ${{ vars.FNLOOM_AZURE_SIGN_ACCOUNT }}
+          FNLOOM_AZURE_SIGN_PROFILE: ${{ vars.FNLOOM_AZURE_SIGN_PROFILE }}
+          FNLOOM_WIN_PUBLISHER: ${{ vars.FNLOOM_WIN_PUBLISHER }}
+      - name: Attach to the release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: packages/desktop/scripts/attach-release.sh "$GITHUB_REF_NAME" packages/desktop/release/*.exe packages/desktop/release/*.blockmap packages/desktop/release/latest*.yml
+
+  # macOS runs on a GitHub-hosted runner (Apple Silicon), an exception the owner approved so the Mac app can follow
+  # quickly; every other desktop job stays on self-hosted runners. It builds the universal dmg and zip, runs the desktop
+  # smoke test on the built app (its own hub on a free port, the app signed in, quitting leaves nothing running), and
+  # attaches the result to the tag's release. Signing and notarization turn on only when the Apple secrets are set.
+  # An unsigned build is still attached, named `fnloom-<version>-mac-unsigned.dmg` / `.zip` and without
+  # `latest-mac.yml` (an unsigned Mac app can't update itself), so the site can tell it apart and keep Mac as
+  # "Coming soon" until a signed build is there.
+  desktop-macos:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Build the web app and the fnloom package
+        run: |
+          npm run build -w @fnloom/web
+          npx tsx scripts/release/pack.ts --skip-build
+      - run: npm --prefix packages/desktop ci
+      - name: Build the dmg and zip (universal)
+        run: npm run desktop:dist
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Smoke test the built app
+        run: |
+          npm install --prefix "$RUNNER_TEMP/playwright" --no-save --no-audit --no-fund playwright@1.64.1
+          NODE_PATH="$RUNNER_TEMP/playwright/node_modules" npm run desktop:smoke -- --shots "$RUNNER_TEMP/smoke-shots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-macos-smoke
+          path: ${{ runner.temp }}/smoke-shots
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Mark an unsigned build
+        id: assets
+        run: |
+          cd packages/desktop/release
+          signed=$(node -p "require('../dist/build-info.json').signed")
+          version=$(node -p "require('../../../package.json').version")
+          if [ "$signed" = "true" ]; then
+            echo "files=$(ls *.dmg *.zip *.blockmap latest*.yml | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
+          else
+            mv "fnloom-$version-mac.dmg" "fnloom-$version-mac-unsigned.dmg"
+            mv "fnloom-$version-mac.zip" "fnloom-$version-mac-unsigned.zip"
+            echo "::warning::the Mac build is unsigned: attached as fnloom-$version-mac-unsigned.dmg/.zip, without latest-mac.yml"
+            echo "files=fnloom-$version-mac-unsigned.dmg fnloom-$version-mac-unsigned.zip" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Attach to the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: packages/desktop/release
+        run: ../scripts/attach-release.sh "$GITHUB_REF_NAME" ${{ steps.assets.outputs.files }}
+
+  # Linux: there is no Linux runner, so the Windows runner builds the AppImage and deb in a Linux container and
+  # smoke-tests the AppImage in another under xvfb (packages/desktop/scripts/linux-docker.mjs; Docker running Linux
+  # containers is all it needs). It runs unless the repository variable DESKTOP_LINUX is `off`.
+  desktop-linux:
+    if: vars.DESKTOP_LINUX != 'off'
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Build the web app and the fnloom package
+        run: |
+          npm run build -w @fnloom/web
+          npx tsx scripts/release/pack.ts --skip-build
+      - name: Build the AppImage and deb in Docker, and smoke-test the AppImage
+        run: npm run desktop:linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-linux-smoke
+          path: packages/desktop/release/linux-smoke
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Attach to the release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: packages/desktop/scripts/attach-release.sh "$GITHUB_REF_NAME" packages/desktop/release/*.AppImage packages/desktop/release/*.deb packages/desktop/release/latest-linux.yml

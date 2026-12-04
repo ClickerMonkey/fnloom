@@ -1,0 +1,76 @@
+/**
+ * The stack's supervisor checks every system it runs on its own timer: they share one systems list per check round,
+ * so a hub with six systems is asked once every few seconds, not six times (run 3 of the install test saw 72 a minute).
+ * And the fs root `fnloom start` sets up is named after the folder it serves.
+ */
+import { join, parse, sep } from 'node:path';
+import { InstanceName, SystemName } from '@fnloom/core';
+import { describe, expect, it } from 'vitest';
+import { fsConfig, instanceIn, rootNameOf, shared, type SystemSeen } from './stack.ts';
+
+describe('the supervisor\'s shared systems list', () => {
+  it('asks once per round however many checks share it, again once the round has passed, and again after a failure', async () => {
+    const time = { now: 0 };
+    let asked = 0;
+    let fail = false;
+    const list = shared(() => { asked += 1; return fail ? Promise.reject(new Error('busy')) : Promise.resolve(asked); }, 5_000, () => time.now);
+    // six systems' checks, their timers a little apart
+    for (const at of [0, 150, 168, 176, 2_133, 2_144]) {
+      time.now = at;
+      expect(await list()).toBe(1);
+    }
+    expect(asked).toBe(1);
+    time.now = 5_000;
+    expect(await list()).toBe(2);
+    // a minute of checks every second: one ask per round, twelve in all
+    for (let at = 5_000; at < 65_000; at += 1_000) { time.now = at; await list(); }
+    expect(asked).toBe(13);
+    // a failed list isn't kept: the next check asks again
+    fail = true;
+    time.now = 70_000;
+    await expect(list()).rejects.toThrow('busy');
+    fail = false;
+    expect(await list()).toBe(15);
+  });
+});
+
+describe('when the stack calls a system ready', () => {
+  const schedule = SystemName.parse('schedule');
+  const view = (status: SystemSeen['status'], lastSeenAt: number | undefined): SystemSeen => {
+    const seen = lastSeenAt === undefined ? {} : { lastSeenAt };
+    return { name: schedule, status, needsConfig: false, configType: { name: 'object' }, ...seen, instances: [{ instance: InstanceName.parse('main'), status, config: { value: {}, version: 1, setBy: 'act_admin', setAt: 1 }, ...seen }] };
+  };
+  const BOOT = 10_000;
+
+  it('waits for a connection made since it started the hub, not a row a killed hub left saying connected', () => {
+    // the row from before the restart: connected, last seen before this boot
+    expect(instanceIn([view('connected', BOOT - 5_000)], schedule, undefined, BOOT)?.ready).toBe(false);
+    expect(instanceIn([view('connected', BOOT - 5_000)], schedule, InstanceName.parse('main'), BOOT)?.ready).toBe(false);
+    // it connected in this boot
+    expect(instanceIn([view('connected', BOOT + 6_000)], schedule, undefined, BOOT)?.ready).toBe(true);
+    expect(instanceIn([view('connected', BOOT + 6_000)], schedule, InstanceName.parse('main'), BOOT)?.ready).toBe(true);
+    // never seen, or disconnected (the hub reconciles stale rows at boot), is not ready
+    expect(instanceIn([view('connected', undefined)], schedule, undefined, BOOT)?.ready).toBe(false);
+    expect(instanceIn([view('disconnected', BOOT + 6_000)], schedule, undefined, BOOT)?.ready).toBe(false);
+    // a stack that didn't start the hub takes the status as it is
+    expect(instanceIn([view('connected', BOOT - 5_000)], schedule, undefined)?.ready).toBe(true);
+  });
+});
+
+describe('the fs root fnloom start sets up', () => {
+  it('is named after the folder it serves, or files when the folder has no name of its own', () => {
+    expect(rootNameOf(join(sep, 'home', 'you', 'workspace'))).toBe('workspace');
+    expect(rootNameOf(join(sep, 'home', 'you', 'My Project'))).toBe('My-Project');
+    expect(rootNameOf(join(sep, 'home', 'you', 'notes.v2'))).toBe('notes.v2');
+    expect(rootNameOf(parse(process.cwd()).root)).toBe('files');
+    expect(fsConfig(join(sep, 'w'), rootNameOf(join(sep, 'w'))).roots.map((r) => r.name)).toEqual(['w']);
+    // the repository's own stacks (dev, e2e) keep the name their paths use
+    expect(fsConfig(join(sep, 'w')).roots.map((r) => r.name)).toEqual(['harness']);
+  });
+
+  it('indexes a folder given only when the person chooses, and the repository stacks whole', () => {
+    expect(fsConfig(join(sep, 'w'), 'w', 'none').roots.map((r) => r.index)).toEqual(['none']);
+    expect(fsConfig(join(sep, 'w'), 'w', 'on-read').roots.map((r) => r.index)).toEqual(['on-read']);
+    expect(fsConfig(join(sep, 'w')).roots.map((r) => r.index)).toEqual(['all']);
+  });
+});

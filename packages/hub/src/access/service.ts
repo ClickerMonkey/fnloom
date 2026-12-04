@@ -1,0 +1,200 @@
+/**
+ * Visibility on the hub store: the `access` rows, the people and groups they name, and the per-person connections' own
+ * sharing (a connection's `share`, not an `access` row). Nothing is kept between requests: a one-target question
+ * (`sharing`, `give`, `own`) reads that target's row by its key, and a person's scope reads, as they are now, only the
+ * rows that can change what someone sees (`scopeReads`; none for an admin), so a second hub process or a direct write is seen at
+ * once and a public row is never read for a scope.
+ */
+import { reject } from '@ayepi/core';
+import {
+  accessKey, contextLevels, contextPlacement, isUnsettled, scopeReads, qualify, type AccessInfo, type AccessRecord, type AccessTarget, type AccessView, type ActorId, type FnShare, type FnUsable, type Sharing, type ShareRule, type SystemName, type UserConnection,
+} from '@fnloom/core';
+import type { EventBus } from '../bus.ts';
+import type { Catalog } from '../catalog/index.ts';
+import { allRows } from '../store/rows.ts';
+import type { HubStore } from '../store/index.ts';
+import type { PeopleRules } from './people.ts';
+import type { AccessScope, AccessService, ConnectionGate, ContextRef } from './index.ts';
+import { ActorScope, letsIn } from './scope.ts';
+
+/** What the access service reads. */
+export interface AccessDeps {
+  readonly store: HubStore;
+  /**
+   * One person or several (`access/people.ts`): naming anyone but the owner, or a group, needs its capability. Absent
+   * (a test), no such rule.
+   */
+  readonly people?: Pick<PeopleRules, 'onlyOwn' | 'severalPeople'>;
+
+  readonly bus: Pick<EventBus, 'publish'>;
+  readonly clock: () => number;
+  readonly catalog: Pick<Catalog, 'fn' | 'context'>;
+  /** The owner of things nobody added by hand (systems, roots, declared context). */
+  readonly hubActor: ActorId;
+  /** How a person's per-person fns stand (the connections module). */
+  readonly gate: (actor: ActorId, groups: ReadonlySet<ActorId>) => Promise<ConnectionGate>;
+  /** The system serving a resource URI, when one does. */
+  readonly systemOf: (uri: string) => string | undefined;
+}
+
+/** Visibility over the store. */
+export class StoreAccessService implements AccessService {
+  readonly #deps: AccessDeps;
+
+  constructor(deps: AccessDeps) {
+    this.#deps = deps;
+  }
+
+  async info(): Promise<AccessInfo> {
+    // the who-can-see controls show only while several people can sign in
+    if (this.#deps.people !== undefined) return { multiUser: await this.#deps.people.severalPeople() };
+    return { multiUser: (await this.#deps.store.table('actors').count({ kind: 'user', disabled: false })) > 1 };
+  }
+
+  async scope(actor: ActorId): Promise<AccessScope> {
+    const [person, groups] = await Promise.all([this.#deps.store.table('actors').get(actor), this.#groups(actor)]);
+    const admin = person?.kind === 'user' && person.role === 'admin';
+    // an admin sees everything, so no row is read for them
+    const rows = admin ? new Map<string, AccessRecord>() : await this.#scopedRows();
+    const contextGroups = admin ? undefined : await this.#contextGroups(actor, groups);
+    return new ActorScope({ actor, admin, groups, rows, gate: await this.#deps.gate(actor, groups), systemOf: this.#deps.systemOf, ...(contextGroups === undefined ? {} : { contextGroups }) });
+  }
+
+  /**
+   * Which context items' groups a person views (`context-owners`): their own items always; any other by its home group's
+   * level, worked out once from the group rows (a small table) and their memberships.
+   */
+  async #contextGroups(actor: ActorId, groups: ReadonlySet<ActorId>): Promise<(record: ContextRef) => boolean> {
+    const hub = this.#deps.hubActor;
+    const rows = new Map((await allRows(this.#deps.store.table('contextGroups'))).map((row) => [row.id, row]));
+    const level = contextLevels(rows, { actor, admin: false, groups }, hub);
+    return (record) => {
+      const { group, owner } = contextPlacement(record, hub);
+      if (owner !== hub && (owner === actor || groups.has(owner))) return true;
+      return level(group) !== undefined;
+    };
+  }
+
+  async sharing(target: AccessTarget): Promise<Sharing> {
+    if (target.kind === 'connection') {
+      const connection = await this.#connection(target);
+      return { owner: connection.owner, ...connection.share };
+    }
+    const row = await this.#store().access.get(accessKey(target));
+    return row?.sharing ?? { owner: await this.#ownerOf(target), visibility: 'public', with: [] };
+  }
+
+  async views(asker: ActorId, targets: readonly AccessTarget[]): Promise<AccessView[]> {
+    const scope = await this.scope(asker);
+    const views: AccessView[] = [];
+    for (const target of targets) {
+      if (target.kind === 'connection') {
+        const connection = await this.#store().connections.get(target.connection);
+        if (connection === undefined || !(scope.admin || letsIn({ owner: connection.owner, ...connection.share }, asker, await this.#groups(asker)))) continue;
+        views.push({ target, sharing: { owner: connection.owner, ...connection.share }, editable: scope.admin || connection.owner === asker });
+        continue;
+      }
+      if (!scope.sees(target)) continue;
+      const sharing = await this.sharing(target);
+      views.push({ target, sharing, editable: scope.admin || sharing.owner === asker });
+    }
+    return views;
+  }
+
+  async set(asker: ActorId, target: AccessTarget, rule: ShareRule): Promise<AccessView> {
+    // who sees a context item is its group's (`context-owners`): one item seen by fewer people goes in a sub-group
+    if (target.kind === 'context') { throw reject(422, 'USE_GROUPS', 'who sees a context item is set by its group: move it into a group (hub/ctx_move), or make a sub-group with narrower rules (hub/ctx_group_add)'); }
+    const scope = await this.scope(asker);
+    const current = await this.sharing(target);
+    if (!scope.admin && current.owner !== asker) { throw reject(403, 'NOT_OWNER', 'only its owner or an admin can change who sees this'); }
+    await this.#exists(target);
+    return this.#write(target, current.owner, rule, asker);
+  }
+
+  async give(system: SystemName, share: FnShare): Promise<AccessView> {
+    const run = await this.#runOf(system, share.run);
+    const target: AccessTarget = { kind: 'fn', fn: qualify(system, share.fn) };
+    await this.#exists(target);
+    const current = await this.#store().access.get(accessKey(target));
+    if (current !== undefined && current.sharing.owner !== run.actor) { throw reject(403, 'NOT_OWNER', `${target.fn} belongs to someone else`); }
+    return this.#write(target, run.actor, share.share, run.actor);
+  }
+
+  async own(target: AccessTarget, owner: ActorId, rule: ShareRule): Promise<AccessView> {
+    const current = await this.#store().access.get(accessKey(target));
+    const same = current?.sharing.owner === owner && current.sharing.visibility === rule.visibility && current.sharing.with.join() === rule.with.join();
+    if (current !== undefined && same) return { target, sharing: current.sharing, editable: true };
+    return this.#write(target, owner, rule, this.#deps.hubActor);
+  }
+
+  async usable(system: SystemName, query: FnUsable): Promise<string[]> {
+    const run = await this.#runOf(system, query.run);
+    const scope = await this.scope(run.actor);
+    return query.fns.filter((fn) => scope.mayUse({ name: qualify(system, fn), system }));
+  }
+
+  /** A run of `system` that is still going; refused otherwise. */
+  async #runOf(system: SystemName, id: FnShare['run']): Promise<{ readonly actor: ActorId }> {
+    const run = await this.#deps.store.table('runs').get(id);
+    if (run?.system !== system || !isUnsettled(run.status)) { throw reject(403, 'NOT_YOUR_RUN', `run ${id} is not a running fn of ${system}`); }
+    return run;
+  }
+
+  /** Refuse a fn or context target that doesn't exist (a row for a name nobody uses would wait for one that might). */
+  async #exists(target: AccessTarget): Promise<void> {
+    const found = target.kind === 'fn' ? await this.#deps.catalog.fn(target.fn) : target.kind === 'context' ? await this.#deps.catalog.context(target.context) : true;
+    if (found === undefined) { throw reject(404, 'NOT_FOUND', `nothing is named ${target.kind === 'fn' ? target.fn : target.kind === 'context' ? target.context : ''}`); }
+  }
+
+  async #write(target: AccessTarget, owner: ActorId, rule: ShareRule, by: ActorId): Promise<AccessView> {
+    const shared: ShareRule = { visibility: rule.visibility, with: rule.visibility === 'shared' ? [...new Set(rule.with)] : [] };
+    await this.#deps.people?.onlyOwn(shared.with, { sharing: true });
+    if (target.kind === 'connection') {
+      await this.#store().connections.update(target.connection, { share: shared, updatedAt: this.#deps.clock() });
+    } else {
+      const record: AccessRecord = { key: accessKey(target), target, sharing: { owner, ...shared }, scoped: scopeReads({ target, sharing: { owner, ...shared } }), setBy: by, updatedAt: this.#deps.clock() };
+      await this.#store().access.put(record);
+    }
+    // what each person may see changed: browsers fetch their composer's options again
+    this.#deps.bus.publish('capabilities.changed', {});
+    this.#deps.bus.publish('permission.changed', { by, change: { kind: 'sharing', target, owner, visibility: shared.visibility, with: shared.with } });
+    return { target, sharing: { owner, ...shared }, editable: true };
+  }
+
+  #store() {
+    return { access: this.#deps.store.table('access'), connections: this.#deps.store.table('connections') };
+  }
+
+  /**
+   * The rows a scope has to read, as they are now, by key: those marked `scoped` (an indexed column), and the unmarked
+   * ones from before the column that `scopeReads` keeps. Any other public row lets everyone in, as no row does, so it
+   * is never read.
+   */
+  async #scopedRows(): Promise<Map<string, AccessRecord>> {
+    const access = this.#deps.store.table('access');
+    const [scoped, unmarked] = await Promise.all([allRows(access, { where: { scoped: true } }), allRows(access, { where: { scoped: { exists: false } } })]);
+    return new Map([...scoped, ...unmarked.filter(scopeReads)].map((row) => [row.key, row]));
+  }
+
+  async #groups(actor: ActorId): Promise<ReadonlySet<ActorId>> {
+    return new Set((await allRows(this.#deps.store.table('memberships'), { where: { user: actor } })).map((m) => m.group));
+  }
+
+  async #connection(target: Extract<AccessTarget, { kind: 'connection' }>): Promise<UserConnection> {
+    const connection = await this.#store().connections.get(target.connection);
+    if (connection === undefined) { throw reject(404, 'NOT_FOUND', `no connection ${target.connection}`); }
+    return connection;
+  }
+
+  /** Who added a thing that has no row: a fn's or a memory's author, else the hub. */
+  async #ownerOf(target: Exclude<AccessTarget, { kind: 'connection' }>): Promise<ActorId> {
+    switch (target.kind) {
+      case 'fn': return (await this.#deps.catalog.fn(target.fn))?.addedBy ?? this.#deps.hubActor;
+      case 'context': {
+        const record = await this.#deps.catalog.context(target.context);
+        return record === undefined ? this.#deps.hubActor : contextPlacement(record, this.#deps.hubActor).owner;
+      }
+      case 'system': case 'root': return this.#deps.hubActor;
+    }
+  }
+}

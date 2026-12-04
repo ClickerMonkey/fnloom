@@ -1,0 +1,927 @@
+/**
+ * The artifacts system's implementation. Artifacts are hub records (`artifacts/Artifact`, the person's own); every
+ * write recomputes the search text and the check and saves with the version read (`expect`), and its undo puts the
+ * record back as it was. Files are made by the pipeline and kept as hub resources, found again by their key instead of
+ * being made twice. Sheets are normalized on every write (evaluated by IronCalc, what each cell shows written back);
+ * decks get their slide ids. Shared copies (`artifacts/SharedArtifact`) are read like the person's own and changed
+ * only by sharing again. What comes from outside (Mermaid's parser in its worker, uploads, the
+ * widgets system, the web system's browser, resources) arrives through `ArtifactsDeps` and the run's deps.
+ */
+import { createTwoFilesPatch } from 'diff';
+import { RecordId, ResourceRecord, ResourceUri, RecordVersionsPage, ResourceReadResult, type ContentRef, type Json, type UndoOutcome } from '@fnloom/core';
+import type { widgets } from '@fnloom/system-widgets';
+import type { web } from '@fnloom/system-web';
+import { IMAGE_LINK, type images } from '@fnloom/system-images';
+import { z } from 'zod';
+import { CallFailed, hub, parseValue, type Data, type FnCtx, type FnTypes, type Infer, type StoredRecord, type SystemImpl } from '@fnloom/sdk';
+import { readWidgetFence, type WidgetEmbed } from '../shared/embeds.ts';
+import {
+  artifacts, CellInput, colNumber, formatsOf, readWorkbook, writeWorkbook, type ArtifactKind, type ArtifactValue, type ArtifactViewValue, type ArtifactsContract, type BeforeValue,
+  type CheckResult, type ExportFormat, type SharedValue, type Workbook, type WrittenValue,
+} from '../shared/index.ts';
+import { deckOutline, deckText, insertSlide, moveSlide, normalizeDeck, readSlide, removeSlide, replaceSlide, setDeckStyle, setSlideNotes, type DeckEdit } from './deck/index.ts';
+import { editElements, pageOutline, pageText, readElements } from './page/index.ts';
+import {
+  addSheet, checkAssertions, checkSheet, clearRange, defineName, evaluate, evaluatedOf, fillRange, formatRange, fromCsv, fromXlsx, normalizeSheet, outlineBook, rangeTable,
+  readGrid, removeSheet, renameSheet, restructure, setCells, setChart, setFrozen, setWidths, sheetText, sortRange, sourceOf, type Changed,
+} from './sheet/index.ts';
+
+import { checkOf, checkSource } from './check.ts';
+import { applyEdits } from './edits.ts';
+import type { ArtifactsSettings } from './env.ts';
+import { insertAfter, moveSection, outline, readSection, replaceSection } from './markdown/ops.ts';
+import { parseDoc, plainText, wordCount } from './markdown/parse.ts';
+import type { MermaidCheck } from './mermaid/check.ts';
+import { diagramOutline, diagramText } from './mermaid/draw.ts';
+import { outputName, outputPath, outputUri, renderKey } from './outputs.ts';
+import { makeFile, MIMES, mermaidPage, type Made, type Outside } from './pipeline.ts';
+import { sansFonts } from './render/fonts.ts';
+
+const { Artifact, SharedArtifact } = artifacts.types;
+
+/** A stored artifact: the person's own, or a shared copy. */
+type AnyRecord = StoredRecord<ArtifactValue> | StoredRecord<SharedValue>;
+
+/** Everything the implementation is built from. */
+export interface ArtifactsDeps {
+  readonly settings: ArtifactsSettings;
+  /** Mermaid's parser. */
+  readonly mermaid: { check(source: string): Promise<MermaidCheck> };
+  /** Uploads a run's bytes to the hub. */
+  readonly uploads: { upload(signal: AbortSignal, bytes: Uint8Array, mime: string): Promise<ContentRef> };
+}
+
+/** A record id from a fn's text arg; `undefined` when it can't be one. */
+function recordId(text: string): RecordId | undefined {
+  const parsed = RecordId.safeParse(text.trim());
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Whether a record is a shared copy. */
+function isShared(record: AnyRecord): record is StoredRecord<SharedValue> {
+  return 'sharedFrom' in record.value;
+}
+
+/** An artifact as fns return it. */
+export function viewOf(record: AnyRecord): ArtifactViewValue {
+  const value = record.value;
+  return {
+    id: record.id, kind: value.kind, title: value.title, about: value.about, tags: value.tags, version: record.version, updatedAt: new Date(record.updatedAt),
+    ...(value.chat === undefined ? {} : { chat: value.chat }), ...(value.madeBy === undefined ? {} : { madeBy: value.madeBy }),
+    errors: value.errors, warnings: value.warnings, size: value.source.length,
+    ...(isShared(record) ? { shared: { from: record.value.sharedFrom, by: record.value.sharedBy } } : {}),
+  };
+}
+
+/** A source as it is kept: a sheet evaluated and written one row per line, a deck with every slide's id. */
+export function prepared(kind: ArtifactKind, source: string): string {
+  if (kind === 'sheet') { return normalizeSheet(source); }
+  if (kind === 'deck') { return normalizeDeck(source); }
+  return source;
+}
+
+/** What search reads of a source: a document's text without markup, a diagram's labels. */
+export function searchText(kind: ArtifactKind, source: string): string {
+  if (kind === 'diagram') { return diagramText(source); }
+  if (kind === 'document') {
+    const doc = parseDoc(source);
+    const fences = doc.tree.children.filter((node) => node.type === 'code' && node.lang === 'widget').map((node) => {
+      const read = node.type === 'code' ? readWidgetFence(node.value) : undefined;
+      return read?.ok === true ? ('widget' in read.embed ? read.embed.widget : read.embed.title ?? '') : '';
+    });
+    return [plainText(doc.tree), ...fences].join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  if (kind === 'sheet') {
+    const read = readWorkbook(source);
+    return read.ok ? sheetText(read.book) : source.slice(0, 20_000);
+  }
+  if (kind === 'deck') { return deckText(source); }
+  return pageText(source);
+}
+
+/** A stored version's value, when it is one (an earlier version of the record's JSON). */
+function valueOf(value: Json): ArtifactValue | undefined {
+  try {
+    return parseValue(Artifact, value);
+  } catch {
+    return undefined;
+  }
+}
+
+/** An error's code, when it has one (the hub's refusals carry it). */
+const Coded = z.object({ code: z.string() });
+
+/** Whether a save failed because the record moved on past the version given. */
+function movedOn(error: unknown): boolean {
+  const code = Coded.safeParse(error).data?.code ?? (error instanceof CallFailed && error.error.class !== 'cancelled' ? error.error.code : undefined);
+  return code === 'RECORD_MOVED_ON' || (error instanceof Error && error.message.includes('RECORD_MOVED_ON'));
+}
+
+/** The best matching section of a document for some words, and a snippet of it. */
+export function bestSection(source: string, query: string): { section?: string; snippet: string } {
+  const words = query.toLowerCase().split(/\W+/).filter((word) => word.length > 2);
+  const doc = parseDoc(source);
+  let best: { key: string; score: number; text: string } | undefined;
+  for (const section of doc.sections) {
+    const text = source.slice(section.start, section.ownEnd).toLowerCase();
+    const score = words.reduce((sum, word) => sum + (text.split(word).length - 1), 0) + (words.some((word) => section.heading.toLowerCase().includes(word)) ? 3 : 0);
+    if (score > 0 && (best === undefined || score > best.score)) { best = { key: section.key, score, text: source.slice(section.headingEnd, section.ownEnd) }; }
+  }
+  const text = (best?.text ?? source).replace(/\s+/g, ' ').trim();
+  const at = Math.max(0, words.map((word) => text.toLowerCase().indexOf(word)).filter((index) => index >= 0).sort((a, b) => a - b)[0] ?? 0);
+  const start = Math.max(0, at - 60);
+  const snippet = `${start > 0 ? '…' : ''}${text.slice(start, start + 220)}${start + 220 < text.length ? '…' : ''}`;
+  return { ...(best === undefined ? {} : { section: best.key }), snippet };
+}
+
+/** Put an artifact back as it was before a write: remove it if the write made it, else save it as it was. */
+async function restore(data: Data, before: BeforeValue): Promise<UndoOutcome> {
+  const id = recordId(before.id);
+  if (before.value === null) {
+    return id !== undefined && (await data.remove(Artifact, id)) ? { status: 'undone', summary: `Removed artifact ${before.id} again.` } : { status: 'gone' };
+  }
+  const exists = id === undefined ? undefined : await data.get(Artifact, id);
+  await data.save(Artifact, before.value, exists === undefined ? {} : { id: exists.id });
+  return { status: 'undone', summary: `Put "${before.value.title}" back as it was.` };
+}
+
+/** Put a shared copy back as it was before a share or unshare. */
+async function restoreShared(data: Data, before: { id: string; value: SharedValue | null }): Promise<UndoOutcome> {
+  const id = recordId(before.id);
+  if (before.value === null) {
+    return id !== undefined && (await data.remove(SharedArtifact, id)) ? { status: 'undone', summary: `Took shared artifact ${before.id} out of the shared library again.` } : { status: 'gone' };
+  }
+  const exists = id === undefined ? undefined : await data.get(SharedArtifact, id);
+  await data.save(SharedArtifact, before.value, exists === undefined ? {} : { id: exists.id });
+  return { status: 'undone', summary: `Put the shared "${before.value.title}" back as it was.` };
+}
+
+/** The parts of a run's ctx a shared write helper answers through: its data, and done or invalid with the fn's own outcome. */
+interface Answering<R, O> {
+  readonly data: Data;
+  done(result: R, options: { undo: BeforeValue }): O;
+  invalid(problems: Array<{ path: string; message: string }>): O;
+}
+
+/** The rows of cells sheet_set takes, as typed values. */
+const CellRows = z.array(z.array(CellInput.nullable()));
+
+/** A sheet op's change of a source: the workbook changed, or why not. */
+function sheetChange(source: string, op: (book: Workbook) => Changed, done: (changed: { changed: number; note?: string }) => void): { source: string } | string {
+  const read = readWorkbook(source);
+  if (!read.ok) { return `The sheet's source doesn't read (${read.problem}); fix it with artifacts/rewrite first.`; }
+  const changed = op(read.book);
+  if (!changed.ok) { return changed.problem; }
+  done({ changed: changed.changed, ...(changed.note === undefined ? {} : { note: changed.note }) });
+  return { source: writeWorkbook(changed.book) };
+}
+
+/** A deck op's change of a source, or why not. */
+function deckChange<T extends object>(edit: DeckEdit<T>, done?: (edit: { ok: true; source: string } & T) => void): { source: string } | string {
+  if (!edit.ok) { return edit.problem; }
+  done?.(edit);
+  return { source: edit.source };
+}
+
+/** The base64 of the font the browser draws diagrams with, read once. */
+let browserFont: string | undefined;
+function fontBase64(): string {
+  browserFont ??= Buffer.from(sansFonts()[0] ?? new Uint8Array()).toString('base64');
+  return browserFont;
+}
+
+/** Whether a failed call means the fn's system isn't there (not installed, not connected, switched off). */
+function absent(error: CallFailed): boolean {
+  const code = error.error.class === 'cancelled' ? '' : (error.error.code ?? '');
+  return /NOT_FOUND|UNKNOWN|UNAVAILABLE|OFFLINE|NOT_CONNECTED|DISABLED|NO_FN/i.test(code) || /not (?:found|connected|available|installed)|no such fn|unknown fn|offline|isn't (?:connected|available)/i.test(error.message);
+}
+
+/** The run's ctx parts the pipeline uses: its signal, resources and these deps. */
+interface PipelineCtx {
+  readonly signal: AbortSignal;
+  readonly resources: FnCtx<FnTypes>['resources'];
+  readonly fns: {
+    drawWidget(args: Infer<typeof widgets.fns.draw.args>): PromiseLike<Infer<typeof widgets.fns.draw.returns>>;
+    renderPage(args: Infer<typeof web.fns.render.args>): PromiseLike<Infer<typeof web.fns.render.returns>>;
+    readImage(args: Infer<typeof images.fns.read.args>): PromiseLike<Infer<typeof images.fns.read.returns>>;
+  };
+}
+
+/** The base64 a browser drawing comes back as, as bytes. */
+function fromBase64(data: string): Uint8Array {
+  return new Uint8Array(Buffer.from(data, 'base64'));
+}
+
+/** What the pipeline reaches outside through, for one run. */
+function outsideOf(ctx: PipelineCtx, settings: ArtifactsSettings): Outside {
+  return {
+    async browserMermaid(source) {
+      if (!settings.ARTIFACTS_USE_BROWSER) { return undefined; }
+      try {
+        const drawn = await ctx.fns.renderPage({
+          html: mermaidPage(source, fontBase64()), width: 1200, format: 'svg', selector: 'pre.mermaid svg', waitFor: 'body[data-done]', scripts: ['mermaid'],
+          timeout: settings.ARTIFACTS_BROWSER_TIMEOUT,
+        });
+        return drawn.data.startsWith('<svg') ? drawn.data : { problem: drawn.console[0] ?? 'it gave no drawing' };
+      } catch (error) {
+        if (!(error instanceof CallFailed)) { throw error; }
+        return absent(error) ? undefined : { problem: error.message };
+      }
+    },
+    async widget(embed: WidgetEmbed, size) {
+      try {
+        const drawn = await ctx.fns.drawWidget({
+          ...('widget' in embed ? { widget: embed.widget } : { spec: embed.spec }),
+          ...(embed.args === undefined ? {} : { args: embed.args }), format: 'svg', width: size.width, height: size.height,
+        });
+        if (drawn.svg === undefined) { return { problem: drawn.problem ?? 'it gave no drawing' }; }
+        return { svg: drawn.svg, width: drawn.width ?? size.width, height: drawn.height ?? size.height, title: embed.title ?? drawn.title, readAt: drawn.readAt };
+      } catch (error) {
+        if (!(error instanceof CallFailed)) { throw error; }
+        return { problem: absent(error) ? 'the widgets system is not installed or not connected, so widgets can\'t be drawn' : error.message };
+      }
+    },
+    async page(args) {
+      try {
+        const drawn = await ctx.fns.renderPage({ html: args.html, width: args.width, ...(args.height === undefined ? {} : { height: args.height }), format: args.format, timeout: settings.ARTIFACTS_BROWSER_TIMEOUT });
+        return { bytes: fromBase64(drawn.data), width: drawn.width, height: drawn.height, console: drawn.console };
+      } catch (error) {
+        if (!(error instanceof CallFailed)) { throw error; }
+        return absent(error) ? undefined : { problem: error.message };
+      }
+    },
+    async resource(link) {
+      // a library image (`images:<id>`) is drawn as its current picture, so documents stay current with it
+      const image = IMAGE_LINK.exec(link)?.[1];
+      let uri = link;
+      if (image !== undefined) {
+        try {
+          uri = (await ctx.fns.readImage({ image })).uri;
+        } catch (error) {
+          if (!(error instanceof CallFailed)) { throw error; }
+          return { problem: absent(error) ? 'the images system is not installed or not connected' : error.message };
+        }
+      }
+      const parsed = ResourceUri.safeParse(uri);
+      if (!parsed.success) { return { problem: 'not a resource uri' }; }
+      try {
+        const stat = await ctx.resources.stat(parsed.data);
+        if (stat === undefined) { return { problem: 'there is no such resource' }; }
+        return { bytes: await ctx.resources.bytes(parsed.data), mime: stat.mime ?? 'application/octet-stream' };
+      } catch (error) {
+        return { problem: error instanceof Error ? error.message : String(error) };
+      }
+    },
+  };
+}
+
+/** Build the artifacts implementation. */
+export function createArtifactsImpl(deps: ArtifactsDeps): SystemImpl<ArtifactsContract['defs']> {
+  const s = deps.settings;
+  const check = (kind: ArtifactKind, source: string): Promise<CheckResult> => checkSource(kind, source, { mermaid: (text) => deps.mermaid.check(text) }, s.ARTIFACTS_CHECK_PROBLEMS);
+
+  /** One artifact of the person's by id, or why not, for the caller. */
+  async function load(data: Data, id: string): Promise<StoredRecord<ArtifactValue> | string> {
+    const record = recordId(id);
+    if (record === undefined) { return `"${id}" is not an artifact id: ids look like rec_… (artifacts/list or artifacts/search give them).`; }
+    const own = await data.get(Artifact, record);
+    if (own !== undefined) { return own; }
+    const shared = await data.get(SharedArtifact, record);
+    if (shared !== undefined) { return `${id} is a copy in the shared library, which only its sharer changes by sharing again: make the person's own copy with artifacts/copy and change that.`; }
+    return `There is no artifact ${id} (it was deleted, or isn't the person's): find it with artifacts/search.`;
+  }
+
+  /** One artifact to read: the person's own, or a copy in the shared library. */
+  async function loadAny(data: Data, id: string): Promise<AnyRecord | string> {
+    const record = recordId(id);
+    if (record === undefined) { return `"${id}" is not an artifact id: ids look like rec_… (artifacts/list or artifacts/search give them).`; }
+    return (await data.get(Artifact, record)) ?? (await data.get(SharedArtifact, record)) ?? `There is no artifact ${id} (it was deleted, or isn't the person's): find it with artifacts/search.`;
+  }
+
+  /** One artifact of a kind to read, or why not. */
+  async function loadKind(data: Data, id: string, kind: ArtifactKind): Promise<AnyRecord | string> {
+    const record = await loadAny(data, id);
+    if (typeof record === 'string') { return record; }
+    return record.value.kind === kind ? record : `${id} is a ${record.value.kind}, not a ${kind}: this fn is for ${kind}s.`;
+  }
+
+  /** Why a source can't be kept, or undefined. */
+  function tooBig(source: string): string | undefined {
+    return source.length > s.ARTIFACTS_MAX_SOURCE ? `The source is ${String(source.length)} characters; an artifact holds at most ${String(s.ARTIFACTS_MAX_SOURCE)}. Split it into several artifacts.` : undefined;
+  }
+
+  /**
+   * Save a new value of an artifact (or a new artifact) with its search text and check, against the version read.
+   * Gives the written view and the undo, or a problem for the caller.
+   */
+  async function write(ctx: { data: Data }, given: Omit<ArtifactValue, 'text' | 'errors' | 'warnings'>, at: { id?: RecordId; expect?: number; before: ArtifactValue | null }): Promise<{ written: WrittenValue; undo: BeforeValue } | string> {
+    const big = tooBig(given.source);
+    if (big !== undefined) { return big; }
+    const value = { ...given, source: prepared(given.kind, given.source) };
+    const checked = await check(value.kind, value.source);
+    const full: ArtifactValue = { ...value, text: searchText(value.kind, value.source), errors: checked.errors, warnings: checked.warnings };
+    try {
+      const saved = await ctx.data.save(Artifact, full, { ...(at.id === undefined ? {} : { id: at.id }), ...(at.expect === undefined ? {} : { expect: at.expect }) });
+      return { written: { artifact: viewOf(saved), check: checked }, undo: { id: saved.id, value: at.before } };
+    } catch (error) {
+      if (movedOn(error)) { return `The artifact changed since version ${String(at.expect ?? 0)} (someone edited it meanwhile): read it again and redo your change.`; }
+      throw error;
+    }
+  }
+
+  /** Change an existing artifact's source by `change`, saving against `expect` (or the version read). */
+  async function change(ctx: { data: Data }, id: string, expect: number | undefined, kind: ArtifactKind | undefined, change: (value: ArtifactValue) => { source: string; title?: string; about?: string; tags?: string[] } | string): Promise<{ written: WrittenValue; undo: BeforeValue } | string> {
+    const record = await load(ctx.data, id);
+    if (typeof record === 'string') { return record; }
+    if (kind !== undefined && record.value.kind !== kind) { return `${id} is a ${record.value.kind}, not a ${kind}: this fn is for ${kind}s.`; }
+    if (expect !== undefined && record.version !== expect) { return `The artifact is at version ${String(record.version)}, not ${String(expect)} (it changed since you read it): read it again and redo your change.`; }
+    const next = change(record.value);
+    if (typeof next === 'string') { return next; }
+    const { text: _text, errors: _errors, warnings: _warnings, ...rest } = record.value;
+    return write(ctx, { ...rest, ...next }, { id: record.id, expect: expect ?? record.version, before: record.value });
+  }
+
+  /** Change an artifact of one kind by `make` on its source; gives the written artifact or the problem. */
+  function kindWrite(ctx: { data: Data }, id: string, expect: number | undefined, kind: ArtifactKind, make: (source: string) => { source: string } | string) {
+    return change(ctx, id, expect, kind, (value) => make(value.source));
+  }
+
+  /** Run a sheet op on a sheet artifact: its written view with how many cells changed, or the problem at `path`. */
+  async function sheetOp<O>(ctx: Answering<WrittenValue & { changed: number; note?: string }, O>, id: string, expect: number | undefined, path: string, op: (book: Workbook) => Changed): Promise<O> {
+    let result: { changed: number; note?: string } = { changed: 0 };
+    let invalidAt = 'id';
+    const written = await kindWrite(ctx, id, expect, 'sheet', (source) => {
+      const made = sheetChange(source, op, (done) => { result = done; });
+      if (typeof made === 'string' && readWorkbook(source).ok) { invalidAt = path; }
+      return made;
+    });
+    if (typeof written === 'string') { return ctx.invalid([{ path: invalidAt, message: written }]); }
+    return ctx.done({ ...written.written, ...result }, { undo: written.undo });
+  }
+
+  /** Change a deck artifact's source. */
+  function deckWrite(ctx: { data: Data }, id: string, expect: number | undefined, make: (source: string) => { source: string } | string) {
+    return kindWrite(ctx, id, expect, 'deck', make);
+  }
+
+  /** Run a deck op: its written view, or the problem at `path`. */
+  async function deckOp<O>(ctx: Answering<WrittenValue, O>, id: string, expect: number | undefined, path: string, make: (source: string) => { source: string } | string): Promise<O> {
+    const state = { reached: false };
+    const written = await deckWrite(ctx, id, expect, (source) => { state.reached = true; return make(source); });
+    if (typeof written === 'string') { return ctx.invalid([{ path: state.reached ? path : 'id', message: written }]); }
+    return ctx.done(written.written, { undo: written.undo });
+  }
+
+  /** A version's value, from the hub's history (newest first, a page at a time). */
+  async function versionOf(versions: (args: { type: `${string}/${string}`; id: RecordId; limit?: number; cursor?: string }) => PromiseLike<unknown>, id: RecordId, number: number): Promise<ArtifactValue | undefined> {
+    let cursor: string | undefined;
+    do {
+      const page = RecordVersionsPage.parse(await versions({ type: Artifact.name, id, limit: 200, ...(cursor === undefined ? {} : { cursor }) }));
+      const found = page.items.find((item) => item.number === number);
+      if (found !== undefined) { return found.change === 'removed' ? undefined : valueOf(found.value); }
+      if (page.items.some((item) => item.number < number)) { return undefined; }
+      cursor = page.cursor;
+    } while (cursor !== undefined);
+    return undefined;
+  }
+
+  /** Make a file of an artifact, or find it kept already; keep it as a hub resource. */
+  async function keep(ctx: PipelineCtx & { fns: PipelineCtx['fns'] & { importResource(args: { content: ContentRef; name: string; path?: string }): PromiseLike<unknown> } }, record: AnyRecord, format: ExportFormat, options: { page?: number | undefined; width?: number | undefined; range?: string | undefined; sheet?: string | undefined }): Promise<{ uri: string; name: string; mime: string; size: number; made?: Made } | { problem: string }> {
+    const value = record.value;
+    const type = MIMES[format];
+    // a document or deck with a widget, or a sheet picture with charts, is made again every time: its data is read now
+    // a library image's current picture is read now too
+    const live = ((value.kind === 'document' || value.kind === 'deck') && (/^\s*(`{3,}|~{3,})\s*widget\b/m.test(value.source) || /\]\(\s*images:rec_/.test(value.source)))
+      || (value.kind === 'sheet' && format === 'png' && value.source.includes('"charts"'));
+    const key = renderKey({
+      kind: value.kind, source: value.source, title: value.title, format, page: options.page ?? null, width: options.width ?? null,
+      range: options.range ?? null, sheet: options.sheet ?? null, ...(live ? { at: Date.now() } : {}),
+    });
+    const name = outputName(value.title, key, type.ext);
+    const uri = outputUri(record.id, name);
+    if (!live) {
+      const parsed = ResourceUri.safeParse(uri);
+      const kept = parsed.success ? await ctx.resources.stat(parsed.data).catch(() => undefined) : undefined;
+      if (kept !== undefined) { return { uri: kept.uri, name, mime: type.mime, size: kept.size ?? 0 }; }
+    }
+    const made = await makeFile({ id: record.id, kind: value.kind, title: value.title, source: value.source, format, page: options.page, width: options.width, range: options.range, sheet: options.sheet }, outsideOf(ctx, s));
+    if ('problem' in made) { return made; }
+    const content = await deps.uploads.upload(ctx.signal, made.bytes, made.mime);
+    const imported = ResourceRecord.parse(await ctx.fns.importResource({ content, name, path: outputPath(record.id) }));
+    return { uri: imported.uri, name, mime: made.mime, size: made.bytes.byteLength, made };
+  }
+
+  return {
+    fns: {
+      create: {
+        async run(args, ctx) {
+          const value = {
+            kind: args.kind, title: args.title.trim(), about: (args.about ?? '').trim(), source: args.source, tags: [...new Set((args.tags ?? []).map((tag) => tag.trim().toLowerCase()))],
+            ...(ctx.run.session === undefined ? {} : { chat: ctx.run.session }), madeBy: ctx.run.id,
+          };
+          const written = await write(ctx, value, { before: null });
+          if (typeof written === 'string') { return ctx.invalid([{ path: 'source', message: written }]); }
+          ctx.log.info('artifacts.created', { id: written.written.artifact.id, kind: args.kind, errors: written.written.check.errors });
+          return ctx.done(written.written, { undo: written.undo });
+        },
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      read: {
+        async run(args, ctx) {
+          const record = await loadAny(ctx.data, args.id);
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          let source = record.value.source;
+          let version = record.version;
+          if (args.version !== undefined && args.version !== record.version) {
+            if (isShared(record)) { return ctx.invalid([{ path: 'version', message: 'A shared copy keeps only its latest version here.' }]); }
+            const older = await versionOf(ctx.fns.versions, record.id, args.version);
+            if (older === undefined) { return ctx.invalid([{ path: 'version', message: `${args.id} has no version ${String(args.version)}; artifacts/versions lists them.` }]); }
+            source = older.source;
+            version = args.version;
+          }
+          const lines = source.split('\n');
+          const from = Math.max(1, args.offset ?? 1);
+          const limit = args.limit ?? s.ARTIFACTS_READ_LINES;
+          const shown = lines.slice(from - 1, from - 1 + limit);
+          const to = from - 1 + shown.length;
+          return ctx.done({ artifact: viewOf(record), source: shown.join('\n'), from, to, lines: lines.length, more: to < lines.length, version });
+        },
+      },
+      list: {
+        async run(args, ctx) {
+          const filters = [
+            ...(args.kind === undefined ? [] : [{ field: 'kind', op: 'is' as const, value: args.kind }]),
+            ...(args.tag === undefined ? [] : [{ field: 'tags', op: 'contains' as const, value: args.tag.toLowerCase() }]),
+          ];
+          const query = { query: { filters, limit: args.limit ?? 20, ...(args.cursor === undefined ? {} : { cursor: args.cursor }) } };
+          const page = args.library === 'shared' ? await ctx.data.find(SharedArtifact, query) : await ctx.data.find(Artifact, query);
+          return ctx.done({ items: page.items.map(viewOf), ...(page.cursor === undefined ? {} : { cursor: page.cursor }) });
+        },
+      },
+      search: {
+        async run(args, ctx) {
+          const filters = args.kind === undefined ? [] : [{ field: 'kind', op: 'is' as const, value: args.kind }];
+          const query = { search: args.query, query: { filters, limit: args.limit ?? 8 } };
+          const page = args.library === 'shared' ? await ctx.data.find(SharedArtifact, query) : await ctx.data.find(Artifact, query);
+          const hits = page.items.map((record: AnyRecord) => {
+            if (record.value.kind === 'document') { return { artifact: viewOf(record), ...bestSection(record.value.source, args.query) }; }
+            return { artifact: viewOf(record), snippet: record.value.text.replace(/\s+/g, ' ').slice(0, 200) };
+          });
+          return ctx.done({ hits });
+        },
+      },
+      edit: {
+        async run(args, ctx) {
+          let replaced: number[] = [];
+          let problems: Array<{ path: string; message: string }> | undefined;
+          const written = await change(ctx, args.id, args.expect, undefined, (value) => {
+            const applied = applyEdits(value.source, args.edits);
+            if (!applied.ok) { problems = applied.problems; return 'edits'; }
+            replaced = applied.replaced;
+            return { source: applied.text };
+          });
+          if (problems !== undefined) { return ctx.invalid(problems); }
+          if (typeof written === 'string') { return ctx.invalid([{ path: 'id', message: written }]); }
+          return ctx.done({ ...written.written, replaced }, { undo: written.undo });
+        },
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      rewrite: {
+        async run(args, ctx) {
+          const written = await change(ctx, args.id, args.expect, undefined, () => ({
+            source: args.source,
+            ...(args.title === undefined ? {} : { title: args.title.trim() }),
+            ...(args.about === undefined ? {} : { about: args.about.trim() }),
+            ...(args.tags === undefined ? {} : { tags: [...new Set(args.tags.map((tag) => tag.trim().toLowerCase()))] }),
+          }));
+          if (typeof written === 'string') { return ctx.invalid([{ path: 'id', message: written }]); }
+          return ctx.done(written.written, { undo: written.undo });
+        },
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      check: {
+        async run(args, ctx) {
+          const record = await loadAny(ctx.data, args.id);
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          return ctx.done(await check(record.value.kind, record.value.source));
+        },
+      },
+      render: {
+        async run(args, ctx) {
+          const record = await loadAny(ctx.data, args.id);
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          const format = 'png';
+          const width = args.width ?? s.ARTIFACTS_RENDER_WIDTH;
+          const checked = await check(record.value.kind, record.value.source);
+          const kept = await keep(ctx, record, format, { page: args.page ?? 1, width, range: args.range, sheet: args.sheet });
+          if ('problem' in kept) { return ctx.fail('caller', `${record.value.title} could not be drawn: ${kept.problem}`); }
+          ctx.expose(hub.fns.resource_send);
+          const made = kept.made;
+          const pages = made?.pages ?? 1;
+          const page = Math.min(args.page ?? 1, pages);
+          const note = [
+            `Look at it with hub/resource_send and uri ${kept.uri}.`,
+            ...(args.page !== undefined && args.page > pages ? [`It has ${String(pages)} pages, so page ${String(pages)} was drawn.`] : []),
+            ...(made?.notes ?? []),
+          ].join(' ');
+          return ctx.done({ images: [{ uri: kept.uri, page, width: made?.width ?? width, height: made?.height ?? Math.round(width * 1.414) }], pages, check: checked, note });
+        },
+      },
+      export: {
+        async run(args, ctx) {
+          const record = await loadAny(ctx.data, args.id);
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          if (!formatsOf(record.value.kind).includes(args.format)) {
+            return ctx.invalid([{ path: 'format', message: `A ${record.value.kind} exports as ${formatsOf(record.value.kind).join(', ')}, not ${args.format}.` }]);
+          }
+          const paged = args.format === 'png' && (record.value.kind === 'document' || record.value.kind === 'deck');
+          const kept = await keep(ctx, record, args.format, { page: paged ? (args.page ?? 1) : undefined, range: args.range, sheet: args.sheet });
+          if ('problem' in kept) { return ctx.fail('caller', `${record.value.title} could not be exported as ${args.format}: ${kept.problem}`); }
+          ctx.log.info('artifacts.exported', { id: record.id, format: args.format, size: kept.size, made: kept.made !== undefined });
+          return ctx.done({ uri: kept.uri, name: kept.name, mime: kept.mime, size: kept.size, format: args.format });
+        },
+      },
+      import: {
+        async run(args, ctx) {
+          const uri = ResourceUri.safeParse(args.uri);
+          if (!uri.success) { return ctx.invalid([{ path: 'uri', message: `"${args.uri}" is not a resource uri: give a hub resource (hub://resources/…) or a file a system serves (file:///…).` }]); }
+          const stat = await ctx.resources.stat(uri.data);
+          if (stat === undefined) { return ctx.invalid([{ path: 'uri', message: `There is no resource ${args.uri}.` }]); }
+          const name = stat.name;
+          const ext = (/\.([a-z0-9]+)$/i.exec(name)?.[1] ?? '').toLowerCase();
+          const mime = stat.mime ?? '';
+          const spreadsheet = ext === 'xlsx' || mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+          const csv = ext === 'csv' || ext === 'tsv' || mime === 'text/csv';
+          const html = ext === 'html' || ext === 'htm' || mime === 'text/html';
+          const kind: ArtifactKind = args.kind ?? (ext === 'mmd' || ext === 'mermaid' ? 'diagram' : spreadsheet || csv ? 'sheet' : html ? 'page' : 'document');
+          const lost: string[] = [];
+          let source: string;
+          const plain = ['md', 'markdown', 'txt', 'mmd', 'mermaid'].includes(ext) || mime.startsWith('text/markdown') || mime === 'text/plain';
+          if (kind === 'sheet') {
+            if (spreadsheet) {
+              const book = fromXlsx(await ctx.resources.bytes(uri.data));
+              source = sourceOf(book.book);
+              lost.push(...book.lost);
+            } else if (csv || plain) {
+              source = writeWorkbook(fromCsv(await ctx.resources.text(uri.data)));
+            } else {
+              return ctx.invalid([{ path: 'kind', message: 'Only an Excel file (.xlsx) or CSV becomes a sheet.' }]);
+            }
+          } else if (kind === 'page' || kind === 'deck') {
+            if (!(html && kind === 'page') && !plain) { return ctx.invalid([{ path: 'kind', message: kind === 'page' ? 'Only an HTML file becomes a page.' : 'Only a Markdown file becomes a deck.' }]); }
+            source = await ctx.resources.text(uri.data);
+          } else if (plain) {
+            source = await ctx.resources.text(uri.data);
+          } else {
+            if (kind === 'diagram') { return ctx.invalid([{ path: 'kind', message: 'Only a Mermaid file (.mmd) or text becomes a diagram.' }]); }
+            const read = ResourceReadResult.parse(await ctx.fns.readResource({ uri: uri.data, form: 'markdown', maxChars: 200_000 }));
+            source = read.text;
+            lost.push('Page layout, fonts, colours, headers and footers, comments and tracked changes are not kept.');
+            if (read.truncated) { lost.push(`Only the first ${String(read.text.length)} characters were read; the rest was left out.`); }
+            if (ext === 'pdf' || mime === 'application/pdf') { lost.push('A PDF gives its text only: headings, lists and tables may need tidying.'); }
+            if (/!\[[^\]]*\]\((?!hub:|file:)/.test(source)) { lost.push('Pictures inside the file were not kept as resources; their places are marked.'); }
+          }
+          const title = args.title ?? name.replace(/\.[^.]+$/, '');
+          const written = await write(ctx, { kind, title, about: `Imported from ${name}.`, source, tags: [], ...(ctx.run.session === undefined ? {} : { chat: ctx.run.session }), madeBy: ctx.run.id }, { before: null });
+          if (typeof written === 'string') { return ctx.invalid([{ path: 'uri', message: written }]); }
+          return ctx.done({ ...written.written, lost }, { undo: written.undo });
+        },
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      versions: {
+        async run(args, ctx) {
+          const id = recordId(args.id);
+          if (id === undefined) { return ctx.invalid([{ path: 'id', message: `"${args.id}" is not an artifact id.` }]); }
+          const page = RecordVersionsPage.parse(await ctx.fns.versions({ type: Artifact.name, id, limit: args.limit ?? 20 }));
+          const items = page.items.map((item) => {
+            const parsed = valueOf(item.value);
+            return {
+              version: item.number, change: item.change, at: new Date(item.at),
+              ...(item.by === undefined ? {} : { by: item.by }), ...(item.run === undefined ? {} : { run: item.run }),
+              title: parsed?.title ?? '', size: parsed?.source.length ?? 0,
+            };
+          });
+          if (items.length === 0) { return ctx.invalid([{ path: 'id', message: `There is no artifact ${args.id}.` }]); }
+          return ctx.done({ items });
+        },
+      },
+      diff: {
+        async run(args, ctx) {
+          const record = await load(ctx.data, args.id);
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          const to = args.to ?? record.version;
+          const older = await versionOf(ctx.fns.versions, record.id, args.from);
+          const newer = to === record.version ? record.value : await versionOf(ctx.fns.versions, record.id, to);
+          if (older === undefined) { return ctx.invalid([{ path: 'from', message: `${args.id} has no version ${String(args.from)}.` }]); }
+          if (newer === undefined) { return ctx.invalid([{ path: 'to', message: `${args.id} has no version ${String(to)}.` }]); }
+          const patch = createTwoFilesPatch(`version ${String(args.from)}`, `version ${String(to)}`, older.source, newer.source, '', '', { context: 2 });
+          const lines = patch.split('\n').slice(2);
+          const added = lines.filter((line) => line.startsWith('+') && !line.startsWith('+++')).length;
+          const removed = lines.filter((line) => line.startsWith('-') && !line.startsWith('---')).length;
+          return ctx.done({ diff: lines.join('\n'), added, removed });
+        },
+      },
+      revert: {
+        async run(args, ctx) {
+          const record = await load(ctx.data, args.id);
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          const older = await versionOf(ctx.fns.versions, record.id, args.version);
+          if (older === undefined) { return ctx.invalid([{ path: 'version', message: `${args.id} has no version ${String(args.version)}; artifacts/versions lists them.` }]); }
+          const written = await change(ctx, args.id, record.version, undefined, () => ({ source: older.source, title: older.title, about: older.about, tags: older.tags }));
+          if (typeof written === 'string') { return ctx.invalid([{ path: 'id', message: written }]); }
+          return ctx.done(written.written, { undo: written.undo });
+        },
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      remove: {
+        async run(args, ctx) {
+          const record = await load(ctx.data, args.id);
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          await ctx.data.remove(Artifact, record.id);
+          return ctx.done({ removed: true, title: record.value.title }, { undo: { id: record.id, value: record.value } });
+        },
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      share: {
+        async run(args, ctx) {
+          const record = await load(ctx.data, args.id);
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          const person = ctx.run.user.id;
+          const earlier = (await ctx.data.find(SharedArtifact, { query: { filters: [{ field: 'sharedFrom', op: 'is', value: record.id }, { field: 'sharedBy', op: 'is', value: person }], limit: 1 } })).items[0];
+          const value: SharedValue = { ...record.value, sharedFrom: record.id, sharedBy: person };
+          const saved = await ctx.data.save(SharedArtifact, value, earlier === undefined ? {} : { id: earlier.id });
+          ctx.log.info('artifacts.shared', { id: record.id, shared: saved.id, again: earlier !== undefined });
+          return ctx.done({ shared: viewOf(saved), updated: earlier !== undefined }, { undo: { id: saved.id, value: earlier?.value ?? null } });
+        },
+        undo: (payload, ctx) => restoreShared(ctx.data, payload),
+      },
+      unshare: {
+        async run(args, ctx) {
+          const id = recordId(args.id);
+          if (id === undefined) { return ctx.invalid([{ path: 'id', message: `"${args.id}" is not an artifact id.` }]); }
+          const person = ctx.run.user.id;
+          const shared = (await ctx.data.get(SharedArtifact, id)) ?? (await ctx.data.find(SharedArtifact, { query: { filters: [{ field: 'sharedFrom', op: 'is', value: id }, { field: 'sharedBy', op: 'is', value: person }], limit: 1 } })).items[0];
+          if (shared === undefined) { return ctx.invalid([{ path: 'id', message: `${args.id} is not in the shared library (artifacts/list with library: shared lists what is).` }]); }
+          if (shared.value.sharedBy !== person) { return ctx.invalid([{ path: 'id', message: `"${shared.value.title}" was shared by someone else: only they can take it out of the shared library.` }]); }
+          await ctx.data.remove(SharedArtifact, shared.id);
+          return ctx.done({ removed: true, title: shared.value.title }, { undo: { id: shared.id, value: shared.value } });
+        },
+        undo: (payload, ctx) => restoreShared(ctx.data, payload),
+      },
+      copy: {
+        async run(args, ctx) {
+          const record = await loadAny(ctx.data, args.id);
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          const from = isShared(record) ? `Copied from the shared "${record.value.title}" (${record.id}).` : `Copied from "${record.value.title}" (${record.id}).`;
+          const about = `${record.value.about === '' ? '' : `${record.value.about} `}${from}`.slice(0, 500);
+          const value = {
+            kind: record.value.kind, title: (args.title ?? record.value.title).trim(), about, source: record.value.source, tags: record.value.tags,
+            ...(ctx.run.session === undefined ? {} : { chat: ctx.run.session }), madeBy: ctx.run.id,
+          };
+          const written = await write(ctx, value, { before: null });
+          if (typeof written === 'string') { return ctx.invalid([{ path: 'id', message: written }]); }
+          return ctx.done(written.written, { undo: written.undo });
+        },
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      // ─── Sheets ───
+      sheet_outline: {
+        async run(args, ctx) {
+          const record = await loadKind(ctx.data, args.id, 'sheet');
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          const evaluated = evaluatedOf(record.value.source);
+          if ('problem' in evaluated) { return ctx.invalid([{ path: 'id', message: `${evaluated.problem} Fix it with artifacts/rewrite.` }]); }
+          return ctx.done({ artifact: viewOf(record), ...outlineBook(evaluated) });
+        },
+      },
+      sheet_read: {
+        async run(args, ctx) {
+          const record = await loadKind(ctx.data, args.id, 'sheet');
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          const evaluated = evaluatedOf(record.value.source);
+          if ('problem' in evaluated) { return ctx.invalid([{ path: 'id', message: `${evaluated.problem} Fix it with artifacts/rewrite.` }]); }
+          const grid = readGrid(evaluated, args.range, args.show ?? 'values', args.sheet);
+          if (!grid.ok) { return ctx.invalid([{ path: args.range === undefined ? 'sheet' : 'range', message: grid.problem }]); }
+          return ctx.done({ artifact: viewOf(record), sheet: grid.sheet, range: grid.range, grid: grid.grid, errors: grid.errors, ...(grid.more === undefined ? {} : { more: grid.more }) });
+        },
+      },
+      sheet_set: { run: (args, ctx) => sheetOp(ctx, args.id, args.expect, 'range', (book) => setCells(book, args.range, CellRows.parse(args.values), args.sheet)), undo: (payload, ctx) => restore(ctx.data, payload) },
+      sheet_clear: { run: (args, ctx) => sheetOp(ctx, args.id, args.expect, 'range', (book) => clearRange(book, args.range, args.formats ?? false, args.sheet)), undo: (payload, ctx) => restore(ctx.data, payload) },
+      sheet_fill: { run: (args, ctx) => sheetOp(ctx, args.id, args.expect, 'to', (book) => fillRange(book, args.from, args.to, args.sheet)), undo: (payload, ctx) => restore(ctx.data, payload) },
+      sheet_rows: {
+        run: (args, ctx) => sheetOp(ctx, args.id, args.expect, 'at', (book) => restructure(book, args.sheet, 'row', args.at, (args.count ?? 1) * (args.action === 'insert' ? 1 : -1))),
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      sheet_cols: {
+        run: (args, ctx) => sheetOp(ctx, args.id, args.expect, 'at', (book) => {
+          if (!/^[A-Za-z]{1,3}$/.test(args.at)) { return { ok: false, problem: `"${args.at}" is not a column letter (A, B, AA).` }; }
+          return restructure(book, args.sheet, 'col', colNumber(args.at), (args.count ?? 1) * (args.action === 'insert' ? 1 : -1));
+        }),
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      sheet_format: {
+        run: (args, ctx) => sheetOp(ctx, args.id, args.expect, 'range', (book) => {
+          const { id: _id, range, reset, width, sheet, expect: _expect, ...look } = args;
+          const fields = Object.fromEntries(Object.entries(look).filter(([, value]) => value !== undefined));
+          let changed: Changed = { ok: true, book, changed: 0 };
+          if (Object.keys(fields).length > 0 || reset === true) { changed = formatRange(book, range, fields, reset ?? false, sheet); }
+          if (changed.ok && width !== undefined) {
+            const widened = setWidths(changed.book, range, width, sheet);
+            changed = widened.ok ? { ...widened, changed: changed.changed + widened.changed } : widened;
+          }
+          if (changed.ok && changed.changed === 0) { return { ok: false, problem: 'Nothing to change: give a format field (format, bold, fill…), reset or width.' }; }
+          return changed;
+        }),
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      sheet_sheets: {
+        run: (args, ctx) => sheetOp(ctx, args.id, args.expect, 'name', (book) => {
+          switch (args.action) {
+            case 'add': return args.name === undefined ? { ok: false, problem: 'add needs the new sheet\'s name.' } : addSheet(book, args.name, args.after);
+            case 'rename': return args.name === undefined || args.to === undefined ? { ok: false, problem: 'rename needs name (the sheet) and to (its new name).' } : renameSheet(book, args.name, args.to);
+            case 'remove': return args.name === undefined ? { ok: false, problem: 'remove needs the sheet\'s name.' } : removeSheet(book, args.name);
+            case 'freeze': return setFrozen(book, args.name, args.rows, args.cols);
+          }
+        }),
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      sheet_name: { run: (args, ctx) => sheetOp(ctx, args.id, args.expect, 'name', (book) => defineName(book, args.name, args.ref)), undo: (payload, ctx) => restore(ctx.data, payload) },
+      sheet_sort: {
+        run: (args, ctx) => sheetOp(ctx, args.id, args.expect, 'range', (book) => sortRange(book, evaluate(book), args.range, args.by, args.header ?? true, args.sheet)),
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      sheet_chart: {
+        run: (args, ctx) => sheetOp(ctx, args.id, args.expect, 'range', (book) => {
+          if (args.remove !== true && args.range === undefined) { return { ok: false, problem: 'Give the range the chart draws (Budget!A1:C13), header row first.' }; }
+          return setChart(book, args.sheet, { title: args.title, range: args.range ?? 'A1', type: args.type ?? 'bar' }, args.remove === true);
+        }),
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      sheet_check: {
+        async run(args, ctx) {
+          const record = await loadKind(ctx.data, args.id, 'sheet');
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          const checked = checkSheet(record.value.source);
+          const result = checkOf(checked.problems, s.ARTIFACTS_CHECK_PROBLEMS);
+          const assertions = checked.evaluated === undefined ? [] : checkAssertions(checked.evaluated, (args.assertions ?? []).map((assertion) => ({
+            cell: assertion.cell, equals: assertion.equals === undefined ? undefined : CellInput.parse(assertion.equals), notError: assertion.notError,
+            between: assertion.between === undefined ? undefined : [assertion.between[0] ?? 0, assertion.between[1] ?? 0] as const,
+          })));
+          return ctx.done({ check: result, assertions });
+        },
+      },
+      sheet_table: {
+        async run(args, ctx) {
+          const record = await loadKind(ctx.data, args.id, 'sheet');
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          const evaluated = evaluatedOf(record.value.source);
+          if ('problem' in evaluated) { return ctx.invalid([{ path: 'id', message: evaluated.problem }]); }
+          const table = rangeTable(evaluated, args.range, args.header ?? true);
+          if (!table.ok) { return ctx.invalid([{ path: 'range', message: table.problem }]); }
+          return ctx.done(table.table);
+        },
+      },
+      // ─── Decks ───
+      deck_outline: {
+        async run(args, ctx) {
+          const record = await loadKind(ctx.data, args.id, 'deck');
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          return ctx.done({ artifact: viewOf(record), ...deckOutline(record.value.source) });
+        },
+      },
+      deck_read_slide: {
+        async run(args, ctx) {
+          const record = await loadKind(ctx.data, args.id, 'deck');
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          const read = readSlide(record.value.source, args.slide);
+          if (!read.ok) { return ctx.invalid([{ path: 'slide', message: read.problem }]); }
+          return ctx.done({ slide: read.slide.id, layout: read.slide.layout, markdown: read.slide.markdown, notes: read.slide.notes, version: record.version });
+        },
+      },
+      deck_replace_slide: {
+        run: (args, ctx) => deckOp(ctx, args.id, args.expect, 'slide', (source) => deckChange(replaceSlide(source, args.slide, {
+          ...(args.markdown === undefined ? {} : { markdown: args.markdown }), ...(args.layout === undefined ? {} : { layout: args.layout }), ...(args.notes === undefined ? {} : { notes: args.notes }),
+        }))),
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      deck_insert_slide: {
+        async run(args, ctx) {
+          let slide = '';
+          const written = await deckWrite(ctx, args.id, args.expect, (source) => deckChange(insertSlide(source, args.after, {
+            markdown: args.markdown, ...(args.layout === undefined ? {} : { layout: args.layout }), ...(args.notes === undefined ? {} : { notes: args.notes }), id: args.slide,
+          }), (edit) => { slide = edit.id; }));
+          if (typeof written === 'string') { return ctx.invalid([{ path: 'after', message: written }]); }
+          return ctx.done({ ...written.written, slide }, { undo: written.undo });
+        },
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      deck_move_slide: { run: (args, ctx) => deckOp(ctx, args.id, args.expect, 'slide', (source) => deckChange(moveSlide(source, args.slide, args.after))), undo: (payload, ctx) => restore(ctx.data, payload) },
+      deck_remove_slide: { run: (args, ctx) => deckOp(ctx, args.id, args.expect, 'slide', (source) => deckChange(removeSlide(source, args.slide))), undo: (payload, ctx) => restore(ctx.data, payload) },
+      deck_notes: { run: (args, ctx) => deckOp(ctx, args.id, args.expect, 'slide', (source) => deckChange(setSlideNotes(source, args.slide, args.notes))), undo: (payload, ctx) => restore(ctx.data, payload) },
+      deck_style: {
+        run: (args, ctx) => deckOp(ctx, args.id, args.expect, 'id', (source) => deckChange(setDeckStyle(source, { title: args.title, theme: args.theme, size: args.size }))),
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      // ─── Pages ───
+      page_outline: {
+        async run(args, ctx) {
+          const record = await loadKind(ctx.data, args.id, 'page');
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          return ctx.done({ artifact: viewOf(record), ...pageOutline(record.value.source) });
+        },
+      },
+      page_read: {
+        async run(args, ctx) {
+          const record = await loadKind(ctx.data, args.id, 'page');
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          const read = readElements(record.value.source, args.selector, args.limit ?? 10);
+          if (!read.ok) { return ctx.invalid([{ path: 'selector', message: read.problem }]); }
+          return ctx.done({ total: read.total, matches: read.matches, version: record.version });
+        },
+      },
+      page_edit: {
+        async run(args, ctx) {
+          let changed = 0;
+          const written = await kindWrite(ctx, args.id, args.expect, 'page', (source) => {
+            const edit = editElements(source, args.selector, {
+              action: args.action, ...(args.html === undefined ? {} : { html: args.html }), ...(args.name === undefined ? {} : { name: args.name }),
+              ...(args.value === undefined ? {} : { value: args.value }), ...(args.all === undefined ? {} : { all: args.all }),
+            });
+            if (!edit.ok) { return edit.problem; }
+            changed = edit.changed;
+            return { source: edit.source };
+          });
+          if (typeof written === 'string') { return ctx.invalid([{ path: 'selector', message: written }]); }
+          return ctx.done({ ...written.written, changed }, { undo: written.undo });
+        },
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      doc_outline: {
+        async run(args, ctx) {
+          const record = await loadAny(ctx.data, args.id);
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          if (record.value.kind !== 'document') { return ctx.invalid([{ path: 'id', message: `${args.id} is a ${record.value.kind}; outlines are for documents (artifacts/diagram_outline for diagrams).` }]); }
+          const found = outline(record.value.source);
+          return ctx.done({ artifact: viewOf(record), ...(found.title === undefined ? {} : { title: found.title }), words: found.words, preamble: found.preamble, sections: found.sections });
+        },
+      },
+      doc_read_section: {
+        async run(args, ctx) {
+          const record = await loadAny(ctx.data, args.id);
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          if (record.value.kind !== 'document') { return ctx.invalid([{ path: 'id', message: `${args.id} is a ${record.value.kind}, not a document.` }]); }
+          const read = readSection(record.value.source, args.section, args.children ?? true);
+          if (!read.ok) { return ctx.invalid([{ path: 'section', message: read.problem }]); }
+          return ctx.done({ section: args.section, markdown: read.markdown, words: wordCount(read.markdown), version: record.version });
+        },
+      },
+      doc_replace_section: {
+        async run(args, ctx) {
+          let problem: string | undefined;
+          const written = await change(ctx, args.id, args.expect, 'document', (value) => {
+            const done = replaceSection(value.source, args.section, args.markdown, args.keepHeading ?? true);
+            if (!done.ok) { problem = done.problem; return done.problem; }
+            return { source: done.source };
+          });
+          if (typeof written === 'string') { return ctx.invalid([{ path: problem === undefined ? 'id' : 'section', message: written }]); }
+          return ctx.done(written.written, { undo: written.undo });
+        },
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      doc_insert: {
+        async run(args, ctx) {
+          let problem: string | undefined;
+          const written = await change(ctx, args.id, args.expect, 'document', (value) => {
+            const done = insertAfter(value.source, args.after, args.markdown);
+            if (!done.ok) { problem = done.problem; return done.problem; }
+            return { source: done.source };
+          });
+          if (typeof written === 'string') { return ctx.invalid([{ path: problem === undefined ? 'id' : 'after', message: written }]); }
+          return ctx.done(written.written, { undo: written.undo });
+        },
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      doc_move_section: {
+        async run(args, ctx) {
+          let problem: string | undefined;
+          const written = await change(ctx, args.id, args.expect, 'document', (value) => {
+            const done = moveSection(value.source, args.section, args.after);
+            if (!done.ok) { problem = done.problem; return done.problem; }
+            return { source: done.source };
+          });
+          if (typeof written === 'string') { return ctx.invalid([{ path: problem === undefined ? 'id' : 'section', message: written }]); }
+          return ctx.done(written.written, { undo: written.undo });
+        },
+        undo: (payload, ctx) => restore(ctx.data, payload),
+      },
+      diagram_outline: {
+        async run(args, ctx) {
+          const record = await loadAny(ctx.data, args.id);
+          if (typeof record === 'string') { return ctx.invalid([{ path: 'id', message: record }]); }
+          if (record.value.kind !== 'diagram') { return ctx.invalid([{ path: 'id', message: `${args.id} is a ${record.value.kind}, not a diagram.` }]); }
+          return ctx.done({ artifact: viewOf(record), ...diagramOutline(record.value.source) });
+        },
+      },
+    },
+  };
+}

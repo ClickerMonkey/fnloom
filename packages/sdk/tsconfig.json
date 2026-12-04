@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "../../.types/sdk", "tsBuildInfoFile": "../../.types/sdk.tsbuildinfo", "jsx": "preserve" },
+  "include": ["src", "src/**/*.vue"],
+  "references": [{ "path": "../core" }]
+}

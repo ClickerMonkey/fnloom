@@ -1,0 +1,34 @@
+{
+  "name": "@fnloom/system-fs",
+  "private": true,
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "The fs system: files and a shell over chosen folders, served as resources. Can restart itself.",
+  "scripts": {
+    "preview:shots": "tsx client/preview/shots.ts",
+    "preview:machines": "tsx client/preview/machines.ts"
+  },
+  "exports": {
+    ".": "./shared/index.ts",
+    "./server": "./server/index.ts",
+    "./client": "./client/index.ts"
+  },
+  "dependencies": {
+    "@aeye/resources": "^0.13.0",
+    "@aeye/schema": "^0.13.0",
+    "@ayepi/env": "^0.7.0",
+    "@fnloom/build": "*",
+    "@fnloom/core": "*",
+    "@fnloom/sdk": "*",
+    "echarts": "6.1.0",
+    "js-yaml": "^4.3.2",
+    "jszip": "^3.10.2",
+    "kysely": "^0.28.8",
+    "mammoth": "^1.13.0",
+    "pdf-parse": "^1.1.4",
+    "vue": "^3.5.22",
+    "xlsx": "^0.18.5",
+    "zod": "^4.6.7"
+  }
+}

@@ -1,0 +1,132 @@
+/**
+ * The resources module's factory: one shared `@aeye/resources` registry, model-made forms through the hub's model
+ * roles, the forms service over the store and the content store, the hub's own resources, reading, message content
+ * and context. As the hub starts it gives the indexer its reader (the hub's own resources, and every resource cut in
+ * its primary form); forms and context changes reach browsers through the bus (`resource.forms`, `context.changed`).
+ */
+import { PeopleRules } from '../access/people.ts';
+import { ApiError } from '@ayepi/core';
+import type { QualifiedName, ResolvedRole, ResourceUri } from '@fnloom/core';
+import { ContextOwnership } from '../context-owners/service.ts';
+import { ContextSweeper } from '../context-owners/sweep.ts';
+import { ContextFolders } from '../context-owners/folder.ts';
+import { roleModel } from '../models/roles.ts';
+import { MetadataExtractor } from '../questions/metadata.ts';
+import { HUB_SYSTEM } from '../catalog/availability.ts';
+import type { IndexReader } from '../index/index.ts';
+import { isPicture } from '../index/images.ts';
+import type { ModuleFactory } from '../boot/index.ts';
+import { createContextQuestions } from '../questions/index.ts';
+import { StoreContextLibrary } from './context.ts';
+import { FormMessageContent } from './content.ts';
+import { RegistryConverters } from './converters.ts';
+import { LibraryFetcher, WEB, WebSystemFetcher } from './fetch.ts';
+import { NO_CONTENT, StoreFormService } from './forms.ts';
+import { HubResourceLibrary } from './library.ts';
+import { HubImageQuestions } from './images.ts';
+import { HubFormModels } from './models.ts';
+import { LinkRawReader, linkSource } from './raw.ts';
+import { FormReader } from './reader.ts';
+import { badges, isHubUri } from './rules.ts';
+
+/** Builds the resources module. */
+export const resourcesModule: ModuleFactory<'resources'> = ({ hub, hubActor }) => {
+  const settings = hub.settings.resourcesEnv;
+  const { store, log, clock, bus } = hub;
+  const content = hub.api.content;
+  const converters = new RegistryConverters({ maxRows: settings.FNLOOM_TABLE_ROWS });
+  const models = new HubFormModels({ roles: () => hub.models.roles, llm: () => hub.execution.llm, gateway: () => hub.models.gateway });
+  const raw = new LinkRawReader({
+    source: (uri) => linkSource(hub.link.resources, hub.link.connections, uri), stat: (uri) => hub.link.resources.stat(uri), content, maxChunk: hub.settings.linkEnv.FNLOOM_MAX_CHUNK,
+  });
+  const forms = new StoreFormService({
+    store, content, raw, converters, models, log, clock, settings,
+    onForms: (record) => { bus.publish('resource.forms', { uri: record.uri, forms: badges(record) }); },
+  });
+  const reader = new FormReader({
+    store, content, forms, readChars: settings.FNLOOM_READ_CHARS,
+    sectionShape: { minChars: hub.settings.indexEnv.FNLOOM_SECTION_MIN_CHARS, maxChars: hub.settings.indexEnv.FNLOOM_SECTION_MAX_CHARS },
+  });
+  const fetcher = new WebSystemFetcher({
+    webConnected: () => hub.link.connections.connection(WEB) !== undefined, runs: () => hub.execution.runs, content, hubActor,
+    fallback: new LibraryFetcher({ converters, settings }),
+  });
+  const library = new HubResourceLibrary({ store, content, forms: () => forms, fetcher, converters, indexer: () => hub.index.indexer, bus, log, clock, settings, hubActor });
+  const onContext = (name: QualifiedName): void => { bus.publish('context.changed', { name }); };
+  // context owners and groups: where items live, who may see and change them, proposals and history
+  const owners = new ContextOwnership({
+    people: new PeopleRules({ store: hub.store, capabilities: hub.capabilities }),
+    store, clock, log, hubActor, graph: () => hub.contextor.graph, indexer: () => hub.index.indexer, onContext,
+    onDecided: (decided) => { bus.publish('context.decision', decided); },
+    onGroupChanged: ({ by, group, action }) => { bus.publish('permission.changed', { by, change: { kind: 'context-group', group, action } }); },
+    notify: (input) => hub.chat.notifications.notify(input), proposalDays: settings.FNLOOM_CONTEXT_PROPOSAL_DAYS, contextMinChars: settings.FNLOOM_CONTEXT_MIN_CHARS,
+    moveLinks: async (keep, drop, by) => { await questions.review.moveLinks(keep, drop, by); },
+  });
+  const context = new StoreContextLibrary({
+    store, forms: () => forms, reader: () => reader, graph: () => hub.contextor.graph, indexer: () => hub.index.indexer, log, clock, settings, hubActor,
+    onContext, dynamic: () => hub.contextor.dynamic, owners: () => owners,
+  });
+  // context as questions: metadata, splits, duplicates and statuses
+  const questions = createContextQuestions({
+    store, bus, log, clock, hubActor, graph: () => hub.contextor.graph, indexer: () => hub.index.indexer, search: () => hub.index.search,
+    decider: () => hub.models.decider, llm: () => hub.execution.llm, metadataModel: () => hub.models.roles.resolve('metadata'),
+    planModel: () => hub.models.roles.resolve('plan'), embedderReady: () => hub.index.embedders.active() !== undefined, runs: () => hub.execution.runs,
+    settings: {
+      batch: settings.FNLOOM_CONTEXT_METADATA_BATCH, interval: settings.FNLOOM_CONTEXT_METADATA_INTERVAL,
+      maxSplit: settings.FNLOOM_CONTEXT_SPLIT_MAX, nearest: settings.FNLOOM_CONTEXT_DUPLICATE_NEAREST, minChars: settings.FNLOOM_CONTEXT_MIN_CHARS,
+    },
+    owners: () => owners,
+  });
+  // the sweep: its checks by the sweep checks role (else Decisions), its texts by the sweep writing role (else metadata)
+  const writeModel = (): Promise<ResolvedRole | undefined> => hub.models.roles.resolve('sweep_write');
+  const splitter = new MetadataExtractor({ llm: () => hub.execution.llm, model: writeModel, clock });
+  const sweep = new ContextSweeper({
+    store, clock, log, owners: () => owners, search: () => hub.index.search, decider: () => hub.models.decider, llm: () => hub.execution.llm, writeModel, splitter: () => splitter,
+    checkChoice: async () => {
+      const view = await hub.models.roles.get('sweep_check');
+      return view.from === 'setting' && view.choice !== undefined ? roleModel(view.choice) : undefined;
+    },
+    settings: { nearest: settings.FNLOOM_CONTEXT_SWEEP_NEAREST, max: settings.FNLOOM_CONTEXT_SWEEP_MAX, minChars: settings.FNLOOM_CONTEXT_MIN_CHARS },
+  });
+
+  const indexReader: IndexReader = {
+    route: (uri: ResourceUri) => {
+      if (isHubUri(uri)) { return { system: HUB_SYSTEM, index: 'all' }; }
+      const route = hub.link.resources.route(uri);
+      return route === undefined ? undefined : { system: route.system, index: route.root.index };
+    },
+    primary: async (uri, signal) => {
+      try {
+        return await forms.primary(uri, { actor: hubActor }, { make: settings.FNLOOM_DESCRIBE_ON_INDEX, ...(signal === undefined ? {} : { signal }) });
+      } catch (error) {
+        // a system that sends no content for a resource (a file over its text cap) is still indexed, by name, as before
+        if (error instanceof ApiError && error.code === NO_CONTENT && !isHubUri(uri)) { return hub.link.resources.text(uri, signal); }
+        throw error;
+      }
+    },
+    sectioned: async (diff) => { await context.sectionsChanged(diff.uri, diff.changed, diff.removed); },
+    // a picture's raw bytes for the image space, from its snapshot in the content store
+    picture: async (uri) => {
+      const snapshot = await forms.snapshot(uri, { actor: hubActor });
+      if (!isPicture(snapshot.stat)) { return undefined; }
+      return { bytes: await content.read(snapshot.raw, 0, snapshot.raw.size), mime: snapshot.raw.mime };
+    },
+  };
+  let stop: (() => void) | undefined;
+  let stopQuestions: (() => void) | undefined;
+  let stopSweep: (() => void) | undefined;
+  return {
+    services: {
+      library, forms, reader, context, questions, owners, sweep, folders: new ContextFolders({ store, owners: () => owners, clock }),
+      // a model that can't see reads an image as a block it can ask about while the describe role has a model
+      content: new FormMessageContent({ forms, reader, content, log, answersImages: async () => (await models.model('description')) !== undefined }),
+      images: new HubImageQuestions({ forms, content, models }),
+    },
+    hooks: {
+      work: {
+        up: () => { stop = hub.index.indexer.readWith(indexReader); stopQuestions = questions.worker.start(); stopSweep = sweep.start(); return Promise.resolve(); },
+        pre: () => { stop?.(); stopQuestions?.(); stopSweep?.(); return Promise.resolve(); },
+      },
+    },
+  };
+};

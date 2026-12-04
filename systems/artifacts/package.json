@@ -1,0 +1,50 @@
+{
+  "name": "@fnloom/system-artifacts",
+  "private": true,
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Development only: system.json holds this system's name, version and entries.",
+  "exports": {
+    ".": "./shared/index.ts",
+    "./server": "./server/index.ts",
+    "./client": "./client/index.ts"
+  },
+  "dependencies": {
+    "@aeye/gin": "^0.13.0",
+    "@ayepi/env": "^0.7.0",
+    "@fnloom/core": "*",
+    "@fnloom/sdk": "*",
+    "@fnloom/system-images": "*",
+    "@fnloom/system-web": "*",
+    "@fnloom/system-widgets": "*",
+    "@ironcalc/nodejs": "^0.9.1",
+    "@myriaddreamin/typst-ts-node-compiler": "^0.7.0",
+    "@resvg/resvg-js": "^2.6.2",
+    "beautiful-mermaid": "^1.1.3",
+    "css-select": "^6.0.0",
+    "diff": "^9.0.0",
+    "docx": "^9.16.2",
+    "domutils": "^3.2.2",
+    "happy-dom": "^20.14.6",
+    "htmlparser2": "^10.1.0",
+    "katex": "^0.19.1",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-frontmatter": "^2.0.1",
+    "mdast-util-gfm": "^3.1.0",
+    "mdast-util-math": "^3.0.0",
+    "mermaid": "^12.4.0",
+    "micromark-extension-frontmatter": "^2.0.0",
+    "micromark-extension-gfm": "^3.0.0",
+    "micromark-extension-math": "^3.1.0",
+    "parse5": "^8.1.1",
+    "pptxgenjs": "^4.0.1",
+    "tex2typst": "^0.6.2",
+    "vue": "^3.5.22",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@expo-google-fonts/inter": "^0.4.2"
+  }
+}

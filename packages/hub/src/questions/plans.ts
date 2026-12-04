@@ -1,0 +1,352 @@
+/**
+ * Plans (`hub/ctx_plan`, `hub/ctx_plan_get`, `hub/ctx_answer`, `hub/ctx_plan_expand` and the Context page's plan
+ * endpoints). A plan is the saved result of the `hub/ctx_plan` run that made it, an ordinary fn result; answering, planning deeper and re-planning change that result through
+ * `RunService.updateResult`, which keeps one change of a run at a time and tells every chat showing the run.
+ *
+ * **Answering**: a question gets its picks (one or more options) and the person's words; it becomes `active`, with
+ * the options (picks marked) and the words as its content. Questions that sit only under options not picked become
+ * `not_applicable`, with the reason written for them ("You chose Postgres for 'Which database?'") unless the person
+ * wrote their own. Changing an answer brings back what sits under the new picks (answered ones `active`, the rest
+ * open again) and names the questions where planning deeper would help (`deeper`).
+ *
+ * **Who may**: everyone who can see context. Only items plans made (`hub/plan.q-…`) are written; an item that
+ * already had an answer in context is only read.
+ */
+import { reject } from '@ayepi/core';
+import type { Logger } from '@ayepi/log';
+import {
+  answerContent, ContextPlan, optionsContent, planAnswered, planCounts, planLimits, plannedStatus, planMarkdown, settlePlan, withStatus,
+  type ActorId, type ContextAnswerArgs, type ContextAnswerResult, type ContextPlanArgs, type ContextPlanExpandArgs, type ContextPlanGetArgs, type ContextPlansPage, type ContextPlansQuery,
+  type ContextPlanSummary, type ContextPlanView, type ContextRecord, type ContextStatus, Json, type PlanEdge, type PlanQuestion, type ProgressReport, type QualifiedName,
+  type ResolvedRole, type Run, type RunId,
+} from '@fnloom/core';
+import { hub } from '@fnloom/sdk';
+import type { RunService } from '../execution/index.ts';
+import { estimateTokens } from '../resources/rules.ts';
+import type { HubStore } from '../store/index.ts';
+import { metadataHash } from './metadata.ts';
+import { PLAN_PURPOSE } from './plan-prompts.ts';
+import { planMade, type ContextPlanner } from './planner.ts';
+
+/** The fn whose runs are plans. */
+export const PLAN_FN: QualifiedName = hub.fns.ctx_plan.name;
+
+/** How many plans the list shows when the query doesn't say. */
+const LIST_PAGE = 30;
+
+/** Who is asking. */
+export interface PlanAsker {
+  readonly actor: ActorId;
+}
+
+/** What a planning call gets from its run. */
+export interface PlanRunCtx {
+  readonly run: RunId;
+  readonly signal: AbortSignal;
+  readonly progress?: (report: ProgressReport) => void;
+}
+
+/** What plans need. */
+export interface ContextPlansDeps {
+  readonly store: HubStore;
+  readonly clock: () => number;
+  readonly log: Logger;
+  readonly planner: ContextPlanner;
+  /** The plan role's model now, or undefined while it has none. */
+  readonly planModel: () => Promise<ResolvedRole | undefined>;
+  /** Whether a decision model can be used now (the matching needs one). */
+  readonly decideReady: () => Promise<boolean>;
+  /** Whether an embedder is up (the matching searches by meaning). */
+  readonly embedderReady: () => boolean;
+  readonly runs: () => Pick<RunService, 'get' | 'updateResult'>;
+  /** Store an item with its edges and index rows, and say it changed. */
+  readonly write: (record: ContextRecord) => Promise<void>;
+}
+
+/**
+ * What planning says when there is no embedder. An embedder never comes from a provider configured under Models
+ * (OpenRouter, OpenAI): only from a system that offers an embedding model (`index/embedders.ts`).
+ */
+export const EMBEDDER_MISSING = 'an embedder (embedders come only from systems, not from the providers under Models: the embedder system, which starts with the hub when FNLOOM_EMBEDDER_URL names an EmbeddingGemma service, or the ollama system with an embedding model offered and chosen under Admin > Models > Roles > Search meaning)';
+
+/** Why planning can't run now, said to whoever asked. */
+export class PlanNotReady extends Error {}
+
+/** Plans: made, read, listed, answered and grown. */
+export class ContextPlans {
+  readonly #deps: ContextPlansDeps;
+
+  constructor(deps: ContextPlansDeps) {
+    this.#deps = deps;
+  }
+
+  /** The plan model, or why planning can't run: it needs an embedder, a decision model and a plan model. */
+  async model(): Promise<ResolvedRole> {
+    const missing: string[] = [];
+    if (!this.#deps.embedderReady()) missing.push(EMBEDDER_MISSING);
+    if (!(await this.#deps.decideReady())) missing.push('a decision model (the Decisions role)');
+    const model = await this.#deps.planModel();
+    if (model === undefined) missing.push('a plan model (the Context plans role)');
+    if (missing.length > 0 || model === undefined) throw new PlanNotReady(`Planning needs ${missing.join(', ')}; ask an admin to set ${missing.length === 1 ? 'it' : 'them'} up.`);
+    return model;
+  }
+
+  /** `hub/ctx_plan`: a new plan within its limits (the run's result). */
+  async plan(args: ContextPlanArgs, who: PlanAsker, ctx: PlanRunCtx): Promise<ContextPlan> {
+    const model = await this.model();
+    const limits = planLimits(args.limits);
+    const started = this.#deps.clock();
+    const grown = await this.#deps.planner.create(args.description, { model, limits, maxDepth: limits.depth, run: ctx.run, signal: ctx.signal, ...(ctx.progress === undefined ? {} : { progress: ctx.progress }) });
+    const plan: ContextPlan = {
+      description: args.description, limits, stop: grown.stop, cost: grown.cost, time: this.#deps.clock() - started, startedAt: started, updatedAt: this.#deps.clock(),
+      roots: grown.roots, questions: grown.questions, counts: planCounts(grown), revision: 0,
+    };
+    const settled = await this.#settle(plan, who.actor);
+    this.#deps.log.info('context.plan.made', { run: ctx.run, questions: plan.questions.length, stop: plan.stop, cost: plan.cost, by: who.actor });
+    return settled.plan;
+  }
+
+  /** `hub/ctx_plan_get`: a plan as it is now, its questions' statuses read from their items; markdown when asked. */
+  async get(args: ContextPlanGetArgs, _who: PlanAsker): Promise<ContextPlanView> {
+    const { run, plan } = await this.#read(args.run);
+    const fresh = await this.#withItems(plan);
+    return { run: run.id, plan: fresh, ...(args.format === 'markdown' ? { markdown: planMarkdown(fresh) } : {}) };
+  }
+
+  /** The Context page's list: plans newest first (every plan is listed to everyone who can see context). */
+  async list(query: ContextPlansQuery, _who: PlanAsker): Promise<ContextPlansPage> {
+    const page = await this.#deps.store.table('runs').find({ where: { fn: PLAN_FN }, order: [['createdAt', 'desc']], limit: query.limit ?? LIST_PAGE });
+    const items = page.items.flatMap((run): ContextPlanSummary[] => {
+      const running = run.status !== 'done' && run.status !== 'failed' && run.status !== 'cancelled' && run.status !== 'undone' && run.status !== 'invalid-input';
+      const parsed = run.outcome?.status === 'done' ? ContextPlan.safeParse(run.outcome.result) : undefined;
+      if (parsed !== undefined && !parsed.success) return [];
+      if (parsed === undefined && !running) return [];
+      const description = parsed?.data.description ?? descriptionOf(run.args);
+      return [{
+        run: run.id, description, counts: parsed?.data.counts ?? { questions: 0, answered: 0, open: 0, ruledOut: 0, decide: 0 },
+        ...(parsed === undefined ? {} : { stop: parsed.data.stop }), running, actor: run.actor, ...(run.session === undefined ? {} : { session: run.session }),
+        createdAt: run.createdAt, updatedAt: parsed?.data.updatedAt ?? run.createdAt,
+      }];
+    });
+    return { items };
+  }
+
+  /** `hub/ctx_answer`: answer questions (and say why ruled-out ones don't apply); the plan run's result changes. */
+  async answer(args: ContextAnswerArgs, who: PlanAsker): Promise<ContextAnswerResult> {
+    await this.#read(args.run);
+    const skipped: ContextAnswerResult['skipped'] = [];
+    const deeper = new Set<QualifiedName>();
+    let changed: Array<{ name: QualifiedName; status: ContextStatus }> = [];
+    const updated = await this.#update(args.run, who.actor, async (plan) => {
+      const byName = new Map(plan.questions.map((question) => [question.name, question]));
+      const before = settlePlan(plan);
+      const newlyPicked: PlanEdge[] = [];
+      for (const answer of args.answers ?? []) {
+        const question = byName.get(answer.question);
+        if (question === undefined) { skipped.push({ question: answer.question, reason: 'that question is not in this plan' }); continue; }
+        if (question.known === true) { skipped.push({ question: answer.question, reason: 'it is answered in context already; change it on its context page' }); continue; }
+        const ids: string[] = [];
+        for (const pick of answer.picked) {
+          const option = question.options.find((one) => one.id === pick || one.label.toLowerCase() === pick.trim().toLowerCase());
+          if (option === undefined) { skipped.push({ question: answer.question, reason: `it has no option ${pick}` }); continue; }
+          if (!ids.includes(option.id)) ids.push(option.id);
+        }
+        for (const id of ids) if (!question.picked.includes(id)) newlyPicked.push({ question: question.name, option: id });
+        const text = (answer.text ?? '').trim();
+        question.picked = question.options.filter((option) => ids.includes(option.id)).map((option) => option.id);
+        if (text === '') delete question.text; else question.text = text;
+        if (planAnswered(question)) { question.answeredBy = who.actor; question.answeredAt = this.#deps.clock(); } else { delete question.answeredBy; delete question.answeredAt; }
+      }
+      for (const given of args.reasons ?? []) {
+        const question = byName.get(given.question);
+        if (question === undefined) { skipped.push({ question: given.question, reason: 'that question is not in this plan' }); continue; }
+        question.statusReason = given.reason;
+        question.reasonEdited = true;
+      }
+      const after = settlePlan(plan);
+      // where a new pick brought questions back or leads to questions with no options yet: offer to plan deeper there
+      for (const edge of newlyPicked) {
+        const option = byName.get(edge.question)?.options.find((one) => one.id === edge.option);
+        if (option === undefined) continue;
+        const unplanned = option.raises.some((name) => byName.get(name)?.planned === false) || (option.later?.length ?? 0) > 0;
+        const restored = option.raises.some((name) => before.get(name)?.live === false && after.get(name)?.live === true);
+        if (unplanned || restored) deeper.add(edge.question);
+      }
+      const settled = await this.#settle(plan, who.actor);
+      changed = settled.changed;
+      return settled.plan;
+    });
+    return { run: args.run, plan: updated, changed, deeper: [...deeper], skipped };
+  }
+
+  /**
+   * `hub/ctx_plan_expand`: plan deeper under a question (or the whole plan), within limits of its own; with `replan`,
+   * the open questions under it get their options written again first. The work is done on a copy, then merged into
+   * the plan as it is by then, so answers given meanwhile are kept.
+   */
+  async expand(args: ContextPlanExpandArgs, who: PlanAsker, ctx: PlanRunCtx): Promise<ContextPlanView> {
+    const model = await this.model();
+    const { plan: start } = await this.#read(args.run);
+    const plan = structuredClone(start);
+    const byName = new Map(plan.questions.map((question) => [question.name, question]));
+    if (args.under !== undefined && !byName.has(args.under)) throw reject(404, 'NO_QUESTION', `${args.under} is not a question of this plan`);
+    const settled = settlePlan(plan);
+    const scope = this.#under(plan, args.under, settled);
+    if (args.replan === true) this.#reset(plan, scope, args.under);
+    const limits = planLimits(args.limits);
+    const base = args.under === undefined ? Math.max(1, ...plan.questions.filter((question) => question.planned).map((question) => question.depth)) : (byName.get(args.under)?.depth ?? 1);
+    const live = settlePlan(plan);
+    const inScope = this.#under(plan, args.under, live);
+    const todo = plan.questions.filter((question) => inScope.has(question.name) && !question.planned && !planAnswered(question)).sort((a, b) => a.depth - b.depth).map((question) => question.name);
+    const laterOf = plan.questions.filter((question) => inScope.has(question.name)).flatMap((question) => question.options
+      .filter((option) => (option.later?.length ?? 0) > 0 && (question.picked.length === 0 || question.picked.includes(option.id)))
+      .map((option): PlanEdge => ({ question: question.name, option: option.id })));
+    const started = this.#deps.clock();
+    const grown = await this.#deps.planner.grow(plan, todo, laterOf, {
+      model, limits, maxDepth: base + limits.depth, run: ctx.run, signal: ctx.signal, ...(ctx.progress === undefined ? {} : { progress: ctx.progress }),
+    });
+    const spent = { cost: grown.cost, time: this.#deps.clock() - started };
+    const merged = await this.#update(args.run, who.actor, async (current) => {
+      const next = mergeGrown(current, grown.questions, grown.roots, spent, grown.stop);
+      return (await this.#settle(next, who.actor)).plan;
+    });
+    this.#deps.log.info('context.plan.expanded', { run: args.run, under: args.under, replan: args.replan === true, questions: merged.questions.length, stop: grown.stop, by: who.actor });
+    return { run: args.run, plan: merged };
+  }
+
+  /** The plan run, and its plan; refused for a run that isn't a finished plan. */
+  async #read(id: RunId): Promise<{ readonly run: Run; readonly plan: ContextPlan }> {
+    const run = await this.#deps.runs().get(id);
+    if (run?.fn !== PLAN_FN) throw reject(404, 'NO_PLAN', `there is no plan ${id} (give the id of a hub/ctx_plan run)`);
+    if (run.status !== 'done' || run.outcome?.status !== 'done') throw reject(409, 'PLAN_NOT_READY', `plan ${id} is ${run.status === 'running' || run.status === 'queued' ? 'still being made' : run.status}`);
+    const parsed = ContextPlan.safeParse(run.outcome.result);
+    if (!parsed.success) throw reject(409, 'PLAN_UNREADABLE', `plan ${id} could not be read`);
+    return { run, plan: parsed.data };
+  }
+
+  /** Change the plan run's result: `change` gets the plan as it is now and gives the new one, with the revision bumped. */
+  async #update(id: RunId, by: ActorId, change: (plan: ContextPlan) => Promise<ContextPlan>): Promise<ContextPlan> {
+    let out: ContextPlan | undefined;
+    await this.#deps.runs().updateResult(id, async (current: Json): Promise<Json> => {
+      const parsed = ContextPlan.safeParse(current);
+      if (!parsed.success) throw reject(409, 'PLAN_UNREADABLE', `plan ${id} could not be read`);
+      const next = await change(structuredClone(parsed.data));
+      out = { ...next, revision: parsed.data.revision + 1, updatedAt: this.#deps.clock() };
+      return Json.parse(ContextPlan.parse(out));
+    }, by);
+    if (out === undefined) throw reject(409, 'PLAN_UNREADABLE', `plan ${id} could not be updated`);
+    return out;
+  }
+
+  /** The questions in play under one (itself included), or every question in play. */
+  #under(plan: Pick<ContextPlan, 'questions'>, under: QualifiedName | undefined, settled: ReturnType<typeof settlePlan>): Set<QualifiedName> {
+    const byName = new Map(plan.questions.map((question) => [question.name, question]));
+    if (under === undefined) return new Set(plan.questions.filter((question) => settled.get(question.name)?.live === true).map((question) => question.name));
+    const out = new Set<QualifiedName>([under]);
+    const queue = [under];
+    while (queue.length > 0) {
+      const question = byName.get(queue.shift() ?? under);
+      for (const option of question?.options ?? []) {
+        if (question !== undefined && question.picked.length > 0 && !question.picked.includes(option.id)) continue;
+        for (const child of option.raises) if (!out.has(child) && settled.get(child)?.live === true) { out.add(child); queue.push(child); }
+      }
+    }
+    return out;
+  }
+
+  /** Re-planning: the open questions under one lose their options (and what they raised), to be written again. */
+  #reset(plan: ContextPlan, scope: ReadonlySet<QualifiedName>, under: QualifiedName | undefined): void {
+    for (const question of plan.questions) {
+      if (!scope.has(question.name) || question.name === under || question.known === true || planAnswered(question) || !question.planned) continue;
+      for (const option of question.options) for (const child of option.raises) {
+        const kid = plan.questions.find((one) => one.name === child);
+        if (kid !== undefined) kid.parents = kid.parents.filter((edge) => edge.question !== question.name);
+      }
+      question.options = [];
+      question.planned = false;
+    }
+    dropOrphans(plan);
+  }
+
+  /** Each question's status and reason from the plan, written to the items plans made; what changed, and the plan with its counts. */
+  async #settle(plan: ContextPlan, by: ActorId): Promise<{ readonly plan: ContextPlan; readonly changed: Array<{ name: QualifiedName; status: ContextStatus }> }> {
+    const { store, clock } = this.#deps;
+    const settled = settlePlan(plan);
+    const changed: Array<{ name: QualifiedName; status: ContextStatus }> = [];
+    for (const question of plan.questions) {
+      const live = settled.get(question.name)?.live === true;
+      const status = plannedStatus(question, live);
+      if (live && question.reasonEdited !== true) delete question.statusReason;
+      if (!live && question.reasonEdited !== true) question.statusReason = settled.get(question.name)?.reason;
+      if (!planMade(question.name) || question.known === true) { question.status = status; continue; }
+      const record = await store.table('context').get(question.name);
+      if (record === undefined) { question.status = status; continue; }
+      // a person hid it on the Context page: the plan leaves it hidden
+      if (record.status === 'hidden') { question.status = 'hidden'; continue; }
+      const content = planAnswered(question) ? answerContent(question) : optionsContent(question);
+      const reason = status === 'not_applicable' ? question.statusReason : undefined;
+      let next = record;
+      if (record.status !== status || (status === 'not_applicable' && record.statusReason !== reason)) next = withStatus(next, status, { by, reason, at: clock() });
+      if (next.decl.content !== content) next = { ...next, decl: { ...next.decl, content }, tokens: { full: estimateTokens(content), summary: next.tokens?.summary ?? 0 } };
+      if (next !== record) {
+        // the plan wrote its question, when and who asks: the metadata job leaves it (it would split the options apart)
+        await this.#deps.write({ ...next, metadata: { model: PLAN_PURPOSE, at: clock(), contentHash: metadataHash(next), fields: ['question', 'when', 'askedBy'] }, lastModified: clock(), updatedAt: clock() });
+        if (record.status !== status) changed.push({ name: question.name, status });
+      }
+      question.status = status;
+    }
+    return { plan: { ...plan, counts: planCounts(plan) }, changed };
+  }
+
+  /** The plan with each question's status and reason as its item has them now (a person may have changed one on the Context page). */
+  async #withItems(plan: ContextPlan): Promise<ContextPlan> {
+    const questions = await Promise.all(plan.questions.map(async (question): Promise<PlanQuestion> => {
+      const record = await this.#deps.store.table('context').get(question.name);
+      if (record === undefined) return question;
+      const { statusReason: _reason, ...rest } = question;
+      return { ...rest, status: record.status, ...(record.statusReason === undefined ? (question.reasonEdited === true && _reason !== undefined ? { statusReason: _reason } : {}) : { statusReason: record.statusReason }) };
+    }));
+    return { ...plan, questions };
+  }
+}
+
+/** The request a plan run was asked for, from its args. */
+function descriptionOf(args: Json): string {
+  if (typeof args === 'object' && args !== null && !Array.isArray(args) && typeof args['description'] === 'string') return args['description'];
+  return 'A plan';
+}
+
+/** Remove questions that no longer sit anywhere (not first questions, under no option), and what only they raised. */
+export function dropOrphans(plan: ContextPlan): void {
+  for (;;) {
+    const named = new Set(plan.questions.map((question) => question.name));
+    const orphan = plan.questions.find((question) => !plan.roots.includes(question.name) && !question.parents.some((edge) => named.has(edge.question)));
+    if (orphan === undefined) return;
+    plan.questions = plan.questions.filter((question) => question.name !== orphan.name);
+    for (const question of plan.questions) {
+      question.parents = question.parents.filter((edge) => edge.question !== orphan.name);
+      for (const option of question.options) option.raises = option.raises.filter((name) => name !== orphan.name);
+    }
+  }
+}
+
+/**
+ * The plan as it is now with what planning deeper grew merged in: each question's options, parents and level from the
+ * grown copy, its answer from now; new questions added; questions the grown copy dropped (re-planning) removed.
+ */
+export function mergeGrown(current: ContextPlan, grown: readonly PlanQuestion[], roots: readonly QualifiedName[], spent: { readonly cost: number; readonly time: number }, stop: ContextPlan['stop']): ContextPlan {
+  const now = new Map(current.questions.map((question) => [question.name, question]));
+  const questions = grown.map((question): PlanQuestion => {
+    const answered = now.get(question.name);
+    if (answered === undefined) return question;
+    return {
+      ...question, picked: answered.picked.filter((id) => question.options.some((option) => option.id === id)),
+      ...(answered.text === undefined ? {} : { text: answered.text }), ...(answered.answeredBy === undefined ? {} : { answeredBy: answered.answeredBy }),
+      ...(answered.answeredAt === undefined ? {} : { answeredAt: answered.answeredAt }), status: answered.status,
+      ...(answered.statusReason === undefined ? {} : { statusReason: answered.statusReason }), ...(answered.reasonEdited === undefined ? {} : { reasonEdited: answered.reasonEdited }),
+    };
+  });
+  const plan: ContextPlan = { ...current, roots: [...roots], questions, cost: current.cost + spent.cost, time: current.time + spent.time, stop };
+  dropOrphans(plan);
+  return plan;
+}

@@ -1,0 +1,27 @@
+/**
+ * Callers for signing in and out. The calls made before there is a token go over HTTP, because the socket keeps the
+ * token it connected with; the socket then connects, signed in, on the first call that needs it.
+ */
+import type { Hub } from './client.ts';
+
+/** Make the sign-in callers. */
+export function authApi(hub: Hub) {
+  return {
+    setup: hub.caller('setup', { cache: { ttl: 5_000 }, dedupe: true }),
+    createAdmin: hub.caller('createAdmin'),
+    signIn: hub.caller('signIn'),
+    refresh: hub.caller('refresh'),
+    /** Finish a sign-in through an identity provider: the hand-off code for tokens (HTTP, so the hand-off cookie goes with it). */
+    redeemSignIn: hub.caller('redeemSignIn'),
+    signOut: hub.caller('signOut'),
+    me: hub.caller('me', { dedupe: true }),
+    /** Your own account: how you sign in and your groups. */
+    account: hub.caller('account', { dedupe: true }),
+  };
+}
+
+/** The sign-in callers. */
+export type AuthApi = ReturnType<typeof authApi>;
+
+/** Calls made before sign-in travel over HTTP. */
+export const BEFORE_SIGN_IN = { transport: 'http' } as const;

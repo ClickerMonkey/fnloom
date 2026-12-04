@@ -1,0 +1,527 @@
+/**
+ * The fs system's implementation: every fn, method, action, hook, mention, context and resource the contract
+ * declares, wired to the server's parts. `createFsImpl` takes every seam (shell, git, snapshots, documents, the
+ * file manager, the restarter, the watcher, hosting and the clock), so tests run it against a temp folder with fakes.
+ */
+import { ResourceUri, flagsVerdict, type PairingGrant, type PairingGrantRequest, type PreviewAnswer, type SensitivityFlag } from '@fnloom/core';
+import type { ClaimsCtx, FnCtx, FnTypes, HookContribution, Log, Outcome, PreviewCtx, SystemImpl, ToolClaims } from '@fnloom/sdk';
+import type { StoreSource } from '@fnloom/sdk/server';
+import { COMMAND_TIMEOUT_MIN, fs, type FsContract } from '../shared/index.ts';
+import { CommandRunner, outputOf, type CommandOutcome } from './commands.ts';
+import { authoringStart, PackagedAuthoring, type AuthoringSource } from './authoring.ts';
+import type { FsSettings } from './env.ts';
+import { FileService } from './files.ts';
+import { FilesPage } from './files-page/browse.ts';
+import type { CommentStore } from './files-page/comments.ts';
+import { filesPageFns } from './files-page/fns.ts';
+import { GitView } from './files-page/git-view.ts';
+import { InstallRefused, type Hosting } from './hosting.ts';
+import { describeStatus } from './git.ts';
+import type { ChangeCapture, Documents, FsConfig, Git, IgnoreCheck, Located, Opener, PathGuard, Restarter, Shell, Snapshots, WatchFolder } from './index.ts';
+import { FileMentions, PathIndex } from './mentions.ts';
+import { RootGuard } from './paths.ts';
+import { FsProblem } from './problem.ts';
+import { FsResources } from './resources.ts';
+import { compilePattern, globPaths, grepFiles, searchBases, type SearchLimits } from './search.ts';
+import { commandFlags, rulesOf, Sensitivity, shownOn, type Judged } from './sensitive.ts';
+import { commandEnv, NodeExec } from './shell.ts';
+import { renderTree } from './tree.ts';
+import { NotRecording, type MachineMetrics } from './metrics/index.ts';
+
+/** Everything the implementation is built from. */
+export interface FsDeps {
+  readonly settings: FsSettings;
+  readonly shell: Shell;
+  readonly git: Git;
+  readonly opener: Opener;
+  readonly snapshots: Snapshots;
+  /**
+   * Where the snapshots' index lives, handed fs's store once it is open (`started`, `configured`): the store index in
+   * `main`. Absent when the snapshots keep their index elsewhere (a test's, in memory).
+   */
+  readonly snapshotIndex?: { attach(store: StoreSource, log: Log): Promise<void> };
+  readonly documents: Documents;
+  /** This machine's metrics (`server/metrics/`): recorded while the config's `metrics.record` is ticked. */
+  readonly metrics?: MachineMetrics;
+  readonly restarter: Restarter;
+  readonly watch: WatchFolder;
+  /** Finds the files each `bash` call changed. */
+  readonly changes: ChangeCapture;
+  /** Which files git ignores, for the `gitignored` sensitivity rule. */
+  readonly ignores: IgnoreCheck;
+  readonly now: () => number;
+  /** The environment fs started with: `bash` commands get only its basics and what the config allows (`commandEnv`). */
+  readonly baseEnv: Readonly<Record<string, string | undefined>>;
+  /**
+   * Building, starting and supervising systems written here (`install_system` and the rest); absent when this fs
+   * can't build systems (a packed fs without `@fnloom/build`), and those fns say so.
+   */
+  readonly hosting?: Hosting;
+  /** The hub's one-time pairing token for an approved install run (`grantPairing` on the link). */
+  readonly grantPairing?: (request: PairingGrantRequest) => Promise<PairingGrant>;
+  /** Where the authoring start item finds the template. Default: beside the installed SDK. */
+  readonly authoring?: AuthoringSource;
+  /**
+   * The comments of the Machines page's Files tab, in fs's store (handed it once it is open, as the snapshot index is).
+   * Absent: the comment fns say this fs keeps none.
+   */
+  readonly comments?: CommentStore;
+  /** Git for the Files tab (histories, diffs, commits). Default: fs's hardened git through its own exec. */
+  readonly filesGit?: GitView;
+}
+
+/** The implementation and the parts tests and `main` reach into. */
+export interface FsServer {
+  readonly impl: SystemImpl<FsContract['defs']>;
+  readonly resources: FsResources;
+  /** The config the system last started or was configured with. */
+  config(): FsConfig;
+}
+
+/** Run fn code, turning a problem the caller can fix into a `caller` failure with its code. */
+async function attempt<T extends FnTypes>(ctx: Pick<FnCtx<T, FsConfig>, 'fail'>, work: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof FsProblem) { return ctx.fail('caller', error.message, { code: error.code }); }
+    throw error;
+  }
+}
+
+/** What the hosting fns say on an fs that can't build systems. */
+const NO_HOSTING = 'This fs can\x27t build systems (it runs without @fnloom/build). Install the system with the harness CLI, or from an fs that runs from the harness repository.';
+
+/** Hosting work, turning a refused install into invalid input the model can fix. */
+async function hosted<T extends FnTypes>(ctx: Pick<FnCtx<T, FsConfig>, 'fail' | 'invalid'>, hosting: Hosting | undefined, work: (hosting: Hosting) => Promise<Outcome<T>>): Promise<Outcome<T>> {
+  if (hosting === undefined) { return ctx.fail('caller', NO_HOSTING, { code: 'no-hosting' }); }
+  try {
+    return await work(hosting);
+  } catch (error) {
+    if (error instanceof InstallRefused) { return ctx.invalid(error.message); }
+    if (error instanceof FsProblem) { return ctx.fail('caller', error.message, { code: error.code }); }
+    throw error;
+  }
+}
+
+/** Flags for a call, or none when its path can't be placed (the run then fails with the reason). */
+async function flagsOf(work: () => Promise<SensitivityFlag[]>): Promise<SensitivityFlag[]> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof FsProblem) { return []; }
+    throw error;
+  }
+}
+
+/** `make` memoized per config value. */
+function perConfig<T>(make: (config: FsConfig) => T): (config: FsConfig) => T {
+  const made = new WeakMap<FsConfig, T>();
+  return (config) => {
+    const known = made.get(config);
+    if (known !== undefined) { return known; }
+    const value = make(config);
+    made.set(config, value);
+    return value;
+  };
+}
+
+/** What the metrics fns say on an fs built without metrics (a test's). */
+const NO_METRICS = 'This fs keeps no machine metrics.';
+
+/** Build the fs implementation. */
+export function createFsImpl(deps: FsDeps): FsServer {
+  const s = deps.settings;
+  const authoring = deps.authoring ?? new PackagedAuthoring();
+  const files = new FileService(deps.snapshots, { readLines: s.FS_READ_LINES, fileMax: s.FS_FILE_MAX, listLimit: s.FS_LIST_LIMIT, ignore: s.FS_IGNORE });
+  const commands = new CommandRunner(deps.shell, files, { timeout: s.FS_COMMAND_TIMEOUT, maxTimeout: s.FS_COMMAND_TIMEOUT_MAX, safe: s.FS_SAFE_COMMANDS });
+  const index = new PathIndex({ ttl: s.FS_INDEX_TTL, max: s.FS_INDEX_MAX, ignore: s.FS_IGNORE }, deps.now);
+  const mentions = new FileMentions({ index, files, documents: deps.documents, limits: { results: s.FS_MENTION_LIMIT, previewLines: s.FS_PREVIEW_LINES } });
+  const search: SearchLimits = { scanMax: s.FS_SCAN_MAX, lineMax: s.FS_LINE_MAX, ignore: s.FS_IGNORE, grepTimeout: s.FS_GREP_TIMEOUT, testMax: s.FS_GREP_TEST_MAX };
+  const filesGit = deps.filesGit ?? new GitView({ exec: new NodeExec({ outputMax: s.FS_GIT_OUTPUT_MAX, progressEvery: s.FS_PROGRESS_EVERY }), timeout: s.FS_GIT_WORK_TIMEOUT });
+  const page = new FilesPage({
+    files, git: filesGit, comments: deps.comments,
+    limits: { ...search, folderMax: s.FS_LIST_LIMIT, pathsMax: s.FS_INDEX_MAX, diffMax: s.FS_DIFF_MAX, zipReadMax: s.FS_RESOURCE_BYTES_MAX },
+  });
+
+  // one guard (and rule list) per config value: runs keep the config they started with, so each gets its own
+  const guard = perConfig<PathGuard>((config) => new RootGuard(config.roots));
+  const sensitivity = perConfig((config) => new Sensitivity(rulesOf(config), deps.ignores));
+  let current: FsConfig = { roots: [] };
+  const resources = new FsResources({
+    guard: () => guard(current),
+    secrets: () => sensitivity(current),
+    files,
+    documents: deps.documents,
+    limits: { page: s.FS_RESOURCE_PAGE, textMax: s.FS_RESOURCE_TEXT_MAX, bytesMax: s.FS_RESOURCE_BYTES_MAX, ignore: s.FS_IGNORE, debounce: s.FS_WATCH_DEBOUNCE },
+    watch: deps.watch,
+  });
+
+  /** Attach a diff when it is small enough to draw. */
+  const attachDiff = (ctx: Pick<FnCtx<FnTypes, FsConfig>, 'attach'>, path: string, before: string, after: string, title: string) => {
+    if (before.length + after.length <= s.FS_DIFF_MAX) { ctx.attach(fs.attachments.diff, { path, before, after }, title); }
+  };
+  const logRun = (ctx: Pick<FnCtx<FnTypes, FsConfig>, 'log'>, key: string, run: CommandOutcome) => {
+    ctx.log.info(key, { cwd: run.cwd, exitCode: run.exitCode, ended: run.ended, timeout: run.timeout });
+  };
+
+
+  /** The flags of one file a call names. */
+  const fileFlags = (ctx: PreviewCtx<FsConfig>, path: string, access: 'read' | 'write', text?: string) => flagsOf(async () => {
+    const at = guard(ctx.config).resolve(path, { write: false });
+    return sensitivity(ctx.config).flags([{ at, access, certain: true, ...(text === undefined ? {} : { text }) }], ctx.signal);
+  });
+  /**
+   * What a call that changes one file claims: the file by its full path, so two spellings of it (`./a.ts`, `app/a.ts`)
+   * still clash. A path outside the roots claims nothing: its run is refused before it touches anything.
+   */
+  const fileClaims = (ctx: ClaimsCtx<FsConfig>, path: string): ToolClaims => {
+    try {
+      return [`file:${guard(ctx.config).resolve(path, { write: false }).path}`];
+    } catch {
+      return [];
+    }
+  };
+  /** The flags of a search: its base folder, and the glob when it names sensitive files itself (`.env*`, `*.pem`). */
+  const searchFlags = (ctx: PreviewCtx<FsConfig>, root: string | undefined, glob: string | undefined) => flagsOf(async () => {
+    const rules = sensitivity(ctx.config);
+    const bases = searchBases(guard(ctx.config), root).filter((at) => at.relative !== '');
+    const named = glob === undefined ? [] : rules.named(glob, 'read');
+    return [...await rules.flags(bases.map((at) => ({ at, access: 'read', certain: true })), ctx.signal), ...named];
+  });
+  /** The sensitivity flags of a command line run in a folder (`undefined`: the first root). */
+  const bashFlags = (config: FsConfig, command: string, cwd: string | undefined, signal: AbortSignal | undefined) => commandFlags({
+    guard: guard(config), rules: sensitivity(config), cwd, globLimit: s.FS_GLOB_LIMIT,
+    isFile: async (path) => (await files.target(path))?.type === 'file', ...(signal === undefined ? {} : { signal }),
+  }, command);
+  /** The folder the flags hook judges a command in: its `cwd` alone, since a preview has no session state. */
+  const previewFolder = (config: FsConfig, cwd: string | undefined) => (cwd === undefined ? undefined : guard(config).resolve(cwd, { write: false }).path);
+  /**
+   * The flags a run finds that its preview could not: the preview judged the command in the folder its `cwd` names
+   * (else the first root), the run happens in the session's folder from `cd`. Flags on the preview were the hub's to
+   * ask about; these are the run's, matched by path and access.
+   */
+  const unseenFlags = async (config: FsConfig, args: { command: string; cwd?: string | undefined }, sessionCwd: string | undefined, signal: AbortSignal): Promise<SensitivityFlag[]> => {
+    const preview = await flagsOf(() => bashFlags(config, args.command, previewFolder(config, args.cwd), signal));
+    const folder = await commands.workingFolder(guard(config), args.cwd, sessionCwd);
+    if (folder === (previewFolder(config, args.cwd) ?? guard(config).resolve('', { write: false }).root.folder)) { return []; }
+    const now = await bashFlags(config, args.command, folder, signal);
+    return now.filter((flag) => !preview.some((seen) => seen.path === flag.path && seen.access === flag.access));
+  };
+  /** Refuse a run a refusing rule covers, for a hub that didn't ask first (asks are the hub's: it holds the person). */
+  const refused = async (config: FsConfig, items: readonly Judged[], signal: AbortSignal): Promise<string | undefined> => {
+    const rules = sensitivity(config);
+    if (!rules.rules.some((rule) => rule.read === 'refuse' || rule.write === 'refuse')) { return undefined; }
+    const verdict = flagsVerdict(await rules.flags(items, signal));
+    return verdict.effect === 'refuse' ? verdict.reason : undefined;
+  };
+  /**
+   * Leave sensitive files out of a listing or search, except those the person saw on the card they approved this run
+   * on (its `flags` parts). An approval for another reason (auto mode asking about the fn) unhides nothing.
+   */
+  const visible = async <T>(ctx: Pick<FnCtx<FnTypes, FsConfig>, 'config' | 'approved' | 'signal'>, items: readonly T[], pathOf: (item: T) => string, content: boolean): Promise<{ kept: T[]; hidden: number }> => {
+    const shown = (ctx.approved?.preview.parts ?? []).flatMap((part) => (part.type === 'flags' ? part.flags : []));
+    const g = guard(ctx.config);
+    const located = new Map<string, Located>();
+    for (const path of new Set(items.map(pathOf))) { const at = g.locate(path); if (at !== undefined) { located.set(path, at); } }
+    const hide = await sensitivity(ctx.config).hidden([...located.values()], { content }, ctx.signal);
+    const kept = items.filter((item) => { const at = located.get(pathOf(item)); return at === undefined || !hide.has(at.path) || shownOn(shown, at.relative); });
+    return { kept, hidden: items.length - kept.length };
+  };
+  /** Do file work while telling change capture a command in the same tree may see it. */
+  const busy = async <T>(at: Located, work: () => Promise<T>): Promise<T> => {
+    const done = deps.changes.busy(at.path);
+    try { return await work(); } finally { done(); }
+  };
+
+  const impl: SystemImpl<FsContract['defs']> = {
+    fns: {
+      read: {
+        flags: (args, ctx) => fileFlags(ctx, args.path, 'read'),
+        run: (args, ctx) => attempt(ctx, async () => {
+          const at = guard(ctx.config).resolve(args.path, { write: false });
+          const refusal = await refused(ctx.config, [{ at, access: 'read', certain: true }], ctx.signal);
+          if (refusal !== undefined) { return ctx.invalid(refusal); }
+          return ctx.done(await files.read(at, args.offset, args.limit));
+        }),
+      },
+      write: {
+        flags: (args, ctx) => fileFlags(ctx, args.path, 'write', args.text),
+        claims: (args, ctx) => fileClaims(ctx, args.path),
+        run: (args, ctx) => attempt(ctx, async () => {
+          const at = guard(ctx.config).resolve(args.path, { write: true });
+          const refusal = await refused(ctx.config, [{ at, access: 'write', certain: true, text: args.text }], ctx.signal);
+          if (refusal !== undefined) { return ctx.invalid(refusal); }
+          const change = await busy(at, () => files.write(at, args.text));
+          index.clear();
+          attachDiff(ctx, at.path, change.before, change.after, change.created ? `Created ${at.relative}` : `Wrote ${at.relative}`);
+          return ctx.done({ created: change.created }, { undo: { path: at.path, previous: change.previous } });
+        }),
+        undo: (payload, ctx) => files.restore(payload, guard(ctx.config)),
+      },
+      save_resource: {
+        flags: (args, ctx) => fileFlags(ctx, args.path, 'write'),
+        claims: (args, ctx) => fileClaims(ctx, args.path),
+        run: (args, ctx) => attempt(ctx, async () => {
+          const at = guard(ctx.config).resolve(args.path, { write: true });
+          const refusal = await refused(ctx.config, [{ at, access: 'write', certain: true }], ctx.signal);
+          if (refusal !== undefined) { return ctx.invalid(refusal); }
+          const uri = ResourceUri.safeParse(args.uri);
+          if (!uri.success) { return ctx.invalid([{ path: 'uri', message: `"${args.uri}" is not a resource uri (hub://resources/…).` }]); }
+          const bytes = await ctx.resources.bytes(uri.data);
+          const change = await busy(at, () => files.write(at, bytes));
+          index.clear();
+          attachDiff(ctx, at.path, change.before, change.after, change.created ? `Created ${at.relative}` : `Wrote ${at.relative}`);
+          return ctx.done({ created: change.created, size: bytes.byteLength }, { undo: { path: at.path, previous: change.previous } });
+        }),
+        undo: (payload, ctx) => files.restore(payload, guard(ctx.config)),
+      },
+      edit: {
+        flags: (args, ctx) => fileFlags(ctx, args.path, 'write', args.replace),
+        claims: (args, ctx) => fileClaims(ctx, args.path),
+        run: (args, ctx) => attempt(ctx, async () => {
+          const at = guard(ctx.config).resolve(args.path, { write: true });
+          const refusal = await refused(ctx.config, [{ at, access: 'write', certain: true, text: args.replace }], ctx.signal);
+          if (refusal !== undefined) { return ctx.invalid(refusal); }
+          const change = await busy(at, () => files.edit(at, args.find, args.replace, args.all ?? false));
+          attachDiff(ctx, at.path, change.before, change.after, `Edited ${at.relative}`);
+          return ctx.done({ replacements: change.replacements }, { undo: { path: at.path, previous: change.previous } });
+        }),
+        undo: (payload, ctx) => files.restore(payload, guard(ctx.config)),
+      },
+      remove: {
+        flags: (args, ctx) => fileFlags(ctx, args.path, 'write'),
+        claims: (args, ctx) => fileClaims(ctx, args.path),
+        run: (args, ctx) => attempt(ctx, async () => {
+          const at = guard(ctx.config).resolve(args.path, { write: true });
+          const refusal = await refused(ctx.config, [{ at, access: 'write', certain: true }], ctx.signal);
+          if (refusal !== undefined) { return ctx.invalid(refusal); }
+          const change = await busy(at, () => files.remove(at));
+          index.clear();
+          attachDiff(ctx, at.path, change.before, change.after, `Deleted ${at.relative}`);
+          return ctx.done({ removed: true }, { undo: { path: at.path, previous: change.previous } });
+        }),
+        undo: (payload, ctx) => files.restore(payload, guard(ctx.config)),
+      },
+      list: {
+        flags: (args, ctx) => fileFlags(ctx, args.path, 'read'),
+        run: (args, ctx) => attempt(ctx, async () => {
+          const at = guard(ctx.config).resolve(args.path, { write: false });
+          const { kept, hidden } = await visible(ctx, await files.list(at, args.depth ?? 1), (entry) => entry.path, false);
+          return ctx.done({ entries: kept, ...(hidden === 0 ? {} : { hidden }) });
+        }),
+      },
+      glob: {
+        flags: (args, ctx) => searchFlags(ctx, args.root, args.pattern),
+        run: (args, ctx) => attempt(ctx, async () => {
+          const bases = searchBases(guard(ctx.config), args.root);
+          const { kept, hidden } = await visible(ctx, await globPaths(bases, args.pattern, s.FS_GLOB_LIMIT, search, ctx.signal), (path) => path, false);
+          return ctx.done({ paths: kept, ...(hidden === 0 ? {} : { hidden }) });
+        }),
+      },
+      grep: {
+        flags: (args, ctx) => searchFlags(ctx, args.root, args.glob),
+        run: (args, ctx) => attempt(ctx, async () => {
+          const pattern = compilePattern(args.pattern);
+          const bases = searchBases(guard(ctx.config), args.root);
+          const query = { pattern, glob: args.glob, limit: args.limit ?? s.FS_GREP_LIMIT };
+          const matches = await grepFiles(files, bases, query, search, ctx.signal, (fraction, message) => { ctx.progress.set(fraction, message); });
+          // `hidden` counts matching lines left out, as `matches` counts lines
+          const { kept, hidden } = await visible(ctx, matches, (match) => match.path, true);
+          return ctx.done({ matches: kept, ...(hidden === 0 ? {} : { hidden }) });
+        }),
+      },
+      cd: {
+        run: (args, ctx) => attempt(ctx, async () => {
+          const { cwd } = await ctx.state.get();
+          const folder = await commands.folder(guard(ctx.config), args.path, cwd);
+          await ctx.state.set({ cwd: folder });
+          return ctx.done({ cwd: folder });
+        }),
+      },
+      bash: {
+        flags: (args, ctx) => flagsOf(() => bashFlags(ctx.config, args.command, previewFolder(ctx.config, args.cwd), ctx.signal)),
+        run: (args, ctx) => attempt(ctx, async () => {
+          if (args.timeout !== undefined && args.timeout < COMMAND_TIMEOUT_MIN) {
+            return ctx.invalid([{ path: 'timeout', message: `The timeout is in milliseconds and must be at least ${String(COMMAND_TIMEOUT_MIN)} (30000 is 30 seconds); ${String(args.timeout)} was given.` }]);
+          }
+          const state = await ctx.state.get();
+          const unseen = await unseenFlags(ctx.config, args, state.cwd, ctx.signal);
+          const verdict = flagsVerdict(unseen);
+          if (verdict.effect === 'refuse') { return ctx.invalid(verdict.reason); }
+          if (verdict.effect === 'ask') {
+            const confirm = ctx.handlers.confirm;
+            if (confirm === undefined) { return ctx.invalid(`It runs where sensitive files are, and this call has no way to ask the person: ${verdict.reason}`); }
+            if (!await confirm({ command: args.command, reason: verdict.reason })) { return ctx.invalid(`"${args.command}" was not confirmed, so it didn't run.`); }
+          }
+          const run = await commands.run({ command: args.command, cwd: args.cwd, timeout: args.timeout }, {
+            guard: guard(ctx.config),
+            policy: await ctx.setting(fs.settings.shell),
+            sessionCwd: state.cwd,
+            signal: ctx.signal,
+            confirm: ctx.handlers.confirm,
+            env: commandEnv(deps.baseEnv, ctx.config.commandEnv ?? []),
+            onOutput: (fraction, line) => { ctx.progress.set(fraction, line); },
+            capture: (cwd) => deps.changes.start({ cwd, guard: guard(ctx.config), sensitivity: sensitivity(ctx.config) }, ctx.signal),
+          });
+          logRun(ctx, 'fs.bash.ran', run);
+          if (run.captureProblem !== undefined) { ctx.log.warn('fs.bash.changes.failed', { cwd: run.cwd, problem: run.captureProblem }); }
+          const changed = run.changes !== undefined && (run.changes.files.length > 0 || run.changes.ignored > 0);
+          const result = { ...outputOf(run), ...(changed ? { changes: run.changes } : {}) };
+          switch (run.ended) {
+            case 'cancelled': return ctx.cancelled({ partial: result });
+            case 'timeout': return ctx.fail('caller', `The command didn't finish within ${run.timeout} ms, so it was stopped.`, { code: 'timeout', data: outputOf(run) });
+            case 'exit': return ctx.done(result);
+          }
+        }),
+      },
+      restart: {
+        run: (args, ctx) => {
+          ctx.log.info('fs.restart.scheduled', { reason: args.reason, delay: s.FS_RESTART_DELAY });
+          deps.restarter.schedule(args.reason);
+          return Promise.resolve(ctx.done({ restarting: true }));
+        },
+      },
+      install_system: {
+        preview: async (args, ctx): Promise<PreviewAnswer> => {
+          const hosting = deps.hosting;
+          if (hosting === undefined) { return { refused: NO_HOSTING }; }
+          try {
+            const at = guard(ctx.config).resolve(args.path, { write: false });
+            // `replace` is the hub's to check: only it sees which instances are paired (`checkedInstall`)
+            return await hosting.card(at.path, { instance: args.instance }, ctx.signal);
+          } catch (error) {
+            if (error instanceof InstallRefused || error instanceof FsProblem) { return { refused: error.message }; }
+            throw error;
+          }
+        },
+        run: (args, ctx) => hosted(ctx, deps.hosting, async (hosting) => {
+          const subject = ctx.approved?.preview.subject;
+          const grant = deps.grantPairing;
+          if (subject === undefined) { return ctx.fail('fatal', 'install_system runs only once an admin approves its card, and this run carries no approval.', { code: 'not-approved' }); }
+          if (grant === undefined) { return ctx.fail('fatal', 'This fs can\x27t ask the hub for a pairing token.', { code: 'no-grant' }); }
+          const at = guard(ctx.config).resolve(args.path, { write: false });
+          const result = await hosting.install(at.path, subject, (bound) => grant({ run: ctx.run.id, subject: bound }), ctx.signal);
+          ctx.log.info('fs.hosted.installed', { system: result.system, instance: result.instance, version: result.version, status: result.status });
+          return ctx.done(result);
+        }),
+      },
+      system_status: {
+        run: (args, ctx) => hosted(ctx, deps.hosting, async (hosting) => ctx.done(await hosting.status(args.system))),
+      },
+      restart_system: {
+        run: (args, ctx) => hosted(ctx, deps.hosting, async (hosting) => {
+          ctx.log.info('fs.hosted.restart', { system: args.system, reason: args.reason });
+          return ctx.done({ state: await hosting.restart(args.system, args.instance) });
+        }),
+      },
+      stop_system: {
+        run: (args, ctx) => hosted(ctx, deps.hosting, async (hosting) => {
+          const remove = args.remove === true;
+          if (remove) {
+            const folders = await hosting.removes(args.system, args.instance);
+            const confirm = ctx.handlers.confirm;
+            if (confirm === undefined) { return ctx.invalid('Removing a hosted system deletes its data, so the person must confirm it, and this call has no way to ask. Stop it without remove, or ask the person to remove it from its page.'); }
+            if (!await confirm({ system: args.system, folders })) { return ctx.cancelled(); }
+          }
+          return ctx.done(await hosting.stop(args.system, args.instance, remove));
+        }),
+      },
+      // the Machines page's Files tab: browsing, git and comments
+      ...filesPageFns({ page, comments: deps.comments, guard, sensitivity }),
+      metrics_list: {
+        run: async (_args, ctx) => (deps.metrics === undefined ? ctx.fail('caller', NO_METRICS, { code: 'no-metrics' }) : ctx.done(await deps.metrics.list())),
+      },
+      metrics_read: {
+        run: async (args, ctx) => (deps.metrics === undefined ? ctx.fail('caller', NO_METRICS, { code: 'no-metrics' }) : ctx.done(await deps.metrics.read(args))),
+      },
+      machine_now: {
+        run: (args, ctx) => Promise.resolve(deps.metrics === undefined ? ctx.fail('caller', NO_METRICS, { code: 'no-metrics' }) : ctx.done(deps.metrics.now(args))),
+      },
+      processes: {
+        run: (_args, ctx) => {
+          const metrics = deps.metrics;
+          if (metrics === undefined) { return Promise.resolve(ctx.fail('caller', NO_METRICS, { code: 'no-metrics' })); }
+          try {
+            const top = metrics.processes();
+            if (top === undefined) { return Promise.resolve(ctx.fail('retry', 'The processes are being counted for the first time: ask again in a few seconds.', { code: 'not-yet' })); }
+            return Promise.resolve(ctx.done(top));
+          } catch (error) {
+            if (error instanceof NotRecording) { return Promise.resolve(ctx.fail('caller', error.message, { code: error.code })); }
+            throw error;
+          }
+        },
+      },
+    },
+    types: {
+      Entry: {
+        reveal: {
+          run: (self, _args, ctx) => attempt(ctx, async () => {
+            const at = guard(ctx.config).resolve(self.path, { write: false });
+            return ctx.done(await deps.opener.reveal(at.path, self.type));
+          }),
+        },
+      },
+    },
+    context: {
+      'system-authoring': () => Promise.resolve(authoringStart(authoring)),
+      tree: async (args, ctx) => {
+        const g = guard(ctx.config);
+        if (g.roots.length === 0) { return 'No folders are configured yet.'; }
+        const named = args.root === undefined ? undefined : g.root(args.root);
+        if (args.root !== undefined && named === undefined) {
+          return `There is no root named "${args.root}". The roots are: ${g.roots.map((r) => r.name).join(', ')}.`;
+        }
+        const roots = named === undefined ? g.roots : [named];
+        const limits = { depth: s.FS_TREE_DEPTH, entries: s.FS_TREE_ENTRIES, ignore: s.FS_IGNORE };
+        return (await Promise.all(roots.map((root) => renderTree(root, limits, ctx.signal)))).join('\n\n');
+      },
+    },
+    hooks: {
+      git: async (_input, ctx) => {
+        const roots = guard(ctx.config).roots;
+        const statuses = await Promise.all(roots.map(async (root) => ({ root, status: await deps.git.status(root.folder, ctx.signal) })));
+        const lines = statuses.flatMap(({ root, status }) => (status === undefined ? [] : [describeStatus(root.name, status, s.FS_GIT_FILES)]));
+        const blocks: HookContribution[] = lines.length === 0 ? [] : [{ type: 'text', tag: 'git', text: lines.join('\n') }];
+        return blocks;
+      },
+    },
+    mentions: {
+      files: {
+        search: (query, ctx) => mentions.search(guard(ctx.config), query, sensitivity(ctx.config), ctx.signal),
+        hover: (target, ctx) => mentions.hover(guard(ctx.config), target, ctx.user, sensitivity(ctx.config), ctx.signal),
+        llm: (target, ctx) => mentions.llm(guard(ctx.config), target),
+      },
+    },
+    resources,
+    lifecycle: {
+      started: async (ctx) => {
+        current = ctx.config;
+        ctx.log.info('fs.started', { roots: ctx.config.roots.length });
+        await deps.snapshotIndex?.attach(ctx.store, ctx.log);
+        deps.comments?.attach(ctx.store);
+        deps.metrics?.attach(ctx.store, ctx.log);
+        deps.metrics?.configure(ctx.config.metrics, ctx.log);
+        // the systems this machine hosts start with it, without holding up fs's own start
+        deps.hosting?.startAll().then((started) => {
+          for (const { system, outcome } of started) {
+            ctx.log.info('fs.hosted.started', { system, outcome: 'state' in outcome ? outcome.state : 'refused' in outcome ? 'refused' : 'exited' in outcome ? 'exited' : 'timed-out' });
+          }
+        }).catch((error: unknown) => { ctx.log.error('fs.hosted.start.failed', {}, error); });
+      },
+      configured: async (ctx) => {
+        current = ctx.config;
+        index.clear();
+        ctx.log.info('fs.configured', { roots: ctx.config.roots.length, before: ctx.previous?.roots.length ?? 0 });
+        await deps.snapshotIndex?.attach(ctx.store, ctx.log);
+        deps.comments?.attach(ctx.store);
+        deps.metrics?.attach(ctx.store, ctx.log);
+        deps.metrics?.configure(ctx.config.metrics, ctx.log);
+      },
+      stopping: async (ctx) => {
+        ctx.log.info('fs.stopping', { reason: ctx.reason });
+        await Promise.all([deps.hosting?.stopAll(), deps.metrics?.stop()]);
+      },
+    },
+  };
+  return { impl, resources, config: () => current };
+}

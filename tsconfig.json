@@ -1,0 +1,77 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "packages/core"
+    },
+    {
+      "path": "packages/sdk"
+    },
+    {
+      "path": "packages/hub"
+    },
+    {
+      "path": "packages/build"
+    },
+    {
+      "path": "packages/cli"
+    },
+    {
+      "path": "packages/web"
+    },
+    {
+      "path": "systems/fs"
+    },
+    {
+      "path": "packages/sdk/typetests"
+    },
+    {
+      "path": "systems/embedder"
+    },
+    {
+      "path": "systems/template"
+    },
+    {
+      "path": "systems/google-calendar"
+    },
+    {
+      "path": "systems/input"
+    },
+    {
+      "path": "systems/database"
+    },
+    {
+      "path": "systems/widgets"
+    },
+    {
+      "path": "systems/code"
+    },
+    {
+      "path": "systems/api"
+    },
+    {
+      "path": "systems/mcp"
+    },
+    {
+      "path": "systems/claude"
+    },
+    {
+      "path": "systems/ollama"
+    },
+    {
+      "path": "systems/schedule"
+    },
+    {
+      "path": "scripts"
+    },
+    {
+      "path": "scripts/docs/example"
+    },
+    {
+      "path": "systems/artifacts"
+    },
+    {
+      "path": "systems/images"
+    }
+  ]
+}

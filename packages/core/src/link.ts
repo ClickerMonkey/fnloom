@@ -1,0 +1,595 @@
+/**
+ * The system link: how the hub and a system talk over the system's one WebSocket. Both directions are plain ayepi
+ * request and response. `hubLinkSpec` is what a system calls on the hub; `systemLinkSpec` is what the hub calls on a
+ * system (ayepi peers). Every endpoint has a short explicit `ws` id so frames stay small. Large content never rides
+ * in a frame: it moves as a `ContentRef` fetched in chunks.
+ */
+import { ctx, endpoint, middleware, spec, use } from '@ayepi/core';
+import { telemetry } from '@ayepi/otel';
+import { z } from 'zod';
+import { LlmForward, LlmForwardChunk } from './llm.ts';
+import { ImageEstimate, ImageForwardEvent, ImageForwardRequest, ModelForward, ModelForwardResult } from './model-calls.ts';
+import { FleetInstance, PairingInfo } from './package.ts';
+import { AutoPairGrant, AutoPairProof } from './auto-pair.ts';
+import { FnShare, FnUsable } from './access.ts';
+import { ConnectFinish, ConnectResult, ConnectStart, ConnectionUpdate, InstanceConnect, RunConnection } from './connections.ts';
+import { ProviderChat, ProviderChunk, ProviderDecide, ProviderDecideResult, ProviderEmbed, ProviderEmbedResult, ProviderModels, ProviderModelsResult } from './system-providers.ts';
+import { ValidateAnswer, ValidateRequest } from './validation.ts';
+import { ApprovedRun, ArgsCheckAnswer, ArgsCheckRequest, PairingGrant, PairingGrantRequest, PreviewRequest, ProposeRun, ProposedRun } from './approvals.ts';
+import { HubModelInfo } from './admin.ts';
+import { HostRefusal, PreviewAnswer } from './lifecycle.ts';
+import { StoreBackupId, StoreLease, StoreLeaseId, StoreMoveId, StoreMoveProgress, StoreOpen, StoreResult, StoreSnapshotName, StoreStatement, StoreStatusReport } from './stores.ts';
+import { DecideAnswer, DecideRequest } from './decisions.ts';
+import { DataRecord, RecordGet, RecordPage, RecordQuery, RecordRemove, RecordSave, RecordTableQuery } from './data.ts';
+import { MentionRequestId, MentionResourceHits, MentionResourceSearch } from './mention-search.ts';
+import { FlagsAnswer } from './sensitivity.ts';
+import { VaultReadAnswer, VaultReadRequest } from './vault.ts';
+import { ClaimsAnswer, ClaimsRequest } from './claims.ts';
+import { ResultTable } from './registries.ts';
+import { FnExamplesPage, FnExamplesPatch, FnExamplesQuery, FnSearchPage, FnSearchQuery, KindEstimateAnswer, KindEstimateRequest } from './fn-facts.ts';
+import { HookBlock, HookInput, ImportReport, KindDescription, KindFnShape, Manifest, ManifestPatch, MentionHover, MentionOption } from './manifest.ts';
+import {
+  ActorId, DeliveryId, Duration, FnKindName, HandlerCallId, InstanceName, Json, LocalName, MAIN_INSTANCE, JsonObject, PairingId, QualifiedName, RunId, SessionId, SystemName, Timestamp, Usd, page,
+} from './primitives.ts';
+import { HttpUrl } from './urls.ts';
+import { KindFnsPage, KindFnsQuery, StartAsOwner, StartedRun, SystemNotice } from './owner-runs.ts';
+import { InstanceMode, TypeDefinitions } from './records/systems.ts';
+import { SystemEvent } from './system-events.ts';
+import { ContentRef, Link, ReadWant, ResourceChange, ResourceRead, ResourceRoot, ResourceStat, ResourceUri, Section, SectionKey } from './resources.ts';
+import {
+  AllowedOperations, BudgetLeft, HandlerAnswer, OutcomeWire, ProgressReport, RunInfo, RunSettled, RunUpdate, TimeInfo, UndoOutcome, UserInfo,
+} from './run.ts';
+
+// ─── Handshake ────────────────────────────────────────────────────────────────
+
+/** The version of this protocol. */
+export const LINK_PROTOCOL = 1;
+
+/** The first call from a system. A new name starts pairing; a known name gets a challenge. */
+export const Hello = z.object({
+  protocol: z.literal(LINK_PROTOCOL),
+  name: SystemName,
+  version: z.string(),
+  /** Which copy of the system this is (`FNLOOM_INSTANCE`); a system that runs one copy is `main`. */
+  instance: InstanceName.default(MAIN_INSTANCE),
+  /** Whether the system runs one instance or a fleet (`system.json`'s `instances`); absent for a system without one. */
+  instances: InstanceMode.optional(),
+  /** New per process start, to tell a restart from a reconnect. */
+  boot: z.string(),
+  /** The system's public key (Ed25519, SPKI DER as base64). */
+  publicKey: z.string(),
+  manifestHash: z.string(),
+  /**
+   * The hash of its contract parts (the SDK's `contractHash`), which a pairing token granted to an approved
+   * install (`boundTo.manifestHash`) must match.
+   */
+  contractHash: z.string().optional(),
+  pairingToken: z.string().optional(),
+  /** An auto-pair secret: re-pairs this instance with the new key once the challenge is signed. */
+  autoPair: AutoPairProof.optional(),
+});
+export type Hello = z.infer<typeof Hello>;
+
+/** The hub's answer to `hello`: sign this nonce, or wait for an admin to approve the pairing. */
+export const HelloReply = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('challenge'), nonce: z.string() }),
+  z.object({
+    kind: z.literal('pairing'),
+    pairing: PairingId,
+    /** Shown by the system so the admin can compare it (absent when a token is being checked). */
+    code: z.string().optional(),
+    /** Where the admin approves it. */
+    url: z.string(),
+    expiresAt: Timestamp,
+  }),
+]);
+export type HelloReply = z.infer<typeof HelloReply>;
+
+/** The system's signature over the challenge nonce. */
+export const ChallengeAnswer = z.object({ signature: z.string() });
+export type ChallengeAnswer = z.infer<typeof ChallengeAnswer>;
+
+/** Size limits that keep system traffic small. */
+export const LinkLimits = z.object({
+  /** Largest frame; bigger content goes as a `ContentRef`. */
+  maxFrame: z.number().int().min(1024),
+  maxChunk: z.number().int().min(1024),
+  heartbeat: Duration,
+});
+export type LinkLimits = z.infer<typeof LinkLimits>;
+
+/** A system's config value as the hub holds it. */
+export const ConfigValue = z.object({ value: Json, version: z.number().int().min(1) });
+export type ConfigValue = z.infer<typeof ConfigValue>;
+
+/** The hub accepts the system. */
+export const Welcome = z.object({
+  /**
+   * The instance the hub knows this key as. An admin may rename an instance as they approve its pairing, so a system
+   * takes its name from here rather than from what it asked for.
+   */
+  instance: InstanceName,
+  /** The system's config, if a valid one is set. Without one the system waits, unusable. */
+  config: ConfigValue.optional(),
+  /** Why it is starting, so the SDK runs the right lifecycle events. */
+  start: z.object({ first: z.boolean(), upgradedFrom: z.string().optional() }),
+  /** A short-lived token for HTTP (asset upload, presigned content). */
+  token: z.string(),
+  /** The hub's copy is stale: send the manifest. */
+  sendManifest: z.boolean(),
+  limits: LinkLimits,
+  /** A new auto-pair secret: when one was granted at pairing, or rotated because the last one was used. */
+  autoPair: AutoPairGrant.optional(),
+  /**
+   * Where the instance's store lives (`stores.ts`): with the system unless the admin chose otherwise. A system whose
+   * contract declares no store ignores it. An external database's connection comes revealed.
+   */
+  store: StoreOpen.optional(),
+});
+export type Welcome = z.infer<typeof Welcome>;
+
+/** Who is on the other end of a link connection, once the handshake is done: the system, its instance and this process start. */
+export const LinkSession = z.object({ system: SystemName, instance: InstanceName, boot: z.string() });
+export type LinkSession = z.infer<typeof LinkSession>;
+
+/**
+ * The link's session guard. Every hub link endpoint except the handshake requires it; its impl (in the hub's link
+ * module) refuses a connection that hasn't finished the handshake and provides `link` to handlers.
+ */
+export const linkSession = middleware('linkSession', { provides: ctx<{ link: LinkSession }>() });
+
+/**
+ * Request telemetry on the system link (`@ayepi/otel`): every call a system makes on the hub gets a request id, trace
+ * context for the logs inside it, and request and response lines. The hub binds it on the link server.
+ */
+export const linkTel = telemetry({ name: 'linkTel' });
+
+// ─── Running ──────────────────────────────────────────────────────────────────
+
+/** What a resuming run gets back: its resume state and the results of calls that already finished, by key. */
+export const ResumeWire = z.object({
+  state: Json,
+  calls: z.record(z.string(), RunSettled),
+  reason: z.enum(['resumed', 'restart']),
+});
+export type ResumeWire = z.infer<typeof ResumeWire>;
+
+/** The hub's request to run a fn. */
+export const RunRequest = z.object({
+  /** Who and when: the person, their current time, this system and the caller. */
+  run: RunInfo,
+  /** The fn's local name (`read`, `Entry.reveal`). */
+  fn: z.string(),
+  kind: FnKindName,
+  payload: Json.optional(),
+  args: Json,
+  budget: BudgetLeft,
+  /** The optional handlers the caller can answer. */
+  handlers: z.array(z.string()),
+  resume: ResumeWire.optional(),
+  deadline: Timestamp,
+  /** The config version to run with. The system already has the value, so requests stay small. */
+  configVersion: z.number().int().min(0),
+  /** The person's connection a per-person fn acts as (`connect` systems), with its credentials revealed. */
+  connection: RunConnection.optional(),
+  /** The approval this run went ahead on, for a fn with `approval` or `flags` (`ctx.approved`), so it can check what it runs. */
+  approved: ApprovedRun.optional(),
+});
+export type RunRequest = z.infer<typeof RunRequest>;
+
+/** A run's session state, or an action's: who is asking decides which declared fields are visible. */
+export const StateOwner = z.union([z.object({ run: RunId }), z.object({ delivery: DeliveryId })]);
+export type StateOwner = z.infer<typeof StateOwner>;
+
+/**
+ * Who is asking, for requests a person causes (mentions, actions, dynamic context): their session, their actor, and
+ * the same who-and-when a run gets, so a system never guesses at the person or their "today".
+ */
+export const Asker = z.object({ session: SessionId, actor: ActorId, user: UserInfo, time: TimeInfo });
+export type Asker = z.infer<typeof Asker>;
+
+/** A log line forwarded from a system. */
+export const LogLine = z.object({ level: z.enum(['debug', 'info', 'warn', 'error']), key: z.string(), fields: JsonObject });
+export type LogLine = z.infer<typeof LogLine>;
+
+/** What can be done to a running run: stop it for good, or pause it to resume later. */
+export const RunControlAction = z.enum(['cancel', 'pause']);
+export type RunControlAction = z.infer<typeof RunControlAction>;
+
+/** Cancel or pause a run. The hub sends it to the system running the run; a system sends it for its own child calls. */
+export const RunControl = z.object({ run: RunId, action: RunControlAction });
+export type RunControl = z.infer<typeof RunControl>;
+
+/** Whether a cancel or pause was taken up, and why not. */
+export const ControlReply = z.object({ accepted: z.boolean(), reason: z.string().optional() });
+export type ControlReply = z.infer<typeof ControlReply>;
+
+/** Why a system is told to stop. */
+export const StopReason = z.enum(['restart', 'upgrade', 'shutdown', 'removed']);
+export type StopReason = z.infer<typeof StopReason>;
+
+// ─── What a system calls on the hub ──────────────────────────────────────────
+
+/** What a system tells its hub's admins (`notifyAdmins`): a short title and a plain-words body. */
+export const AdminNotice = z.object({ title: z.string().min(1).max(120), body: z.string().max(2000) });
+export type AdminNotice = z.infer<typeof AdminNotice>;
+
+const linked = use(linkTel, linkSession).group({
+  manifest: { body: Manifest, response: ImportReport, ws: 'mf' },
+  patch: { body: ManifestPatch, response: ImportReport, ws: 'mp' },
+  /** A call from inside a run. Queued like every run; replies when it settles (or goes to the background). */
+  call: {
+    body: z.object({
+      parent: RunId,
+      fn: QualifiedName,
+      args: Json,
+      key: z.string(),
+      budget: z.object({ cost: Usd.optional(), time: Duration.optional() }).optional(),
+      /** The optional handlers this caller supplies; the hub relays them back over `handler`. */
+      handlers: z.array(z.string()),
+      background: z.boolean(),
+      /** Which instance of a fleet runs the child (`ctx.call(ref, args, { on })`); absent, the hub picks (`InstanceRouter`). */
+      on: InstanceName.optional(),
+    }),
+    response: RunSettled,
+    ws: 'call',
+  },
+  /** A run calls one of its caller's handlers (`ctx.handlers.confirm(...)`). The hub relays it to whoever answers. */
+  handle: { body: z.object({ run: RunId, handler: z.string(), args: Json }), response: HandlerAnswer, ws: 'ha' },
+  /** Cancel or pause a child run this system called (`FnCall.cancel()` / `pause()`). */
+  control: { body: RunControl, response: ControlReply, ws: 'cl' },
+  /** Report how far one of this system's runs has got (`ctx.progress`): a fraction with a message, or a named step's status. Ignored once the run has settled. */
+  progress: { body: z.object({ run: RunId, progress: ProgressReport }), ws: 'pg' },
+  /** Change what may be done to one of this system's running runs now (`ctx.allow`): cancel, pause, send to the background. Operations left out keep their value. */
+  allow: { body: z.object({ run: RunId, operations: AllowedOperations.partial() }), ws: 'al' },
+  /** Record the payload that undoes one of this system's runs (`ctx.undoWith`); the last one sent wins, and the hub hands it back in `undo`. */
+  undoWith: { body: z.object({ run: RunId, undo: Json }), ws: 'uw' },
+  /**
+   * Replace the saved result of a finished run of one of this system's fns (`ctx.updateResult`): a choice made on its
+   * card changed what the run produced. The hub checks the value with the fn's result type, keeps it, and tells every
+   * chat showing the run to read it again. Only the system's own runs, and only finished (`done`) ones.
+   */
+  updateResult: { body: z.object({ run: RunId, result: Json }), response: z.object({ revision: z.number().int().min(1) }), ws: 'ur' },
+  /** Attach to the run's assistant message: a system attachment (its data checked by the hub too) or a link. */
+  attach: {
+    body: z.object({
+      run: RunId,
+      item: z.union([z.object({ attachment: QualifiedName, data: Json, title: z.string() }), z.object({ link: Link })]),
+    }),
+    ws: 'at',
+  },
+  /**
+   * Named type definitions another system declared, with every named type they reference (dependencies first), so a
+   * system can load and use them. Names the hub doesn't know, or `run`'s person (the system itself without a run) may
+   * not see, come back in `missing`.
+   */
+  types: { body: z.object({ names: z.array(QualifiedName).min(1), run: RunId.optional() }), response: TypeDefinitions, ws: 'ty' },
+  /**
+   * Widget pass: another system's fn as a kind's check sees it (`KindCheckCtx.fn`): its args, result and description,
+   * absent when the hub doesn't know it or the system may not see it.
+   */
+  fnShape: {
+    body: z.object({ name: QualifiedName }),
+    response: z.object({ fn: KindFnShape.optional() }),
+    ws: 'fsh',
+  },
+  /** Resources this instance serves changed under a watched root: the hub indexes them again and passes the change on. Changes to URIs another instance serves are ignored. */
+  resourcesChanged: { body: z.object({ changes: z.array(ResourceChange) }), ws: 'rc' },
+  /** The LLM forward behind `ctx.llm` and the aeye provider systems use. */
+  llm: { body: LlmForward, streamOut: LlmForwardChunk, ws: 'llm' },
+  /**
+   * Every other modality through the hub provider (embeddings, images, transcription, speech): one `ModelCall` each,
+   * budgeted and attributed to `run`. Nothing a system does reaches a provider any other way.
+   */
+  model: { body: ModelForward, response: ModelForwardResult, ws: 'mdl' },
+  /**
+   * An image call whose drafts stream back while it runs (`ctx.llm.image(input, { onDraft })`): each draft as a content
+   * ref, then the result. Recorded and budgeted like `model`.
+   */
+  modelImage: { body: ImageForwardRequest, streamOut: ImageForwardEvent, ws: 'mdi' },
+  /**
+   * What an image call would cost, on which model and provider, and how that model takes a mask, before anything is
+   * sent (`ctx.llm.estimateImage`): aeye's own priced estimate. No model is called and nothing is recorded or charged.
+   */
+  modelEstimate: { body: ImageForwardRequest, response: ImageEstimate, ws: 'mde' },
+  /** Resource access for `ctx.resources`, routed to whichever system serves the URI. */
+  resource: {
+    body: z.object({
+      uri: ResourceUri,
+      want: z.array(ReadWant),
+      run: RunId.optional(),
+      /** Only these sections' text (`ctx.resources.text(uri, sections)`). */
+      sections: z.array(SectionKey).min(1).optional(),
+    }),
+    response: ResourceRead,
+    ws: 'rs',
+  },
+  /** A resource's sections (`ctx.resources.sections`), as `run`'s person may read it. */
+  resourceSections: { body: z.object({ uri: ResourceUri, run: RunId.optional() }), response: z.array(Section), ws: 'rsc' },
+  /** A slice of stored content, read as `run`'s person (the system itself without a run). */
+  content: { body: z.object({ ref: ContentRef, offset: z.number().int().min(0), length: z.number().int().min(1), run: RunId.optional() }), response: z.object({ chunk: z.string() }), ws: 'ct' },
+  /** Upload content (base64 chunks); the last chunk returns the ref. */
+  upload: { body: z.object({ upload: z.string(), chunk: z.string(), last: z.boolean(), mime: z.string() }), response: z.object({ ref: ContentRef.optional() }), ws: 'up' },
+  /** A setting's value for the person one of this system's runs is for (`ctx.setting`): their own, else the first of their groups' that is set; absent when none is. */
+  setting: { body: z.object({ run: RunId, setting: QualifiedName }), response: z.object({ value: Json.optional() }), ws: 'st' },
+  /** Session state: the hub reads and writes only the fields the fn or action declared, matched by name and type. */
+  stateGet: { body: z.object({ owner: StateOwner }), response: z.object({ values: JsonObject, version: z.number().int() }), ws: 'sg' },
+  /** Refused with `conflict` if another write came in after `version` (the SDK retries). */
+  stateSet: {
+    body: z.object({ owner: StateOwner, patch: JsonObject, clear: z.array(z.string()), version: z.number().int().optional() }),
+    response: z.union([z.object({ version: z.number().int() }), z.object({ conflict: z.literal(true) })]),
+    ws: 'ss',
+  },
+  log: { body: LogLine, ws: 'lg' },
+  /** Refreshed credentials for a person's connection, or that it expired. */
+  connectionUpdate: { body: ConnectionUpdate, ws: 'cu' },
+  /** Build 9: how people connect to this instance now (an instance-scoped `connect` system), sent on start and on every config change. */
+  instanceConnect: { body: InstanceConnect, ws: 'ic' },
+  /** A running fn gives a fn of its system (one it added) to its run's person, with who else may use it. */
+  shareFn: { body: FnShare, ws: 'sh' },
+  /** Which of the named fns of its system a running fn's person may use now (the rest are left out). */
+  usableFns: { body: FnUsable, response: z.object({ fns: z.array(LocalName) }), ws: 'uf' },
+  /** Add a run of one of its own fns that waits for approval, with its preview (`ctx.propose`). */
+  propose: { body: ProposeRun, response: ProposedRun, ws: 'po' },
+  /** Ask the admin's decision model to choose between candidates (`ctx.decide`); `off` when none is set. */
+  decide: { body: DecideRequest, response: DecideAnswer, ws: 'de' },
+  /** Every paired instance of the asking system, with its config (secrets kept back) and its own types. */
+  fleet: { body: z.object({}), response: z.array(FleetInstance), ws: 'fl' },
+  /**
+   * Search fns and context in the hub's database (`ctx.searchFns`), as `run`'s person sees them (as the system
+   * itself without one: its own fns and what is public). How `get_input` and `get_query` find saved fns.
+   */
+  searchFns: { body: FnSearchQuery.extend({ run: RunId.optional() }), response: FnSearchPage, ws: 'sf' },
+  /** A page of a fn's examples, the most relevant to `query` first (`ctx.fnExamples`). */
+  fnExamples: { body: FnExamplesQuery, response: FnExamplesPage, ws: 'fx' },
+  /** Add, replace or remove examples of the system's own fn while running (`RunningSystem.examples`). */
+  examples: { body: FnExamplesPatch, response: z.object({ added: z.number().int().min(0), removed: z.number().int().min(0) }), ws: 'xp' },
+  /**
+   * The models the system may use, with the roles they fill, for its aeye (`ctx.ai()` / `hubAi()`). The hub
+   * answers calls outside runs too, charged to the system's own budget and limits, and records every one.
+   */
+  models: { body: z.object({}), response: z.array(HubModelInfo), ws: 'mo' },
+  /**
+   * An approved install run (`fs/install_system`, approver `admins`) asks for a one-time pairing token bound
+   * to its subject. Refused unless `run` is this system instance's running, approved run whose stored preview has an
+   * equal `subject`.
+   */
+  grantPairing: { body: PairingGrantRequest, response: PairingGrant, ws: 'gp' },
+  /**
+   * Tell the hub's admins something about this system that needs a person (`ctx.notifyAdmins`), e.g. a hosted
+   * system disabled after too many crashes. Each admin gets an inbox item that links to the system's page.
+   */
+  notifyAdmins: { body: AdminNotice, ws: 'na' },
+  /**
+   * Tell the person a run of this system is for something (`ctx.notify`): an inbox item and a push, to them only.
+   * Refused unless the run is this instance's and still acting.
+   */
+  notify: { body: z.object({ run: RunId, notice: SystemNotice }), ws: 'nf' },
+  /**
+   * Capability `runs` (owner-runs.ts): the fns of one of this system's kinds, with owner, title, version and payload, a
+   * page at a time (`ctx.runs.kindFns`).
+   */
+  kindFns: { body: KindFnsQuery, response: KindFnsPage, ws: 'kf' },
+  /**
+   * Capability `runs`: start a run of a fn of one of this system's kinds, as its owner, outside any run and chat
+   * (`ctx.runs.start`). Refused unless the owner can still use the hub, the system is live and the owner may run it.
+   */
+  startRun: { body: StartAsOwner, response: StartedRun, ws: 'sru' },
+  /** Capability `runs`: tell the owner of a fn of one of this system's kinds something (`ctx.runs.notify`), never anyone else. */
+  notifyOwner: { body: z.object({ fn: QualifiedName, notice: SystemNotice }), ws: 'nfo' },
+  /**
+   * A host reports what its supervisor refused on the machine for an instance it hosts (`HostRefusal`: a host
+   * outside `grants.network`, a path outside `grants.files`). Refused unless that instance's `host` is this one.
+   */
+  reportRefusal: { body: HostRefusal, ws: 'rx' },
+  // Build 8
+  /**
+   * Search the hub's resources for an `@` search the hub sent this system (`MentionResourceSearch.request`), as the
+   * person who is mentioning. Refused when the request is unknown, stale or another system's.
+   */
+  mentionResources: { body: MentionResourceSearch, response: MentionResourceHits, ws: 'mr' },
+  /** The data system (`data.ts`), as the run's person (`run`), or as the system outside a run. Capability `data`. */
+  records: { body: RecordQuery, response: RecordPage, ws: 'rq' },
+  record: { body: RecordGet, response: z.object({ record: DataRecord.optional() }), ws: 'rg' },
+  recordTable: { body: RecordTableQuery, response: ResultTable, ws: 'rtb' },
+  saveRecord: { body: RecordSave, response: DataRecord, ws: 'rsv' },
+  removeRecord: { body: RecordRemove, response: z.object({ removed: z.boolean() }), ws: 'rrm' },
+  /**
+   * Capability `vault`: entries' values for a run's person (theirs, a group's, else the shared one), or outside a run the
+   * shared values of the entries `grants.vault` names. A name outside the grant (and the run's fn's needs), an entry the
+   * person may not use, or a secret for a `host` not on its hosts is refused before anything is read, and recorded.
+   */
+  vaultRead: { body: VaultReadRequest, response: VaultReadAnswer, ws: 'vr' },
+  // System stores (`stores.ts`). All but `storeStatus` are for a store kept on the hub, and refused for any other.
+  /** Open the instance's store on the hub (its file is made the first time); answers once it is open. */
+  storeOpen: { body: z.object({}), response: z.object({ bytes: z.number().int().min(0) }), ws: 'sto' },
+  /**
+   * Run one compiled statement on the instance's store: alone (waiting for an open transaction to end), or inside its
+   * transaction when `lease` is given (which renews the lease). Refused: ATTACH, DETACH, load_extension, VACUUM,
+   * transaction statements, and pragmas outside a small allowed list.
+   */
+  storeRun: { body: StoreStatement, response: StoreResult, ws: 'stq' },
+  /** Begin a transaction on the store; the hub rolls it back when its lease lapses with no statement. */
+  storeBegin: { body: z.object({}), response: StoreLease, ws: 'stb' },
+  /** Commit the transaction `lease` holds on the instance's store. */
+  storeCommit: { body: z.object({ lease: StoreLeaseId }), ws: 'stc' },
+  /** Roll back the transaction `lease` holds on the instance's store. */
+  storeRollback: { body: z.object({ lease: StoreLeaseId }), ws: 'str' },
+  /** Copy the store aside (`VACUUM INTO`) before migrations run; the hub keeps the last few. */
+  storeSnapshot: { body: z.object({}), response: z.object({ snapshot: StoreSnapshotName }), ws: 'stn' },
+  /** Put a snapshot back in place of the store (a migration failed part-way). */
+  storeRestore: { body: z.object({ snapshot: StoreSnapshotName }), ws: 'stx' },
+  /** The instance's store state and migrations, whatever its placement: the hub holds calls until it says `ready`. */
+  storeStatus: { body: StoreStatusReport, ws: 'sts' },
+  // Moving a store (`stores.ts`): the system copies it, and these carry a SQLite copy to and from the hub. Each is
+  // refused unless the asking instance has that move going on now.
+  /** Make a whole copy of the store the hub keeps (`VACUUM INTO`) for a move from the hub: its size and sha-256. */
+  storeExport: { body: z.object({ move: StoreMoveId }), response: z.object({ bytes: z.number().int().min(0), hash: z.string().regex(/^[0-9a-f]{64}$/) }), ws: 'ste' },
+  /** A chunk of that copy, base64. */
+  storeDownload: { body: z.object({ move: StoreMoveId, offset: z.number().int().min(0), length: z.number().int().min(1).max(4_000_000) }), response: z.object({ chunk: z.string() }), ws: 'std' },
+  /** A chunk of the copy for a move to the hub, base64, at its offset. */
+  storeUpload: { body: z.object({ move: StoreMoveId, offset: z.number().int().min(0), chunk: z.string().max(6_000_000) }), ws: 'stu' },
+  /** The copy is all sent: the hub checks its size and sha-256 against these, and refuses it if they differ. */
+  storeUploadDone: { body: z.object({ move: StoreMoveId, bytes: z.number().int().min(0), hash: z.string().regex(/^[0-9a-f]{64}$/) }), ws: 'stud' },
+  /** How far the copy has got, for the admin's view of the move. */
+  storeMoveProgress: { body: z.object({ move: StoreMoveId, progress: StoreMoveProgress }), ws: 'stmp' },
+});
+
+/** What a system calls on the hub. */
+export const hubLinkSpec = spec({
+  endpoints: {
+    ...use(linkTel).group({
+      hello: { body: Hello, response: HelloReply, ws: 'hi' },
+      prove: { body: ChallengeAnswer, response: Welcome, ws: 'pr' },
+      /**
+       * While waiting for pairing: what the pairing page shows (description, instance, config type), so the admin can
+       * set config as they approve. Only the socket that started the pairing may send it.
+       */
+      pairingInfo: { body: PairingInfo, ws: 'pi' },
+    }),
+    ...linked,
+  },
+});
+export type HubLinkSpec = typeof hubLinkSpec;
+
+// ─── What the hub calls on a system ──────────────────────────────────────────
+
+/** What the hub calls on a system, served by the system over its own connection. */
+export const systemLinkSpec = spec({
+  endpoints: {
+    /** The pairing was approved: say hello again to get a challenge. */
+    paired: endpoint({ body: z.object({ pairing: PairingId }), ws: 'pd' }),
+    run: endpoint({ body: RunRequest, response: OutcomeWire, ws: 'run' }),
+    control: endpoint({ body: RunControl, response: ControlReply, ws: 'ctl' }),
+    /**
+     * Undo a finished run with the undo payload it registered. `run` is the run as it ran (who it was for); a fn of a
+     * kind also carries its kind and the fn's payload, since the kind's system undoes it.
+     */
+    undo: endpoint({
+      body: z.object({ run: RunInfo, fn: z.string(), kind: FnKindName, fnPayload: Json.optional(), payload: Json }),
+      response: UndoOutcome,
+      ws: 'un',
+    }),
+    /**
+     * Relay a handler call to the system whose run supplied the handler. `run` is that (calling) run and `key` the
+     * call key it made the call under, so concurrent calls supplying the same handler stay apart.
+     */
+    handler: endpoint({ body: z.object({ call: HandlerCallId, run: RunId, key: z.string(), handler: z.string(), args: Json }), response: HandlerAnswer, ws: 'hd' }),
+    /**
+     * About a child call this system made: the hub created its run (`update` absent), or the run changed. Lets
+     * `FnCall.run` resolve as soon as the child exists and `FnCall.watch` follow it.
+     */
+    child: endpoint({ body: z.object({ parent: RunId, key: z.string(), run: RunId, update: RunUpdate.optional() }), ws: 'ch' }),
+    /** Check a payload for one of this system's kinds: its problems, or, when there are none, what a fn of it takes and returns (`KindDescription`). */
+    check: endpoint({ body: z.object({ kind: z.string(), payload: Json }), response: z.object({ problems: z.array(z.string()), description: KindDescription.optional() }), ws: 'ck' }),
+    /** Dynamic context for a `/command` or a load. `session` is absent for a load outside a session. */
+    context: endpoint({ body: Asker.partial({ session: true }).extend({ name: z.string(), args: z.record(z.string(), z.string()) }), response: z.object({ text: z.string() }), ws: 'cx' }),
+    /** The resource roots this system serves. The hub asks when the system links and its manifest says it serves resources, and watches the roots marked `watch`. */
+    roots: endpoint({ response: z.array(ResourceRoot), ws: 'ro' }),
+    /** A page of the resources under a URI, continued with `cursor`. */
+    list: endpoint({ body: z.object({ uri: ResourceUri, cursor: z.string().optional() }), response: page(ResourceStat), ws: 'ls' }),
+    /** One resource's stat (name, type, version), absent when there is no such resource. */
+    stat: endpoint({ body: z.object({ uri: ResourceUri }), response: z.object({ stat: ResourceStat.optional() }), ws: 'sa' }),
+    /** Read a resource: the parts `want` names (text, bytes, links). Long text and bytes come back as content refs the hub fetches with `content`. */
+    read: endpoint({ body: z.object({ uri: ResourceUri, want: z.array(ReadWant) }), response: ResourceRead, ws: 'rd' }),
+    /** Cut a resource, at a version, into sections with one of this system's sectioners. */
+    sections: endpoint({ body: z.object({ sectioner: z.string(), uri: ResourceUri, version: z.string() }), response: z.array(Section), ws: 'sc' }),
+    /** Start or stop watching resources; while on, the system reports what changes with `resourcesChanged`. */
+    watch: endpoint({ body: z.object({ uris: z.array(ResourceUri), on: z.boolean() }), ws: 'wa' }),
+    /** A slice of content this system holds (a long read's text or bytes), base64. */
+    content: endpoint({ body: z.object({ ref: ContentRef, offset: z.number().int().min(0), length: z.number().int().min(1) }), response: z.object({ chunk: z.string() }), ws: 'ct' }),
+    /** Run one of this system's message hooks on a message a person sent in a chat; the blocks it returns go with the message. */
+    hook: endpoint({ body: z.object({ hook: z.string(), message: HookInput }), response: z.array(HookBlock), ws: 'hk' }),
+    /** `@` search. */
+    mentions: endpoint({
+      // build 8: `request` ties a resource search the system makes for these options to the person asking (`mentionResources`)
+      // optional until the hub lane mints one for every search; a system without one can't search resources for it
+      body: Asker.extend({ provider: z.string(), query: z.string(), request: MentionRequestId }),
+      response: z.array(MentionOption),
+      ws: 'mn',
+    }),
+    /** A mention's hover card, asked for when a person hovers it. */
+    mentionHover: endpoint({ body: Asker.extend({ provider: z.string(), target: Json }), response: z.object({ hover: MentionHover.optional() }), ws: 'mh' }),
+    /** A mention's text for the LLM, asked for when the message is sent. */
+    mentionText: endpoint({ body: Asker.extend({ provider: z.string(), target: Json }), response: z.object({ text: z.string() }), ws: 'mt' }),
+    event: endpoint({ body: SystemEvent, ws: 'ev' }),
+    /** Deliver a stored action. Replies with the result; the hub keeps it with the delivery. */
+    action: endpoint({ body: Asker.extend({ delivery: DeliveryId, action: z.string(), input: Json, run: RunId.optional() }), response: z.object({ result: Json }), ws: 'ac' }),
+    /** Deliver a form submission to the run waiting in `ctx.form()`. */
+    form: endpoint({ body: z.object({ delivery: DeliveryId, run: RunId, value: Json }), ws: 'fm' }),
+    /** Restart: the system shuts down and its process exits with the restart code, so whatever supervises it starts it again. */
+    restart: endpoint({ body: z.object({ reason: z.string() }), ws: 'rt' }),
+    /** Stop for a reason; the system runs `lifecycle.stopping` first, within `timeout`. */
+    stop: endpoint({ body: z.object({ reason: StopReason, timeout: Duration }), ws: 'sp' }),
+    /** The config changed (or was set for the first time). The system runs `lifecycle.configured`. */
+    configure: endpoint({ body: ConfigValue.extend({ previous: Json.optional() }), ws: 'cf' }),
+    /**
+     * The hub is about to copy the instance's data folder for an export: the system runs `lifecycle.exporting` (flush,
+     * checkpoint) within `timeout`, then answers with where its data folder is, so the hub copies the folder it uses.
+     */
+    export: endpoint({ body: z.object({ timeout: Duration }), response: z.object({ data: z.string() }), ws: 'ex' }),
+    // Build 4
+    /** Run a fn's validation hook (`FnDecl.validate`): its input before the run, its result after it succeeds. */
+    validate: endpoint({ body: ValidateRequest, response: ValidateAnswer, ws: 'vl' }),
+    /** What a run of a fn with `approval.preview` would do, asked before the person decides. */
+    preview: endpoint({ body: PreviewRequest, response: PreviewAnswer, ws: 'pv' }),
+    /** What a fn of one of the system's kinds would cost (`KindDecl.estimates`). */
+    estimate: endpoint({ body: KindEstimateRequest, response: KindEstimateAnswer, ws: 'es' }),
+    /** A chat call for one of the system's providers (manifest `providers`). */
+    providerChat: endpoint({ body: ProviderChat, streamOut: ProviderChunk, ws: 'pc' }),
+    providerEmbed: endpoint({ body: ProviderEmbed, response: ProviderEmbedResult, ws: 'pe' }),
+    /** A decision call for one of the system's providers' decision models (aeye's `decide`). */
+    providerDecide: endpoint({ body: ProviderDecide, response: ProviderDecideResult, ws: 'pdc' }),
+    /** Which of a provider's models it serves now (its aeye `listModels`); the hub offers only the declared ones. */
+    providerModels: endpoint({ body: ProviderModels, response: ProviderModelsResult, ws: 'pml' }),
+    /** Per-person systems (`connect`): where to send the person to connect (OAuth), then finish with what came back. */
+    connectStart: endpoint({ body: ConnectStart, response: z.object({ url: HttpUrl }), ws: 'cs' }),
+    connectFinish: endpoint({ body: ConnectFinish, response: ConnectResult, ws: 'cn' }),
+    /** The person disconnected: revoke the credentials at the provider where it can. */
+    disconnect: endpoint({ body: RunConnection.pick({ id: true, owner: true, credentials: true }), ws: 'dc' }),
+    // Build 8
+    /** Which sensitive files a run of a fn with `flags` would touch (`sensitivity.ts`), asked before the mode gate. */
+    flags: endpoint({ body: PreviewRequest, response: FlagsAnswer, ws: 'fg' }),
+    /** What an agent's call of a fn with `dynamicClaims` operates on (`claims.ts`), asked before the call becomes a run. */
+    claims: endpoint({ body: ClaimsRequest, response: ClaimsAnswer, ws: 'pcl' }),
+    /**
+     * Check a native fn's args before the policies and any approval (`FnDecl.check`): its implementation's `check(args,
+     * ctx)`, whose read-only calls are children of the queued run. Problems settle the run as invalid input.
+     */
+    checkArgs: endpoint({ body: ArgsCheckRequest, response: ArgsCheckAnswer, ws: 'cka' }),
+    // Moving a store (`stores.ts`). The copy runs in the system, which reaches its own file, an external database, and
+    // the hub's file over the link.
+    /**
+     * Whether the store could move to `to`: the target is reachable, empty, and can hold the store's vectors (pgvector,
+     * SQL Server 2025, each vector set within the engine's size). Problems in plain words; empty when it can.
+     */
+    storeProbe: endpoint({ body: z.object({ to: StoreOpen }), response: z.object({ problems: z.array(z.string()) }), ws: 'spb' }),
+    /**
+     * Close the store and copy it from `from` to `to`, reporting progress (`storeMoveProgress`). Answers once the copy
+     * is whole and checked; on a failure the copy is thrown away, the store opens on `from` again, and it is refused.
+     */
+    storeMove: endpoint({
+      body: z.object({ move: StoreMoveId, from: StoreOpen, to: StoreOpen }),
+      response: z.object({ tables: z.number().int().min(0), rows: z.number().int().min(0), bytes: z.number().int().min(0) }),
+      ws: 'smv',
+    }),
+    /**
+     * End a move: `switched` keeps the old copy with the system as a backup (when it was with the system) and opens
+     * the store on `to`; `aborted` throws the new copy away and opens it on `from` again.
+     */
+    storeMoveEnd: endpoint({
+      body: z.object({ move: StoreMoveId, outcome: z.enum(['switched', 'aborted']), from: StoreOpen, to: StoreOpen }),
+      response: z.object({ backups: z.array(z.object({ id: StoreBackupId, bytes: z.number().int().min(0) })) }),
+      ws: 'sme',
+    }),
+    /** Delete a store's files with the system: one backup, or the store itself (the instance is removed, "delete it"). */
+    storeDiscard: endpoint({ body: z.discriminatedUnion('what', [z.object({ what: z.literal('store') }), z.object({ what: z.literal('backup'), backup: StoreBackupId })]), ws: 'sdc' }),
+  },
+});
+export type SystemLinkSpec = typeof systemLinkSpec;
+
+/**
+ * The code a system answers `export` with when it could not get its data ready in time (its `lifecycle.exporting`
+ * failed or ran late). The hub refuses the export then, since a copy made meanwhile might not be whole.
+ */
+export const EXPORT_NOT_READY = 'EXPORT_NOT_READY';

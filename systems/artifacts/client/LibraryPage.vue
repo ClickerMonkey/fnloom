@@ -1,0 +1,401 @@
+<script setup lang="ts">
+/**
+ * The Artifacts page (`/s/artifacts/library`): the person's documents, diagrams, sheets, decks and pages, or the
+ * shared library (`?library=shared`), searched by the hub (`?q=`) and filtered by kind (`?kind=`), newest change first.
+ * `/s/artifacts/library/<id>` opens one: its source in an editor beside a live preview (stacked on a phone), drawn as
+ * it is typed (a deck as slides, a page in its sandboxed frame); a sheet as a grid whose cells are set one at a time
+ * (`artifacts/sheet_set`). Save keeps the source as a new version through `artifacts/rewrite` (the person's own run,
+ * so its check comes back and it can be undone); the exact look (Render), the versions with their changes and
+ * Restore, downloads, Share (a copy into the shared library) and, for a shared copy, Copy to mine. Widgets and sheet
+ * charts draw live here.
+ */
+import type { ResourceUri } from '@fnloom/core';
+import type { PageViewOf } from '@fnloom/sdk';
+import { computed, ref, watch } from 'vue';
+import { ARTIFACT_KINDS, type ArtifactKind, type ArtifactsContract, type CellInput, type CheckResult, type ExportFormat, type WidgetEmbed } from '../shared/index.ts';
+import ArtifactPreview from './ArtifactPreview.vue';
+import { checkLine, downloadsOf, kindLabel, Library, libraryHub, type LibraryScope, type Opened, type VersionRow } from './library.ts';
+
+const view = defineProps<PageViewOf<ArtifactsContract>>();
+const { Frame, Input, LoadState, Button, Icon, Badge, Banner, Image } = view.host.components;
+const library = new Library(libraryHub(view.host));
+const search = view.host.query.bind('q');
+const kindFilter = view.host.query.bind('kind');
+const scopeQuery = view.host.query.bind('library');
+const scope = computed<LibraryScope>(() => (scopeQuery.value === 'shared' ? 'shared' : 'mine'));
+const openId = computed(() => view.path[0]);
+
+// ─── The list ───
+const items = ref<readonly Opened[]>([]);
+const loading = ref(true);
+const loaded = ref(false);
+const problem = ref('');
+const KINDS: ReadonlyArray<{ value: ArtifactKind | ''; label: string }> = [
+  { value: '', label: 'All' }, { value: 'document', label: 'Documents' }, { value: 'diagram', label: 'Diagrams' }, { value: 'sheet', label: 'Sheets' },
+  { value: 'deck', label: 'Decks' }, { value: 'page', label: 'Pages' },
+];
+const SCOPES: ReadonlyArray<{ value: LibraryScope; label: string }> = [{ value: 'mine', label: 'Mine' }, { value: 'shared', label: 'Shared' }];
+const ICONS: Readonly<Record<ArtifactKind, string>> = { document: 'file', diagram: 'graph', sheet: 'grid', deck: 'image', page: 'globe' };
+
+/** The kind filter as a kind, or every kind. */
+function kindOf(value: string | undefined): ArtifactKind | '' {
+  return ARTIFACT_KINDS.find((kind) => kind === value) ?? '';
+}
+
+async function loadList(): Promise<void> {
+  loading.value = true;
+  try {
+    items.value = await library.list(search.value, kindOf(kindFilter.value), scope.value);
+    problem.value = '';
+    loaded.value = true;
+  } catch (error) {
+    problem.value = error instanceof Error ? error.message : 'Couldn\'t load your artifacts.';
+  } finally {
+    loading.value = false;
+  }
+}
+watch(() => [search.value, kindFilter.value, scopeQuery.value, openId.value] as const, () => { if (openId.value === undefined) { void loadList(); } }, { immediate: true });
+
+function when(at: number): string {
+  return new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+// ─── One artifact ───
+const opened = ref<Opened | undefined>(undefined);
+const draft = ref('');
+const version = ref(0);
+const check = ref<CheckResult | undefined>(undefined);
+const saving = ref(false);
+const saveProblem = ref('');
+const openProblem = ref('');
+const shown = ref('');
+let typing: ReturnType<typeof setTimeout> | undefined;
+const changed = computed(() => opened.value !== undefined && draft.value !== opened.value.value.source);
+/** A shared copy is read here; it changes only by its sharer sharing again. */
+const readOnly = computed(() => opened.value?.shared !== undefined);
+
+async function loadOne(id: string): Promise<void> {
+  openProblem.value = '';
+  try {
+    const got = await library.open(id);
+    if (got === undefined) { openProblem.value = 'This artifact is gone, or isn\'t yours.'; opened.value = undefined; return; }
+    opened.value = got;
+    draft.value = got.value.source;
+    shown.value = got.value.source;
+    version.value = got.version;
+    check.value = undefined;
+    versions.value = undefined;
+    picture.value = undefined;
+  } catch (error) {
+    openProblem.value = error instanceof Error ? error.message : 'Couldn\'t open the artifact.';
+  }
+}
+watch(openId, (id) => { if (id !== undefined) { void loadOne(id); } }, { immediate: true });
+// the preview follows the editor a moment after typing stops
+watch(draft, (text) => {
+  if (typing !== undefined) { clearTimeout(typing); }
+  typing = setTimeout(() => { shown.value = text; }, 300);
+});
+// the preview draws library images (`images:<id>`) as their current pictures
+const drawn = ref('');
+watch(shown, async (text) => {
+  drawn.value = text;
+  const resolved = await library.withImages(text).catch(() => text);
+  if (shown.value === text) { drawn.value = resolved; }
+}, { immediate: true });
+
+async function save(): Promise<void> {
+  const current = opened.value;
+  if (current === undefined || saving.value) { return; }
+  saving.value = true;
+  saveProblem.value = '';
+  try {
+    const saved = await library.save(current.id, draft.value, version.value);
+    if (!saved.ok) { saveProblem.value = saved.problem; return; }
+    version.value = saved.version;
+    check.value = saved.check;
+    opened.value = { ...current, version: saved.version, value: { ...current.value, source: draft.value } };
+    view.host.notify.ok('Saved', `${current.value.title}, version ${String(saved.version)}`);
+  } catch (error) {
+    saveProblem.value = error instanceof Error ? error.message : 'Couldn\'t save.';
+  } finally {
+    saving.value = false;
+  }
+}
+
+/** What a kind's source is written in. */
+const SOURCE_NAMES: Readonly<Record<ArtifactKind, string>> = { document: 'Markdown', diagram: 'Mermaid', sheet: 'JSON', deck: 'Markdown slides', page: 'HTML' };
+
+function back(): void { view.host.go({ page: 'library', path: [] }); }
+function openItem(id: string): void { view.host.go({ page: 'library', path: [id] }); }
+
+const widget = (embed: WidgetEmbed) => library.widget(embed);
+
+/** Set one cell of the open sheet; the problem when it didn't keep. */
+async function setCell(sheet: string, cell: string, input: CellInput | null): Promise<string | undefined> {
+  const current = opened.value;
+  if (current === undefined) { return 'Nothing is open.'; }
+  const saved = await library.setCell(current.id, sheet, cell, input, version.value);
+  if (!saved.ok) { return saved.problem; }
+  check.value = saved.check;
+  await loadOne(current.id);
+  check.value = saved.check;
+  return undefined;
+}
+
+// ─── Sharing ───
+const sharing = ref(false);
+async function share(): Promise<void> {
+  const current = opened.value;
+  if (current === undefined || sharing.value) { return; }
+  sharing.value = true;
+  try {
+    const shared = await library.share(current.id);
+    if (!shared.ok) { view.host.notify.error('Couldn\'t share', shared.problem); return; }
+    view.host.notify.ok(shared.updated ? 'Shared again' : 'Shared', `A copy of ${current.value.title} is in the shared library.`);
+  } finally {
+    sharing.value = false;
+  }
+}
+async function copyToMine(): Promise<void> {
+  const current = opened.value;
+  if (current === undefined || sharing.value) { return; }
+  sharing.value = true;
+  try {
+    const copied = await library.copy(current.id);
+    if (!copied.ok) { view.host.notify.error('Couldn\'t copy', copied.problem); return; }
+    view.host.notify.ok('Copied', `${current.value.title} is now in your artifacts.`);
+    view.host.go({ page: 'library', path: [copied.id] });
+  } finally {
+    sharing.value = false;
+  }
+}
+
+// ─── Downloads ───
+const downloading = ref<ExportFormat | ''>('');
+async function download(format: ExportFormat): Promise<void> {
+  const current = opened.value;
+  if (current === undefined || downloading.value !== '') { return; }
+  downloading.value = format;
+  try {
+    const file = await library.download(current.id, format);
+    const link = document.createElement('a');
+    link.href = file.url;
+    link.download = file.name;
+    link.click();
+  } catch (error) {
+    view.host.notify.error('Couldn\'t make the file', error instanceof Error ? error.message : undefined);
+  } finally {
+    downloading.value = '';
+  }
+}
+
+// ─── The exact look ───
+const picture = ref<ResourceUri | undefined>(undefined);
+const pictureBusy = ref(false);
+const pageShown = ref(1);
+const pages = ref(1);
+async function render(): Promise<void> {
+  const current = opened.value;
+  if (current === undefined) { return; }
+  pictureBusy.value = true;
+  try {
+    const drawn = await library.render(current.id, pageShown.value);
+    picture.value = drawn.uri;
+    pages.value = drawn.pages;
+  } catch (error) {
+    view.host.notify.error('Couldn\'t draw the page', error instanceof Error ? error.message : undefined);
+  } finally {
+    pictureBusy.value = false;
+  }
+}
+function turn(by: number): void {
+  pageShown.value = Math.min(Math.max(1, pageShown.value + by), pages.value);
+  void render();
+}
+
+// ─── Versions ───
+const versions = ref<readonly VersionRow[] | undefined>(undefined);
+const diffText = ref('');
+const diffOf = ref(0);
+async function showVersions(): Promise<void> {
+  const current = opened.value;
+  if (current === undefined) { return; }
+  if (versions.value !== undefined) { versions.value = undefined; return; }
+  try {
+    versions.value = await library.versions(current.id);
+  } catch (error) {
+    view.host.notify.error('Couldn\'t read the versions', error instanceof Error ? error.message : undefined);
+  }
+}
+async function showDiff(from: number): Promise<void> {
+  const current = opened.value;
+  if (current === undefined) { return; }
+  diffOf.value = from;
+  diffText.value = await library.diff(current.id, from).catch(() => 'The change could not be read.');
+}
+async function restore(from: number): Promise<void> {
+  const current = opened.value;
+  if (current === undefined) { return; }
+  const outcome = await library.revert(current.id, from);
+  if (!outcome.ok) { view.host.notify.error('Couldn\'t restore', outcome.problem); return; }
+  await loadOne(current.id);
+  view.host.notify.ok('Restored', `Version ${String(from)} is back as the newest version.`);
+}
+</script>
+
+<template>
+  <Frame v-if="openId === undefined" title="Artifacts" description="Your documents, diagrams, sheets, decks and pages, and what people shared. Open one to edit it beside a live preview, see its versions, download or share it." width="wide">
+    <div class="bar">
+      <Input v-model="search.value" type="search" icon="search" label="Search artifacts" placeholder="Search artifacts" hide-label clearable data-testid="artifacts-search" />
+      <div class="kinds" role="group" aria-label="Library">
+        <Button v-for="choice in SCOPES" :key="choice.value" size="sm" :variant="scope === choice.value ? 'secondary' : 'ghost'" :data-testid="`artifacts-library-${choice.value}`" @click="scopeQuery.value = choice.value === 'mine' ? '' : choice.value">{{ choice.label }}</Button>
+      </div>
+      <div class="kinds" role="group" aria-label="Kind">
+        <Button v-for="choice in KINDS" :key="choice.value" size="sm" :variant="(kindFilter.value ?? '') === choice.value ? 'secondary' : 'ghost'" :data-testid="`artifacts-kind-${choice.value || 'all'}`" @click="kindFilter.value = choice.value">{{ choice.label }}</Button>
+      </div>
+    </div>
+    <LoadState
+      :loading="loading && !loaded" :problem="problem" :ready="loaded" :empty="loaded && items.length === 0" empty-icon="file"
+      :empty-title="search.value.trim() !== '' ? 'No artifacts match' : scope === 'shared' ? 'Nothing shared yet' : 'No artifacts yet'"
+      :empty-body="search.value.trim() !== '' ? 'Try other words, or clear the search.' : scope === 'shared' ? 'Open one of your artifacts and Share it to put a copy here for everyone.' : 'Ask in a chat for a document, diagram, spreadsheet, slide deck or small web page to keep.'"
+      @retry="loadList()"
+    >
+      <ul class="list" :class="{ dim: loading }" data-testid="artifacts-list">
+        <li v-for="item in items" :key="item.id">
+          <button type="button" class="row" data-testid="artifact-row" :data-id="item.id" @click="openItem(item.id)">
+            <Icon :name="ICONS[item.value.kind]" :size="16" class="lead" />
+            <span class="main">
+              <span class="name">{{ item.value.title }}</span>
+              <span v-if="item.value.about !== ''" class="about">{{ item.value.about }}</span>
+            </span>
+            <span class="meta">
+              <Badge tone="neutral">{{ kindLabel(item.value.kind) }}</Badge>
+              <span v-if="item.value.errors > 0" class="errors">{{ item.value.errors }} {{ item.value.errors === 1 ? 'error' : 'errors' }}</span>
+              <span class="when">{{ when(item.updatedAt) }}</span>
+            </span>
+          </button>
+        </li>
+      </ul>
+    </LoadState>
+  </Frame>
+
+  <Frame v-else :title="opened?.value.title ?? 'Artifact'" :description="opened?.value.about" width="full" keep-title>
+    <Banner v-if="openProblem !== ''" tone="danger">{{ openProblem }}</Banner>
+    <template v-if="opened">
+      <div class="toolbar">
+        <Button size="sm" variant="ghost" icon="chevron-left" data-testid="artifact-back" @click="back">Artifacts</Button>
+        <Badge tone="neutral">{{ kindLabel(opened.value.kind) }}</Badge>
+        <span class="version" data-testid="artifact-version">version {{ version }}</span>
+        <Badge v-if="readOnly" tone="accent" data-testid="artifact-shared">Shared copy</Badge>
+        <span class="spacer" />
+        <Button v-if="!readOnly && opened.value.kind !== 'sheet'" size="sm" variant="primary" icon="check" :loading="saving" :disabled="!changed" data-testid="artifact-save" @click="save">Save</Button>
+        <Button v-if="readOnly" size="sm" variant="primary" icon="copy" :loading="sharing" data-testid="artifact-copy" @click="copyToMine">Copy to mine</Button>
+        <Button v-else size="sm" variant="ghost" icon="users" :loading="sharing" data-testid="artifact-share" @click="share">Share</Button>
+        <Button v-if="!readOnly" size="sm" variant="ghost" icon="clock" data-testid="artifact-versions" @click="showVersions">Versions</Button>
+        <Button size="sm" variant="ghost" icon="eye" :loading="pictureBusy" data-testid="artifact-render" @click="render">Exact look</Button>
+        <Button
+          v-for="choice in downloadsOf(opened.value.kind)" :key="choice.format" size="sm" variant="ghost" icon="download"
+          :loading="downloading === choice.format" :data-testid="`artifact-download-${choice.format}`" @click="download(choice.format)"
+        >
+          {{ choice.label }}
+        </Button>
+      </div>
+      <p v-if="saveProblem !== ''" class="failed" role="alert">{{ saveProblem }}</p>
+      <div v-if="check" class="check" :class="{ bad: check.errors > 0 }" data-testid="artifact-page-check">
+        {{ checkLine(check) }}
+        <ul v-if="check.problems.length > 0">
+          <li v-for="(item, index) in check.problems" :key="index"><span v-if="item.line !== undefined">Line {{ item.line }}: </span>{{ item.message }}</li>
+        </ul>
+      </div>
+      <div v-if="versions" class="versions" data-testid="artifact-version-list">
+        <ul>
+          <li v-for="row in versions" :key="row.version">
+            <span class="num">{{ row.version }}</span>
+            <span class="when">{{ when(row.at) }}</span>
+            <span class="change">{{ row.change }}</span>
+            <Button v-if="row.version !== version" size="sm" variant="ghost" @click="showDiff(row.version)">Changes since</Button>
+            <Button v-if="row.version !== version" size="sm" variant="ghost" icon="undo" @click="restore(row.version)">Restore</Button>
+          </li>
+        </ul>
+        <pre v-if="diffText !== ''" class="diff" :aria-label="`Changes since version ${String(diffOf)}`">{{ diffText }}</pre>
+      </div>
+      <section v-if="opened.value.kind === 'sheet'" class="grid-view" aria-label="Sheet">
+        <ArtifactPreview :id="opened.id" kind="sheet" :source="opened.value.source" :widget="widget" :set-cell="readOnly ? undefined : setCell" />
+      </section>
+      <div v-else class="split">
+        <label class="editor">
+          <span class="label">Source ({{ SOURCE_NAMES[opened.value.kind] }})</span>
+          <textarea v-model="draft" spellcheck="false" :readonly="readOnly" data-testid="artifact-source" @keydown.ctrl.s.prevent="save" @keydown.meta.s.prevent="save" />
+        </label>
+        <section class="live" aria-label="Preview">
+          <span class="label">Preview</span>
+          <div class="sheet">
+            <ArtifactPreview :id="opened.id" :kind="opened.value.kind" :source="drawn" :widget="widget" />
+          </div>
+        </section>
+      </div>
+      <section v-if="picture !== undefined" class="exact" aria-label="Exact look" data-testid="artifact-exact">
+        <div class="pager">
+          <Button size="sm" variant="ghost" icon="chevron-left" :disabled="pageShown <= 1" @click="turn(-1)">Earlier</Button>
+          <span>{{ opened.value.kind === 'deck' ? 'Slide' : 'Page' }} {{ pageShown }} of {{ pages }}</span>
+          <Button size="sm" variant="ghost" icon="chevron-right" :disabled="pageShown >= pages" @click="turn(1)">Later</Button>
+        </div>
+        <!-- the rendered page is a picture like any other: opened large with its actions (Add to chat, Mark up, …) -->
+        <Image
+          v-if="picture !== undefined" :src="picture" :uri="picture" where="artifact" size="full" mime="image/png"
+          :name="`${opened.value.title} ${opened.value.kind === 'deck' ? 'slide' : 'page'} ${pageShown}.png`" :alt="`${opened.value.title}, ${opened.value.kind === 'deck' ? 'slide' : 'page'} ${pageShown}`"
+        />
+      </section>
+    </template>
+  </Frame>
+</template>
+
+<style scoped>
+.bar { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; margin-bottom: var(--space-4); }
+.bar > :first-child { flex: 1 1 18rem; max-width: 520px; }
+.kinds { display: flex; gap: var(--space-1); }
+.list { display: grid; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); list-style: none; overflow: hidden; }
+.list.dim { opacity: 0.6; }
+.list > li + li { border-top: 1px solid var(--border); }
+.row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); width: 100%;
+  padding: var(--space-3) var(--space-4); border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.row:hover, .row:focus-visible { background: var(--surface-2); }
+.lead { color: var(--text-faint); }
+.main { display: grid; gap: 2px; min-width: 0; }
+.name { font-weight: var(--weight-medium); overflow-wrap: anywhere; }
+.about { color: var(--text-dim); font-size: var(--text-sm); }
+.meta { display: flex; align-items: center; gap: var(--space-2); color: var(--text-faint); font-size: var(--text-xs); }
+.errors { color: var(--danger); }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); }
+.spacer { flex: 1; }
+.version { color: var(--text-faint); font-size: var(--text-sm); }
+.failed { margin: 0 0 var(--space-2); color: var(--danger); }
+.check { margin-bottom: var(--space-3); color: var(--text-dim); font-size: var(--text-sm); }
+.check.bad { color: var(--danger); }
+.check ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
+.versions { margin-bottom: var(--space-3); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.versions ul { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.versions li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
+.versions .num { min-width: 2.5ch; font-weight: var(--weight-medium); }
+.versions .change { color: var(--text-faint); }
+.diff { max-height: 18rem; overflow: auto; margin: var(--space-2) 0 0; padding: var(--space-2); background: var(--surface-2); border-radius: var(--radius-sm); font: var(--text-xs) / 1.5 var(--font-mono, monospace); white-space: pre; }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-3); min-height: 60vh; }
+.editor, .live { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: var(--space-1); min-width: 0; }
+.label { color: var(--text-faint); font-size: var(--text-xs); }
+textarea {
+  width: 100%; min-height: 60vh; resize: vertical; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: var(--surface); color: var(--text); font: var(--text-sm) / 1.55 var(--font-mono, ui-monospace, monospace); tab-size: 2;
+}
+textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sheet { min-height: 60vh; max-height: 80vh; overflow: auto; padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+.grid-view { min-width: 0; }
+.exact { display: grid; gap: var(--space-2); margin-top: var(--space-4); }
+.pager { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
+@media (max-width: 760px) {
+  .split { grid-template-columns: minmax(0, 1fr); }
+  textarea, .sheet { min-height: 40vh; }
+}
+</style>

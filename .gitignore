@@ -1,0 +1,49 @@
+node_modules/
+*.log
+.DS_Store
+.types/
+dist/
+coverage/
+.harness/
+.env
+.env.local
+packages/web/e2e/shots/
+
+# UI test screenshots and their fixture ids
+ui-tests/shots/
+# the screenshot gallery (npm run gallery), with its staging and swap folders
+ui-tests/gallery*/
+.harness-test/
+# npm run live: pinned builds of the hub and web app, one folder per commit
+.live/
+
+# the marketing site: built output and preview shots
+site/dist/
+site/preview/
+.release/
+
+# hitl answers, reviews and pictures stay on this computer
+.hitl/
+
+# local agent and review state
+.claude/
+review/
+shots-archive/
+.harness*/
+
+# maintainers' notes and tools kept outside this repository (a checkout may hold copies; never commit them)
+docs/harness.md
+docs/plans/
+docs/research/
+docs/site/
+site/
+scripts/scenarios/
+scripts/live-people.ts
+scripts/vault-live.ts
+scripts/vault-live/
+scripts/context-live.ts
+scripts/compaction-live.ts
+scripts/schedule-live.ts
+scripts/prompt-render.ts
+scripts/prompt-memory.ts
+scripts/guidance-leaks.test.ts
