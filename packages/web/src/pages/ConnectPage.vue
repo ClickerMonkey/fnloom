@@ -189,7 +189,7 @@ const share = computed({
 </template>
 
 <style scoped>
-.connect { display: grid; gap: var(--space-4); min-width: 0; max-width: 72rem; container-type: inline-size; }
+.connect { display: grid; gap: var(--space-4); min-width: 0; container-type: inline-size; }
 /* the switches beside the settings and sharing where there is room; one column on a phone */
 .columns { display: grid; gap: var(--space-4); align-items: start; }
 .side { display: grid; gap: var(--space-4); align-items: start; }
