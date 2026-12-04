@@ -1,0 +1,174 @@
+/**
+ * The release's update flags, computed so nobody has to remember them (the plan's release discipline).
+ *
+ * - **Snapshots** (`snapshot()`): what a release is, as data: every table's columns and indexes, the data steps, the
+ *   schema epochs, the web API's endpoints and generation, the link protocols, and the setting names. Kept per release
+ *   in `release/snapshots/<version>.json`, committed, so the next release diffs against it.
+ * - **Flags** (`computeFlags()`): the diff against the previous release's snapshot, and the hand-written overrides in
+ *   `release/update/<version>.json`, give the manifest's `update` block: rolling or not and why, the front-end refresh,
+ *   the epochs, the new data steps (destructive ones listed), the link protocol range, removed settings. An override may
+ *   only make a flag stricter; one that loosens what was computed fails the release.
+ */
+import { readdirSync, readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  API_ACCEPTS, API_EPOCH, compareVersions, hubWebSpec, LINK_PROTOCOLS, RequiredAction, UpdateFlags, type DataStepHeader, type FrontendRefresh,
+} from '@fnloom/core';
+import { HUB_SETTINGS } from '@fnloom/hub';
+import { z } from 'zod';
+import { hubDataStepHeaders } from '../../packages/hub/src/store/data-steps.ts';
+import { HUB_SCHEMA } from '../../packages/hub/src/store/hub-meta.ts';
+import { TABLE_NAMES, tableIndexes, tableLayout } from '../../packages/hub/src/store/schema.ts';
+import { REPO } from './config.ts';
+
+/** What a release is, as data. */
+export const Snapshot = z.object({
+  format: z.literal(1),
+  version: z.string(),
+  schema: z.object({
+    epoch: z.number().int(), minReader: z.number().int(),
+    tables: z.record(z.string(), z.object({ columns: z.record(z.string(), z.string()), indexes: z.array(z.array(z.string())) })),
+  }),
+  steps: z.array(z.object({ id: z.string(), kind: z.enum(['expand', 'data', 'contract']), since: z.string(), destructive: z.object({ what: z.string(), probe: z.string().optional(), keepsCopy: z.string().optional() }).optional() })),
+  api: z.object({ epoch: z.number().int(), accepts: z.array(z.number().int()), endpoints: z.array(z.string()) }),
+  link: z.object({ min: z.number().int(), max: z.number().int() }),
+  settings: z.array(z.string()),
+});
+export type Snapshot = z.infer<typeof Snapshot>;
+
+/** The folders the release tooling keeps its files in. */
+export const RELEASE_DIRS = {
+  snapshots: join(REPO, 'release', 'snapshots'),
+  notes: join(REPO, 'release', 'notes'),
+  overrides: join(REPO, 'release', 'update'),
+} as const;
+
+/** This code's snapshot. */
+export function snapshot(version: string): Snapshot {
+  const tables = Object.fromEntries([...TABLE_NAMES].sort().map((name) => [name, {
+    columns: Object.fromEntries([...tableLayout(name)].sort(([a], [b]) => a.localeCompare(b))),
+    indexes: tableIndexes(name).map((columns) => [...columns]),
+  }]));
+  const steps = hubDataStepHeaders().map((header: DataStepHeader) => ({
+    id: header.id, kind: header.kind, since: header.since, ...(header.destructive === undefined ? {} : { destructive: header.destructive }),
+  }));
+  return {
+    format: 1, version,
+    schema: { epoch: HUB_SCHEMA.epoch, minReader: HUB_SCHEMA.minReader, tables },
+    steps,
+    api: { epoch: API_EPOCH, accepts: [...API_ACCEPTS], endpoints: Object.keys(hubWebSpec.endpoints).sort() },
+    link: { min: LINK_PROTOCOLS.min, max: LINK_PROTOCOLS.max },
+    settings: HUB_SETTINGS.describe().flatMap((field) => field.vars).sort(),
+  };
+}
+
+/** The snapshot of the newest release before `version` kept in the folder, if any. */
+export function previousSnapshot(version: string, dir: string = RELEASE_DIRS.snapshots): Snapshot | undefined {
+  if (!existsSync(dir)) return undefined;
+  const versions = readdirSync(dir).filter((name) => name.endsWith('.json')).map((name) => name.slice(0, -'.json'.length))
+    .filter((v) => /^\d+\.\d+\.\d+/.test(v) && compareVersions(v, version) < 0).sort(compareVersions);
+  const last = versions.at(-1);
+  return last === undefined ? undefined : Snapshot.parse(JSON.parse(readFileSync(join(dir, `${last}.json`), 'utf8')));
+}
+
+/** The oldest release snapshot kept: what a release can update from by default. */
+export function oldestSnapshot(dir: string = RELEASE_DIRS.snapshots): string | undefined {
+  if (!existsSync(dir)) return undefined;
+  return readdirSync(dir).filter((name) => name.endsWith('.json')).map((name) => name.slice(0, -'.json'.length)).filter((v) => /^\d+\.\d+\.\d+/.test(v)).sort(compareVersions)[0];
+}
+
+/** The hand-written overrides for a release (`release/update/<version>.json`): only ever stricter than computed. */
+export const Overrides = z.object({
+  fromAtLeast: z.string().optional(),
+  rolling: z.literal(false).optional(),
+  rollingWhy: z.string().optional(),
+  frontendRefresh: z.enum(['none', 'soft', 'required']).optional(),
+  actions: z.array(RequiredAction).default([]),
+  settings: z.object({ renamed: z.record(z.string(), z.string()).default({}) }).optional(),
+  /** A `data` step whose rewritten rows the older hub reads both ways (it stays rolling), with the reason. */
+  readsBoth: z.record(z.string(), z.string()).default({}),
+  because: z.string().optional(),
+});
+export type Overrides = z.infer<typeof Overrides>;
+
+const REFRESH: readonly FrontendRefresh[] = ['none', 'soft', 'required'];
+
+/** What `computeFlags` found besides the flags: problems that fail the release, and notes for the person releasing. */
+export interface FlagReport {
+  readonly update: UpdateFlags;
+  readonly problems: readonly string[];
+  readonly notes: readonly string[];
+}
+
+/**
+ * The manifest's `update` block from this release's snapshot, the previous one's and the overrides. A table column
+ * whose kind changed, a link protocol the previous release spoke that this one doesn't, or a new `data` step makes it
+ * not rolling; a removed web endpoint without a new API generation is a problem; an override that loosens a flag is a
+ * problem.
+ */
+export function computeFlags(current: Snapshot, previous: Snapshot | undefined, overrides: Overrides = Overrides.parse({}), options: { readonly fromAtLeast?: string; readonly nodeRange: string; readonly webChanged?: boolean } = { nodeRange: '>=22.21' }): FlagReport {
+  const problems: string[] = [];
+  const notes: string[] = [];
+  const why: string[] = [];
+  // the schema: a kind change on a table that may hold rows can't run beside the release before
+  for (const [table, now] of Object.entries(current.schema.tables)) {
+    const was = previous?.schema.tables[table];
+    if (was === undefined) continue;
+    for (const [column, kind] of Object.entries(now.columns)) {
+      const before = was.columns[column];
+      if (before !== undefined && before !== kind) why.push(`The ${table} table's ${column} changes from ${before} to ${kind}.`);
+    }
+    for (const column of Object.keys(was.columns)) if (!(column in now.columns)) notes.push(`${table}.${column} left the schema; its column and data stay (the migrator keeps retired columns).`);
+  }
+  // new data steps since the release before
+  const known = new Set(previous?.steps.map((step) => step.id) ?? []);
+  const added = current.steps.filter((step) => !known.has(step.id));
+  const destructive = added.filter((step) => step.kind === 'contract' || step.destructive !== undefined).map((step) => {
+    if (step.destructive === undefined) problems.push(`data step ${step.id} is a contract step but declares nothing it removes (destructive.what)`);
+    return { id: step.id, what: step.destructive?.what ?? step.id, backupRequired: true, ...(step.destructive?.probe === undefined ? {} : { probe: step.destructive.probe }), ...(step.destructive?.keepsCopy === undefined ? {} : { keepsCopy: step.destructive.keepsCopy }) };
+  });
+  for (const step of added) {
+    if (step.kind === 'data' && previous !== undefined && overrides.readsBoth[step.id] === undefined) why.push(`Data step ${step.id} rewrites stored rows the version before reads the old way.`);
+  }
+  // the web API: a removed endpoint needs a new generation (or an adapter that keeps it)
+  if (previous !== undefined) {
+    const removed = previous.api.endpoints.filter((name) => !current.api.endpoints.includes(name));
+    if (removed.length > 0 && current.api.epoch === previous.api.epoch) problems.push(`web endpoints removed without a new API_EPOCH (or an adapter): ${removed.join(', ')}`);
+  }
+  let refresh: FrontendRefresh = previous === undefined || options.webChanged === false ? 'none' : 'soft';
+  if (previous !== undefined && !current.api.accepts.includes(previous.api.epoch)) refresh = 'required';
+  // the link protocol: systems the release before spoke to must still connect
+  if (previous !== undefined && (previous.link.max < current.link.min)) why.push(`Systems built for link protocol ${String(previous.link.max)} can't connect to this version.`);
+  // the epochs only grow
+  if (previous !== undefined && current.schema.epoch < previous.schema.epoch) problems.push(`HUB_SCHEMA.epoch went down (${String(previous.schema.epoch)} → ${String(current.schema.epoch)})`);
+  // settings that left
+  const removedSettings = previous === undefined ? [] : previous.settings.filter((name) => !current.settings.includes(name) && !(name in (overrides.settings?.renamed ?? {})));
+
+  // overrides: only stricter
+  if (overrides.frontendRefresh !== undefined) {
+    if (REFRESH.indexOf(overrides.frontendRefresh) < REFRESH.indexOf(refresh)) problems.push(`release/update says frontendRefresh ${overrides.frontendRefresh}, looser than the computed ${refresh}`);
+    else refresh = overrides.frontendRefresh;
+  }
+  const rolling = why.length === 0 && overrides.rolling === undefined;
+  if (overrides.rolling === false && overrides.rollingWhy === undefined) problems.push('release/update makes it not rolling without rollingWhy (the reason people are shown)');
+  const fromAtLeast = overrides.fromAtLeast ?? options.fromAtLeast ?? current.version;
+  if (options.fromAtLeast !== undefined && overrides.fromAtLeast !== undefined && compareVersions(overrides.fromAtLeast, options.fromAtLeast) < 0) {
+    problems.push(`release/update says fromAtLeast ${overrides.fromAtLeast}, older than the oldest tested ${options.fromAtLeast}`);
+  }
+  const update = UpdateFlags.parse({
+    fromAtLeast,
+    rolling,
+    rollingWhy: rolling ? null : [...why, ...(overrides.rollingWhy === undefined ? [] : [overrides.rollingWhy])].join(' '),
+    frontendRefresh: refresh,
+    apiEpoch: current.api.epoch,
+    apiAccepts: current.api.accepts,
+    schema: { epoch: current.schema.epoch, readsFrom: previous?.schema.epoch ?? current.schema.epoch, minReader: current.schema.minReader },
+    destructive,
+    actions: overrides.actions,
+    systems: { protocol: current.link },
+    runtime: { nodeRange: options.nodeRange },
+    migrations: added.map((step) => ({ id: step.id, kind: step.kind })),
+    settings: { renamed: overrides.settings?.renamed ?? {}, removed: removedSettings },
+  });
+  return { update, problems, notes };
+}

@@ -81,6 +81,7 @@
     "live": "tsx scripts/live.ts",
     "e2e": "vitest run --project e2e",
     "test:browser": "vitest run --project browser",
+    "test:updates": "vitest run --project updates",
     "check": "tsx scripts/web-manifest.ts --check && tsx scripts/env-example.ts --check && tsx scripts/docs/authoring.ts --check && tsx scripts/docs/hub-surface.ts --check && tsx scripts/artifacts-fonts.ts --check && tsx scripts/no-enterprise.ts --check && npm run typecheck && tsx scripts/lint.ts && npm run coverage",
     "check:full": "npm run check && npm run test:live && npm run e2e",
     "context:sync": "ayepi-context docs/ayepi --prune",
@@ -99,6 +100,9 @@
     "test:stack": "tsx scripts/test-stack.ts",
     "release:pack": "npm run build && tsx scripts/release/pack.ts --skip-build",
     "release:version": "tsx scripts/release/version.ts",
+    "release:flags": "tsx scripts/release/manifest.ts --check",
+    "release:manifest": "tsx scripts/release/manifest.ts",
+    "release:sign": "tsx scripts/release/sign.ts sign",
     "desktop:install": "npm --prefix packages/desktop ci",
     "desktop:dev": "npm --prefix packages/desktop run dev --",
     "desktop:dist": "npm --prefix packages/desktop run dist --",

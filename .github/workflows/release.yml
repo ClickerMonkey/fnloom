@@ -9,6 +9,8 @@
 # - `publish` runs on a GitHub-hosted runner, because npm trusted publishing (OIDC: no token is stored anywhere) only
 #   accepts GitHub-hosted runners. It runs no repository code: it downloads the tarballs and publishes
 #   each one that isn't on npm at that version yet. npm adds provenance itself, since the repository is public.
+# - `manifest` (self-hosted, `release-sign` environment) writes and signs the update manifest and the channel index
+#   (scripts/release/manifest.ts, sign.ts) and attaches them to the release.
 # - `desktop-windows` and `desktop-linux` build the desktop app's installers on the self-hosted Windows runner (Linux
 #   in Docker containers there) and attach them to the tag's release. `desktop-macos` is the other GitHub-hosted job (macOS, an approved exception): it builds the
 #   Mac app, smoke-tests it and attaches it. No other job may use a GitHub-hosted runner.
@@ -124,6 +126,64 @@ jobs:
               execFileSync("npm", ["publish", tarball, "--access", "public"], { stdio: "inherit" });
             }
           '
+
+  # The release manifest (what installed hubs read to update: notes, update flags, artifact hashes) and the channel
+  # index, computed by scripts/release/manifest.ts from the packed tarballs, this release's snapshot against the last
+  # one (release/snapshots), release/notes/<version>.md and release/update/<version>.json, then signed (Ed25519) with
+  # the FNLOOM_RELEASE_KEY secret of the `release-sign` environment (the owner approves each run) and attached to the
+  # release. Self-hosted only. Until the secret is set the files are attached unsigned, with a warning; hubs only act on
+  # signed manifests.
+  manifest:
+    needs: pack
+    if: github.ref_type == 'tag'
+    runs-on: [self-hosted, Windows]
+    environment: release-sign
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarballs
+          path: .release
+      - name: The previous channel index
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          channel=$(node -p "require('./package.json').version.includes('-') ? 'beta' : 'stable'")
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern "$channel.json" --dir .release/previous 2>/dev/null || echo "::notice::no earlier $channel index: starting one"
+          echo "CHANNEL=$channel" >> "$GITHUB_ENV"
+      - name: Write the manifest and the channel index
+        shell: bash
+        run: npx tsx scripts/release/manifest.ts --out .release --index ".release/previous/$CHANNEL.json"
+      - name: Sign them
+        shell: bash
+        env:
+          FNLOOM_RELEASE_KEY: ${{ secrets.FNLOOM_RELEASE_KEY }}
+        run: |
+          if [ -z "$FNLOOM_RELEASE_KEY" ]; then
+            echo "::warning::FNLOOM_RELEASE_KEY is not set in the release-sign environment: the manifest is attached unsigned"
+          else
+            npx tsx scripts/release/sign.ts sign .release/manifest.json ".release/channels/$CHANNEL.json"
+          fi
+      - name: Attach to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp ".release/channels/$CHANNEL.json" ".release/$CHANNEL.json"
+          [ -f ".release/channels/$CHANNEL.json.sig" ] && cp ".release/channels/$CHANNEL.json.sig" ".release/$CHANNEL.json.sig"
+          files=".release/manifest.json .release/$CHANNEL.json .release/snapshot-$(node -p "require('./package.json').version").json"
+          for sig in .release/manifest.json.sig ".release/$CHANNEL.json.sig"; do [ -f "$sig" ] && files="$files $sig"; done
+          packages/desktop/scripts/attach-release.sh "$GITHUB_REF_NAME" $files
 
   # The desktop app's installers, attached to the GitHub release for the tag (and the files installed apps update
   # from: latest*.yml and the .blockmap files), one job per platform, since each platform builds its own installer.

@@ -1,7 +1,7 @@
 /**
  * `npm run release:version <x.y.z>`: set the version the harness is published as (the root `package.json` `version`,
- * and the root entries of `package-lock.json`), then say the commands that release it. Pushing the tag `v<x.y.z>`
- * runs `.github/workflows/release.yml`, which publishes it.
+ * the root entries of `package-lock.json`, the desktop app's and the SDK's `SDK_VERSION`), then say the commands that
+ * release it. Pushing the tag `v<x.y.z>` runs `.github/workflows/release.yml`, which publishes it.
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -35,5 +35,8 @@ if (existsSync(join(desktop, 'package.json'))) {
   setVersion(join(desktop, 'package.json'), 1);
   if (existsSync(join(desktop, 'package-lock.json'))) setVersion(join(desktop, 'package-lock.json'), 2);
 }
+// the SDK says its version in every system's hello and derives a built system's hub range from it
+const sdkVersion = join(REPO, 'packages', 'sdk', 'src', 'sdk-version.ts');
+writeFileSync(sdkVersion, readFileSync(sdkVersion, 'utf8').replace(/(export const SDK_VERSION = ')[^']*(';)/, `$1${version}$2`));
 console.info(`${releaseConfig().release.name}: ${before} -> ${version}`);
 console.info(`Release it: git commit -am "Release ${version}" && git tag v${version} && git push && git push origin v${version}`);
