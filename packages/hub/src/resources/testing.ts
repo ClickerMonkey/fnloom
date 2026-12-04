@@ -3,6 +3,9 @@
  * map of system resources, model-made forms that count their calls, a context graph and an indexer that keep what
  * they were told, and `resourcesRig`, which puts the real services together over them. Tests only.
  */
+import { memoryPubSub, memoryQueue, memoryStore } from '@ayepi/work';
+import { HubTasks } from '../workers/hub-tasks.ts';
+import { workersEnv } from '../workers/env.ts';
 import { deflateSync } from 'node:zlib';
 import { PeopleRules } from '../access/people.ts';
 import type { Presigner } from '@ayepi/files';
@@ -214,7 +217,12 @@ export async function resourcesRig(options: { pieceTokens?: number; maxRows?: nu
     FNLOOM_FETCH_REDIRECTS: 8, FNLOOM_FETCH_PRIVATE: false,
     FNLOOM_CONTEXT_METADATA_BATCH: 4, FNLOOM_CONTEXT_METADATA_INTERVAL: 60_000, FNLOOM_CONTEXT_SPLIT_MAX: 8, FNLOOM_CONTEXT_DUPLICATE_NEAREST: 10,
   } as const;
-  const forms = new StoreFormService({ store, content, raw, converters, models, log, clock, settings, onForms: (record) => { changed.push(record.uri); } });
+  // conversions go through the hub's worker tasks, as in the hub; with no pool they run here, as the hub falls back to
+  const tasks = new HubTasks({
+    ports: { queue: memoryQueue(), store: memoryStore(), pubsub: memoryPubSub() }, content: { put: (bytes, mime) => content.put(bytes, mime), bytes: () => Promise.reject(new Error('no content by hash in tests')) },
+    settings: { ...workersEnv.parse(), poll: 50 }, enabled: () => true, log, boot: 'test',
+  });
+  const forms = new StoreFormService({ store, content, raw, converters, models, log, clock, settings, tasks: () => tasks, onForms: (record) => { changed.push(record.uri); } });
   const reader = new FormReader({ store, content, forms, readChars: settings.FNLOOM_READ_CHARS, ...(options.sectionShape === undefined ? {} : { sectionShape: options.sectionShape }) });
   const library = new HubResourceLibrary({ store, content, forms: () => forms, fetcher, converters, indexer: () => indexer, bus, log, clock, settings, hubActor: HUB_ACTOR });
   const contexts: QualifiedName[] = [];

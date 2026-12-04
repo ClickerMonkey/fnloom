@@ -37,7 +37,7 @@ import { SystemGrantGuard } from './grants.ts';
 import { SystemLifecycle } from './lifecycle.ts';
 import { migrateApiServices } from './migrate-api.ts';
 import { migrateLegacyInstances } from './migrate.ts';
-import { contentBytes, HubPackages, type PackageContent } from './packages.ts';
+import { contentBytes, HubPackages, type PackageContent, type ZipWork } from './packages.ts';
 import { StoreAutoPairs } from './auto-pair.ts';
 import { PairingLimits, StorePairingService } from './pairing.ts';
 import { LinkGate } from './gate.ts';
@@ -99,6 +99,8 @@ export interface SystemsOptions {
   readonly vaultNeeds?: CatalogOptions['vaultNeeds'];
   /** The hub's runs, as a store move drains them (the execution module's, looked up when a move starts). */
   readonly runs?: () => MoveRuns | undefined;
+  /** Where package zips and data exports are packed and unpacked (worker tasks, looked up when used); here when absent. */
+  readonly zips?: () => ZipWork;
 }
 
 /** The link URL systems connect to, from the hub's public URL. */
@@ -142,6 +144,7 @@ export function buildSystems(options: SystemsOptions) {
   const router = new FleetRouter({ links: connections, resources, store, instances });
   const npmInstaller = new NodeInstaller({
     npm: settings.packaging.FNLOOM_NPM, maxBytes: settings.packaging.FNLOOM_PACKAGE_MAX, zips: { bytes: (hash) => contentBytes(options.content(), hash) },
+    ...(options.zips === undefined ? {} : { unzipper: options.zips }),
   });
   const installer = options.installer ?? npmInstaller;
   // the Postgres and SQL Server drivers, installed when a store is placed in one (the base package leaves them out)
@@ -204,7 +207,7 @@ export function buildSystems(options: SystemsOptions) {
 
   const packages = new HubPackages({
     content: options.content, supervisor, admin, instances, links: connections, config, exportTimeout: settings.link.FNLOOM_STOP_TIMEOUT, log, clock, storeBackups: () => storeBackups,
-    maxBytes: settings.packaging.FNLOOM_PACKAGE_MAX,
+    maxBytes: settings.packaging.FNLOOM_PACKAGE_MAX, ...(options.zips === undefined ? {} : { zips: options.zips }),
   });
 
   // where a socket comes from, by the admin's proxy setting, for the pairing limits and the socket caps

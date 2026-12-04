@@ -1,0 +1,162 @@
+/**
+ * The hub's worker tasks: pure functions from a little JSON and some bytes to a little JSON and some bytes, registered
+ * by name. The same function runs on a worker process (`worker-main.ts`) and, when no worker answers, in the hub
+ * (`hub-tasks.ts`), so a task never behaves differently for where it ran.
+ *
+ * - `hub/convert`: a resource's raw bytes to its converted version (`@aeye/resources`: PDF, Word, spreadsheets, HTML),
+ *   as the JSON the forms store keeps, with its kind, converter, length and tokens. `declined` when no converter takes it.
+ * - `hub/pdf-pictures`: the picture of each page of a scanned PDF (`pdf-pages.ts`), one blob per page that has one.
+ * - `hub/zip` and `hub/unzip`: system packages and data exports (`link/package/zip.ts`).
+ *
+ * A task that can't be done with its input (a damaged zip) throws `TaskRefused`: it is not tried again, and the caller
+ * gets the message, with the error's name (`ZipError`) so it can say what it always said.
+ */
+import { CONVERTED_VERSION_MIME, type ConvertedVersion, type Json } from '@fnloom/core';
+import { versionText } from '@aeye/resources/versions';
+import { z } from 'zod';
+import { HUB_INFO } from '../boot/info.ts';
+import { unzip, zip, ZipError } from '../link/package/zip.ts';
+import { RegistryConverters } from '../resources/converters.ts';
+import { pdfPictures } from '../resources/pdf-pages.ts';
+import { estimateTokens } from '../resources/rules.ts';
+import type { Blob } from './protocol.ts';
+
+/** The version every hub task has: the runtime's, so a worker runs a task only with the hub's own code. */
+export const TASK_VERSION = HUB_INFO.version;
+
+/** A task's output: a little JSON and its blobs. */
+export interface TaskOutput {
+  readonly output: Json;
+  readonly blobs: readonly Blob[];
+}
+
+/** One worker task. */
+export interface WorkerTaskDef {
+  readonly name: string;
+  run(input: unknown, blobs: readonly Uint8Array[], signal: AbortSignal): Promise<TaskOutput>;
+}
+
+/** The input can't be done (a damaged file): not tried again; `kind` is the error's name the caller can tell apart. */
+export class TaskRefused extends Error {
+  override readonly name = 'TaskRefused';
+  readonly kind: string;
+
+  constructor(message: string, kind: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+/** The single input blob a task takes, or a refusal. */
+function one(blobs: readonly Uint8Array[], task: string): Uint8Array {
+  const [blob] = blobs;
+  if (blob === undefined || blobs.length !== 1) throw new TaskRefused(`${task} takes one input, not ${blobs.length}`, 'BadInput');
+  return blob;
+}
+
+/** UTF-8 bytes of a text. */
+function utf8(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+/** Converters by rows kept per table, made once per process. */
+const converters = new Map<number, RegistryConverters>();
+function convertersFor(maxRows: number): RegistryConverters {
+  let made = converters.get(maxRows);
+  if (made === undefined) {
+    made = new RegistryConverters({ maxRows });
+    converters.set(maxRows, made);
+  }
+  return made;
+}
+
+/** `hub/convert`'s input (the raw bytes are its one blob). */
+export const ConvertInput = z.object({ type: z.string(), location: z.string(), name: z.string(), mime: z.string().optional(), maxRows: z.number().int().min(1) });
+export type ConvertInput = z.infer<typeof ConvertInput>;
+
+/** `hub/convert`'s output: what made it and how long it is (the version is the one blob), or that no converter took it. */
+export const ConvertOutput = z.union([
+  z.object({ declined: z.literal(true) }),
+  z.object({ kind: z.string(), converter: z.string(), chars: z.number().int().min(0), tokens: z.number().int().min(0) }),
+]);
+export type ConvertOutput = z.infer<typeof ConvertOutput>;
+
+/** The converted version as stored: its JSON, its text's length and its tokens. */
+export function convertedForm(version: ConvertedVersion, converter: string): { readonly output: ConvertOutput; readonly blob: Blob } {
+  const text = versionText(version);
+  return {
+    output: { kind: version.kind, converter, chars: text.length, tokens: estimateTokens(text) },
+    blob: { bytes: utf8(JSON.stringify(version)), mime: CONVERTED_VERSION_MIME },
+  };
+}
+
+const convertTask: WorkerTaskDef = {
+  name: 'hub/convert',
+  run: async (input, blobs) => {
+    const parsed = ConvertInput.parse(input);
+    const made = await convertersFor(parsed.maxRows).convert({
+      bytes: one(blobs, 'hub/convert'), type: parsed.type, location: parsed.location, name: parsed.name, ...(parsed.mime === undefined ? {} : { mime: parsed.mime }),
+    });
+    if (made === undefined) return { output: { declined: true }, blobs: [] };
+    const form = convertedForm(made.version, made.converter);
+    return { output: form.output, blobs: [form.blob] };
+  },
+};
+
+/** `hub/pdf-pictures`' output: the page count, and for each page its picture's blob and size, or null. */
+export const PicturesOutput = z.object({
+  pages: z.number().int().min(0),
+  images: z.array(z.object({ page: z.number().int().min(1), mime: z.enum(['image/jpeg', 'image/png']), width: z.number(), height: z.number(), blob: z.number().int().min(0) }).nullable()),
+});
+export type PicturesOutput = z.infer<typeof PicturesOutput>;
+
+const picturesTask: WorkerTaskDef = {
+  name: 'hub/pdf-pictures',
+  run: (_input, blobs) => {
+    const found = pdfPictures(one(blobs, 'hub/pdf-pictures'));
+    const out: Blob[] = [];
+    const images = found.images.map((image) => {
+      if (image === undefined) return null;
+      out.push({ bytes: image.bytes, mime: image.mime });
+      return { page: image.page, mime: image.mime, width: image.width, height: image.height, blob: out.length - 1 };
+    });
+    return Promise.resolve({ output: { pages: found.pages, images } satisfies PicturesOutput, blobs: out });
+  },
+};
+
+/** `hub/zip`'s input: each entry's path (its bytes are the blob at the same place). */
+export const ZipInput = z.object({ paths: z.array(z.string()) });
+
+const zipTask: WorkerTaskDef = {
+  name: 'hub/zip',
+  run: (input, blobs) => {
+    const { paths } = ZipInput.parse(input);
+    if (paths.length !== blobs.length) throw new TaskRefused(`hub/zip has ${paths.length} paths and ${blobs.length} files`, 'BadInput');
+    const bytes = zip(paths.map((path, i) => ({ path, bytes: blobs[i] ?? new Uint8Array() })));
+    return Promise.resolve({ output: {}, blobs: [{ bytes, mime: 'application/zip' }] });
+  },
+};
+
+/** `hub/unzip`'s input and output: the most it may unpack to; each entry's path (its bytes are the blob at the same place). */
+export const UnzipInput = z.object({ maxBytes: z.number().int().min(1) });
+export const UnzipOutput = z.object({ paths: z.array(z.string()) });
+
+const unzipTask: WorkerTaskDef = {
+  name: 'hub/unzip',
+  run: (input, blobs) => {
+    const { maxBytes } = UnzipInput.parse(input);
+    try {
+      const entries = unzip(one(blobs, 'hub/unzip'), maxBytes);
+      return Promise.resolve({ output: { paths: entries.map((entry) => entry.path) }, blobs: entries.map((entry) => ({ bytes: entry.bytes, mime: 'application/octet-stream' })) });
+    } catch (error) {
+      if (error instanceof ZipError) throw new TaskRefused(error.message, 'ZipError');
+      throw error;
+    }
+  },
+};
+
+/** Every hub task, by name. */
+export const HUB_TASKS: ReadonlyMap<string, WorkerTaskDef> = new Map([convertTask, picturesTask, zipTask, unzipTask].map((task) => [task.name, task]));
+
+/** A hub task's name. */
+export type HubTaskName = 'hub/convert' | 'hub/pdf-pictures' | 'hub/zip' | 'hub/unzip';

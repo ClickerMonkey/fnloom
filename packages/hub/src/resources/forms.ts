@@ -18,7 +18,7 @@ import { doWith, priorityDoer, type Doer } from '@ayepi/core/doer';
 import type { Logger } from '@ayepi/log';
 import { versionText } from '@aeye/resources/versions';
 import {
-  CONVERTED_VERSION_MIME, ConvertedVersion, isConvertedKind, messageOf, mimeOfName, sniffMime, UNKNOWN_MIME, type ContentRef, type FormKind, type FormOffer, type FormRecord, type MadeFormKind,
+  CONVERTED_VERSION_MIME, ConvertedKind, ConvertedVersion, isConvertedKind, messageOf, mimeOfName, sniffMime, UNKNOWN_MIME, type ContentRef, type FormKind, type FormOffer, type FormRecord, type MadeFormKind,
   type ResourceForms, type ResourceRecord, type ResourceUri,
 } from '@fnloom/core';
 import type { ContentStore } from '../api/index.ts';
@@ -28,6 +28,8 @@ import type { HubStore } from '../store/index.ts';
 import type { ResourcesEnv } from './env.ts';
 import type { Asking, Converters, FormModels, FormService } from './index.ts';
 import type { RawReader } from './raw.ts';
+import type { HubTasks } from '../workers/hub-tasks.ts';
+import { ConvertOutput, TASK_VERSION } from '../workers/tasks.ts';
 import { estimateTokens, familyOfStat, isHubUri, kindsOf, madeKindsFor, primaryOf, textOf } from './rules.ts';
 
 /** A resource record whose raw content is in the store. */
@@ -38,6 +40,12 @@ type Urgency = 'interactive' | 'background';
 
 /** The doer priority of each urgency. */
 const PRIORITY: Readonly<Record<Urgency, number>> = { interactive: 1, background: 0 };
+
+/** Who a conversion is for: its run's tags (so cancelling the run cancels it) and the run's signal. */
+interface ConvertFor {
+  readonly who?: Asking | undefined;
+  readonly signal?: AbortSignal | undefined;
+}
 
 /** How many declined conversions are remembered (raw hash and type), oldest forgotten first. */
 const DECLINED_KEPT = 5_000;
@@ -57,7 +65,12 @@ export interface StoreFormServiceOptions {
   readonly models: FormModels;
   readonly log: Logger;
   readonly clock: () => number;
-  readonly settings: Pick<ResourcesEnv, 'FNLOOM_IMPORT_MAX' | 'FNLOOM_FORM_CONCURRENCY'>;
+  readonly settings: Pick<ResourcesEnv, 'FNLOOM_IMPORT_MAX' | 'FNLOOM_FORM_CONCURRENCY'> & Partial<Pick<ResourcesEnv, 'FNLOOM_TABLE_ROWS'>>;
+  /**
+   * Where conversions run (`workers/`): on a worker, so a big file never holds the hub, or in the hub when none
+   * answers. Absent: with `converters`, in the hub (tests).
+   */
+  readonly tasks?: () => Pick<HubTasks, 'run'>;
   /** Told when a record's forms or primary form changed. */
   readonly onForms?: (record: ResourceRecord) => void;
 }
@@ -102,7 +115,7 @@ export class StoreFormService implements FormService {
   async forms(uri: ResourceUri, who: Asking): Promise<ResourceForms> {
     const record = await this.snapshot(uri, who);
     // cheap forms are made on first look
-    await this.#converted(record, 'interactive');
+    await this.#converted(record, 'interactive', { who });
     const forms = await this.#current(record);
     const updated = await this.#note(record, forms);
     const present = new Set(forms.map((form) => form.kind));
@@ -117,7 +130,7 @@ export class StoreFormService implements FormService {
 
   async ensure(uri: ResourceUri, kind: FormKind, who: Asking): Promise<FormRecord> {
     const record = await this.snapshot(uri, who);
-    const form = isConvertedKind(kind) ? await this.#converted(record, 'interactive') : await this.#made(record, kind, who);
+    const form = isConvertedKind(kind) ? await this.#converted(record, 'interactive', { who }) : await this.#made(record, kind, who);
     if (form?.kind !== kind) {
       const has = kindsOf(await this.#current(record));
       throw reject(404, 'NO_FORM', `${uri} has no ${kind} form${has.length === 0 ? '' : ` (it has ${has.join(', ')})`}`);
@@ -129,7 +142,7 @@ export class StoreFormService implements FormService {
   async primary(uri: ResourceUri, who: Asking, options: { make?: boolean; signal?: AbortSignal } = {}): Promise<PrimaryText> {
     const record = await this.snapshot(uri, who);
     const base = { stat: record.stat, links: record.links };
-    const converted = await this.#converted(record, options.make === true ? 'interactive' : 'background');
+    const converted = await this.#converted(record, options.make === true ? 'interactive' : 'background', { who, signal: options.signal });
     try {
       if (converted !== undefined) {
         const version = await this.version(converted);
@@ -186,7 +199,7 @@ export class StoreFormService implements FormService {
   }
 
   /** The current converted form of a snapshot, made now when there is none; undefined when its raw text is LLM-ready. */
-  async #converted(record: Snapshot, urgency: Urgency): Promise<FormRecord | undefined> {
+  async #converted(record: Snapshot, urgency: Urgency, purpose: ConvertFor = {}): Promise<FormRecord | undefined> {
     const type = this.#typeOf(record);
     const current = this.#o.converters.current(type);
     if (current.length === 0) { return undefined; }
@@ -197,23 +210,47 @@ export class StoreFormService implements FormService {
     if (this.#declined.has(declined)) { return undefined; }
     return this.#once(this.#converting, `${hash}:${type}`, urgency, async () => {
       const { content, store, clock, log } = this.#o;
-      let made: Awaited<ReturnType<Converters['convert']>>;
+      let made: { readonly kind: string; readonly converter: string; readonly json: Uint8Array; readonly chars: number; readonly tokens: number } | undefined;
       try {
-        made = await this.#o.converters.convert({ bytes: await this.#bytes(record.raw), type, location: record.uri, name: record.stat.name, mime: record.raw.mime });
+        made = await this.#convert(record, type, urgency, purpose);
       } catch (error) {
         log.warn('resources.convert.failed', { uri: record.uri, hash, type, error: messageOf(error) });
         made = undefined;
       }
       if (made === undefined) { this.#decline(declined); return undefined; }
-      const text = versionText(made.version);
       const form: FormRecord = {
-        hash, kind: made.version.kind, converter: made.converter, content: await content.put(utf8(JSON.stringify(made.version)), CONVERTED_VERSION_MIME),
-        chars: text.length, tokens: estimateTokens(text), createdAt: clock(),
+        hash, kind: ConvertedKind.parse(made.kind), converter: made.converter, content: await content.put(made.json, CONVERTED_VERSION_MIME),
+        chars: made.chars, tokens: made.tokens, createdAt: clock(),
       };
       await store.table('forms').put(form);
       log.info('resources.converted', { uri: record.uri, hash, kind: form.kind, converter: form.converter, chars: form.chars });
       return form;
     });
+  }
+
+  /**
+   * Convert a snapshot's raw bytes: as a worker task (`hub/convert`) when the hub has tasks, so a big file converts off
+   * the hub's loop, else with the converters here. Undefined when no converter takes it.
+   */
+  async #convert(record: Snapshot, type: string, urgency: Urgency, purpose: ConvertFor) {
+    const bytes = await this.#bytes(record.raw);
+    const tasks = this.#o.tasks?.();
+    if (tasks === undefined) {
+      const made = await this.#o.converters.convert({ bytes, type, location: record.uri, name: record.stat.name, mime: record.raw.mime });
+      if (made === undefined) return undefined;
+      const text = versionText(made.version);
+      return { kind: made.version.kind, converter: made.converter, json: utf8(JSON.stringify(made.version)), chars: text.length, tokens: estimateTokens(text) };
+    }
+    const maxRows = this.#o.settings.FNLOOM_TABLE_ROWS ?? 5_000;
+    const run = purpose.who?.run;
+    const done = await tasks.run('hub/convert', { type, location: record.uri, name: record.stat.name, mime: record.raw.mime, maxRows }, {
+      priority: urgency, bytes: [bytes], hashes: [record.raw.hash], key: `hub/convert:${TASK_VERSION}:${record.raw.hash}:${type}:${maxRows}`,
+      ...(run === undefined ? {} : { tags: [`run:${run}`] }), ...(purpose.signal === undefined ? {} : { signal: purpose.signal }),
+    });
+    const output = ConvertOutput.parse(done.output);
+    const [json] = done.blobs;
+    if ('declined' in output || json === undefined) return undefined;
+    return { ...output, json: json.bytes };
   }
 
   /** A model-made form of a snapshot, made now when there is none. */

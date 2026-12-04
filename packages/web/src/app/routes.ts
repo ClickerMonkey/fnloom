@@ -80,6 +80,8 @@ export const ROUTES = {
   adminVaultEntry: 'admin-vault-entry',
   llmCalls: 'llm-calls',
   modelCalls: 'model-calls',
+  /** Admin › Workers (`/admin/workers`): the hub's workers, the switch, the work queue and how responsive the hub is. */
+  adminWorkers: 'admin-workers',
   mcps: 'mcps',
   mcp: 'mcp',
   pair: 'pair',
@@ -292,6 +294,7 @@ export const links = {
   modelCalls: (query: RouteQuery<typeof ROUTES.modelCalls> = {}): RouteLocationRaw => ({ name: ROUTES.modelCalls, ...queryOf(ROUTES.modelCalls, query) }),
   /** The hub MCPs; `create: '1'` opens the new MCP dialog. */
   mcps: (query: RouteQuery<typeof ROUTES.mcps> = {}): RouteLocationRaw => ({ name: ROUTES.mcps, ...queryOf(ROUTES.mcps, query) }),
+  adminWorkers: (): RouteLocationRaw => ({ name: ROUTES.adminWorkers }),
   /** One hub MCP, on one of its tabs. */
   mcp: (id: HubMcpId, tab: McpTab = 'rules'): RouteLocationRaw => ({ name: ROUTES.mcp, params: tab === 'rules' ? { id } : { id, tab } }),
   /** The page a system's pairing QR code opens: approve it with its instance and config. */
@@ -418,6 +421,7 @@ export const routes: RouteRecordRaw[] = [
       { path: 'model-calls', name: ROUTES.modelCalls, component: () => import('../admin/views/ModelCallsView.vue'), meta: { title: 'Model calls' } },
       // one call by its address: the list with that call open
       { path: 'model-calls/:id', redirect: (to) => ({ name: ROUTES.modelCalls, query: { ...to.query, call: to.params['id'] } }) },
+      { path: 'workers', name: ROUTES.adminWorkers, component: () => import('../admin/views/WorkersView.vue'), meta: { title: 'Workers' } },
       { path: 'vault', name: ROUTES.adminVault, component: () => import('../admin/views/VaultView.vue'), meta: { title: 'Vault' } },
       { path: 'vault/:name', name: ROUTES.adminVaultEntry, component: () => import('../pages/VaultEntryPage.vue'), meta: { title: 'Vault' } },
       { path: 'mcps', name: ROUTES.mcps, component: () => import('../admin/views/McpsView.vue'), meta: { title: 'Hub MCP' } },

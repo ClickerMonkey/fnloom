@@ -227,13 +227,14 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     });
     /** Taking work: a hub asked to hold (a stop, or another hub taking over) claims no firings and leases nothing new. */
     const intake = {
-      hold: (): void => { jobs.hold(); hub.execution.intake.hold(); },
-      resume: (): void => { jobs.resume(); hub.execution.intake.resume(); },
-      held: (): boolean => jobs.held || hub.execution.intake.held(),
+      hold: (): void => { jobs.hold(); hub.execution.intake.hold(); hub.workers.intake.hold(); },
+      resume: (): void => { jobs.resume(); hub.execution.intake.resume(); hub.workers.intake.resume(); },
+      held: (): boolean => jobs.held || hub.execution.intake.held() || hub.workers.intake.held(),
       // a standby hub becomes the active one: it adopts runs from before hosts and runs restart recovery now
       activate: async (): Promise<void> => {
         hubHost.activate();
         jobs.resume();
+        hub.workers.intake.resume();
         await hub.execution.intake.activate();
         log.info('hub.activated', {});
       },

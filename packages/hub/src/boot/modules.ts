@@ -62,6 +62,8 @@ import { migrateWidgets } from '../tables/migrate.ts';
 import { dataStep, fnNamesStep, HUB_DATA_STEPS, runDataSteps } from '../store/data-steps.ts';
 import { connectionsModule } from '../connections/create.ts';
 import { fnsModule } from '../fns/create.ts';
+import { workersModule } from '../workers/create.ts';
+import { taskZips } from '../workers/zips.ts';
 
 /** What the production modules can be given instead of their defaults (tests, the e2e hub). */
 export interface ModuleSeams {
@@ -116,6 +118,8 @@ function systemsModules(seams: ModuleSeams): Pick<HubModules, 'catalog' | 'link'
           .filter((run) => run.system === ref.system && run.instance === ref.instance).map((run) => run.id),
         cancel: (run, by) => hub.execution.runs.cancel(run, by),
       }),
+      // package zips and data exports are packed and unpacked by the hub's workers (in the hub when none answers)
+      zips: () => taskZips(() => hub.workers.tasks),
     });
     builds.set(context, built);
     return built;
@@ -314,7 +318,9 @@ export const BUILD_8_MODULES = {
   data: dataModule,
   // the Vault (2026-12-01): named, typed values any fn can need, admins protect
   vault: vaultModule,
-} as const satisfies Pick<HubModules, 'data' | 'vault'>;
+  // the hub's heavy work on the launcher's workers, and the event loop's numbers (2026-12)
+  workers: workersModule,
+} as const satisfies Pick<HubModules, 'data' | 'vault' | 'workers'>;
 
 /** Build 5's modules: fns search, examples, facts, the chat fn mode, browser logs. */
 export const BUILD_5_MODULES = {

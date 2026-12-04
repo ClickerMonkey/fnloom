@@ -14,7 +14,8 @@ import type { ResourceUri } from '@fnloom/core';
 import type { ContentStore } from '../api/index.ts';
 import type { Snapshot } from './forms.ts';
 import type { Asking, FormModels, FormService, ImageAnswer, ImageQuestions } from './index.ts';
-import { pdfPictures } from './pdf-pages.ts';
+import { pagePictures } from './page-pictures.ts';
+import type { HubTasks } from '../workers/hub-tasks.ts';
 
 /** The most pages of a pdf one question looks at when it names no page. */
 export const PAGES_ASKED = 4;
@@ -132,6 +133,8 @@ export interface ImageQuestionsOptions {
   readonly forms: Pick<FormService, 'snapshot'>;
   readonly content: Pick<ContentStore, 'read'>;
   readonly models: Pick<FormModels, 'ask'>;
+  /** Where a scan's page pictures are made (`workers/`); absent: here. */
+  readonly tasks?: () => Pick<HubTasks, 'run'>;
 }
 
 /** Questions about images over the forms service and the `describe` role's vision model. */
@@ -155,7 +158,7 @@ export class HubImageQuestions implements ImageQuestions {
 
   /** A question about the pictures a pdf's pages are (a scan): one page, or each of the first few, asked in turn. */
   async #pages(record: Snapshot, question: string, who: Asking, signal: AbortSignal | undefined, page: number | undefined): Promise<ImageAnswer> {
-    const pictures = pdfPictures(await this.#o.content.read(record.raw, 0, record.raw.size));
+    const pictures = await pagePictures(record.raw, await this.#o.content.read(record.raw, 0, record.raw.size), this.#o.tasks?.(), signal);
     const name = record.stat.name;
     if (page !== undefined && pictures.images[page - 1] === undefined) {
       const why = page > pictures.pages ? `it has ${pictures.pages} page${pictures.pages === 1 ? '' : 's'}` : `page ${page} has no picture that can be read out of the file`;

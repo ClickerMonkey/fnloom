@@ -106,6 +106,7 @@ export * from './claims.ts';
 export * from './image-embeddings.ts';
 export * from './embedders.ts';
 export * from './zdr.ts';
+export * from './workers.ts';
 export * from './auto-pair.ts';
 export * from './web.ts';
 export * from './access.ts';

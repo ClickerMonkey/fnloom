@@ -21,7 +21,8 @@ import type { ContentStore } from '../api/index.ts';
 import type { Asking, ContentModel, FormService, MessageContent, ResourceReader } from './index.ts';
 import type { Snapshot } from './forms.ts';
 import { IMAGE_HEAD_BYTES, IMAGE_READ_FN, imageBlock, imageSize } from './images.ts';
-import { pdfPictures } from './pdf-pages.ts';
+import { pagePictures } from './page-pictures.ts';
+import type { HubTasks } from '../workers/hub-tasks.ts';
 import { familyOfStat } from './rules.ts';
 
 /** The largest raw content sent inline as a data URL (bigger media go as their text form). */
@@ -67,6 +68,8 @@ export interface FormMessageContentOptions {
    * image's block says how to ask about it, or that nobody can. Absent: none is.
    */
   readonly answersImages?: () => Promise<boolean>;
+  /** Where a scan's page pictures are made (`workers/`); absent: here. */
+  readonly tasks?: () => Pick<HubTasks, 'run'>;
 }
 
 /** Message content over the forms service. */
@@ -127,7 +130,7 @@ export class FormMessageContent implements MessageContent {
    */
   async #pictures(record: Snapshot, model: ContentModel, pages: readonly number[], total?: number): Promise<LlmContentPart[]> {
     const name = record.stat.name;
-    const pictures = pdfPictures(await this.#o.content.read(record.raw, 0, record.raw.size));
+    const pictures = await pagePictures(record.raw, await this.#o.content.read(record.raw, 0, record.raw.size), this.#o.tasks?.());
     const count = Math.max(total ?? 0, pictures.pages);
     const sees = model.capabilities.includes('vision');
     const answerable = !sees && await (this.#o.answersImages?.() ?? Promise.resolve(false)).catch(() => false);

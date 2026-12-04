@@ -18,6 +18,7 @@ import { HttpUrl, OutsideImages, OutsideImagesView } from './urls.ts';
 import { HttpsView } from './https.ts';
 import { CapabilitiesView, ExtensionView } from './capabilities.ts';
 import { ZdrSetting, ZdrView } from './zdr.ts';
+import { WorkersSetting, WorkersView } from './workers.ts';
 import { ReadWant, ResourceRead, ResourceRoot, ResourceStat, ResourceUri, ContentRef } from './resources.ts';
 import { ClientInfo, RunUpdate } from './run.ts';
 import { LlmFnSaved, LlmFnSpec, LlmFnTry, LlmFnTryArgs, RunTranscript } from './llm-fns.ts';
@@ -1001,6 +1002,16 @@ export const httpsSlice = mergeSpecs(
   }),
 );
 
+/** Workers (admins): the switch, the workers the launcher keeps, the work queue and how responsive the hub is. */
+export const workersSlice = spec({
+  endpoints: use(tel, hubAuth, adminOnly).group({
+    /** The Workers page: the switch, the connected workers, the queue and the event loop's numbers. */
+    workers: { body: z.object({}), response: WorkersView, ws: 'workers' },
+    /** Turn handing heavy work to workers on or off; off, the hub does it itself, as before. */
+    setWorkers: { body: WorkersSetting, response: WorkersView, ws: 'setWorkers' },
+  }),
+});
+
 /** Auto-pair secrets (admins): list them (no secret is ever shown) and revoke one. */
 export const autoPairSlice = spec({
   endpoints: use(tel, hubAuth, adminOnly).group({
@@ -1317,6 +1328,6 @@ export const hubWebSpec = mergeSpecs(
   explorerSlice,
   reviewSlice, graphSlice, injectionsSlice,
   identitySlice, versionsSlice, dataSlice, rowActionsSlice, exportSlice, llmFnsSlice, vaultSlice,
-  extensionsSlice,
+  extensionsSlice, workersSlice,
 );
 export type HubWebSpec = typeof hubWebSpec;

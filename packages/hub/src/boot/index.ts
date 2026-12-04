@@ -54,6 +54,7 @@ import type { McpServices } from '../mcp/index.ts';
 import type { MetricsServices } from '../metrics/index.ts';
 import type { ModelServices } from '../models/index.ts';
 import type { ResourceServices } from '../resources/index.ts';
+import type { WorkersServices } from '../workers/index.ts';
 import type { HubSettings } from './env.ts';
 
 /** A person's answer to a handler a run asked them for (`answer` in the web API). Implemented by the execution module. */
@@ -146,6 +147,8 @@ export interface HubServices {
   readonly data: DataService;
   /** The Vault: named, typed values any fn can need, admins protect, and the guard that masks secret values everywhere. */
   readonly vault: VaultService;
+  /** The hub's heavy work on worker processes, the admin's switch for it, and the event loop's numbers. */
+  readonly workers: WorkersServices;
 }
 
 /** The updown component names, in start order. The lifecycle is typed by them, so a misspelt name or dependency cannot compile. */
@@ -170,7 +173,7 @@ export interface StageHooks {
 }
 
 /** The modules other lanes build; boot builds the base services and the api module itself. */
-export type ModuleKey = 'catalog' | 'link' | 'execution' | 'chat' | 'index' | 'contextor' | 'resources' | 'mcp' | 'metrics' | 'models' | 'access' | 'connections' | 'fns' | 'data' | 'vault';
+export type ModuleKey = 'catalog' | 'link' | 'execution' | 'chat' | 'index' | 'contextor' | 'resources' | 'mcp' | 'metrics' | 'models' | 'access' | 'connections' | 'fns' | 'data' | 'vault' | 'workers';
 
 /** What building a module gives the hub. */
 export interface ModuleBuild<T> {

@@ -84,6 +84,8 @@ export interface RunService {
   systemWork(system: SystemName, instance: InstanceName): Promise<Run>;
   /** Settle a run with how it ended (its system's outcome, or the hub's for runs it holds itself). */
   settle(run: RunId, outcome: OutcomeWire): Promise<void>;
+  /** Be told each time a run settles on this hub (the workers module cancels a cancelled run's tasks); returns the stop. */
+  onSettled(listener: (run: Run, settled: RunSettled) => void): () => void;
   get(run: RunId): Promise<Run | undefined>;
   cancel(run: RunId, by: ActorId): Promise<{ accepted: boolean; reason?: string }>;
   /**

@@ -33,6 +33,7 @@ const SECTIONS = {
   'actor-settings': { label: 'Actor settings', icon: 'users', to: links.actorSettings(), routes: [ROUTES.actorSettings] },
   runs: { label: 'Runs', icon: 'play', to: links.runs(), routes: [ROUTES.runs] },
   'model-calls': { label: 'Model calls', icon: 'cpu', to: links.modelCalls(), routes: [ROUTES.modelCalls, ROUTES.llmCalls] },
+  workers: { label: 'Workers', icon: 'cpu', to: links.adminWorkers(), routes: [ROUTES.adminWorkers] },
   mcps: { label: 'Hub MCP', icon: 'link', to: links.mcps(), routes: [ROUTES.mcps, ROUTES.mcp] },
   vault: { label: 'Vault', icon: 'key', to: links.adminVault(), routes: [ROUTES.adminVault, ROUTES.adminVaultEntry] },
 } as const satisfies Record<AdminSection, { label: string; icon: IconName; to: RouteLocationRaw; routes: readonly RouteName[] }>;
@@ -92,7 +93,7 @@ const GROUPS = [
   { id: 'models', label: 'Models', icon: 'sparkles', sections: ['models', 'limits'] },
   { id: 'people', label: 'People', icon: 'users', sections: ['people'] },
   { id: 'rules', label: 'Rules', icon: 'shield', sections: ['policies', 'actor-settings', 'vault'] },
-  { id: 'activity', label: 'Activity', icon: 'play', sections: ['runs', 'model-calls'] },
+  { id: 'activity', label: 'Activity', icon: 'play', sections: ['runs', 'model-calls', 'workers'] },
   { id: 'mcps', label: 'Hub MCP', icon: 'link', sections: ['mcps'] },
 ] as const satisfies readonly { id: string; label: string; icon: IconName; sections: readonly [AdminSection, ...AdminSection[]] }[];
 

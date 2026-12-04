@@ -13,7 +13,7 @@ import { fakeCaller } from '../../test/fakes.ts';
 import { approval, fakeSender, llmCall, run, T0 } from '../../chat/test/fakes.ts';
 import type { McpProbe, ProbeResult } from '../probe.ts';
 import type { SystemLogEvents } from '../api.ts';
-import { BudgetView, LlmSummary, OutputLine, ModelInfo, SettingView, SEARCH_DECISION_DEFAULT, StoreMove, StoreView, SUGGEST_DECISION_DEFAULT, SuggestDecision, type EmbedderView, type ImageEmbeddingView } from '@fnloom/core';
+import { BudgetView, LlmSummary, OutputLine, ModelInfo, SettingView, SEARCH_DECISION_DEFAULT, StoreMove, StoreView, SUGGEST_DECISION_DEFAULT, SuggestDecision, type EmbedderView, type ImageEmbeddingView, type WorkersView } from '@fnloom/core';
 
 /** The index's embedders, as a hub with the EmbeddingGemma service connected reads them. */
 export const EMBEDDER_VIEW: EmbedderView = {
@@ -184,6 +184,21 @@ export function fakeInjections(): InjectionView[] {
 }
 
 /** The fake admin callers. */
+/** The Workers page: the switch on, two local workers (one busy), a hold of the loop while converting a sheet. */
+export function workersView(over: Partial<WorkersView> = {}): WorkersView {
+  const window = { p50: 4, p99: 12, max: 2_100, from: T0, ms: 60_000 };
+  return {
+    value: { enabled: true }, mode: 'auto', local: 2,
+    workers: [
+      { id: 'local-1', placement: 'local', pid: 101, version: '0.9.0', current: true, state: 'busy', task: 'hub/convert', done: 3, failed: 0, memoryMb: 180, connectedAt: T0, lastSeenAt: T0 },
+      { id: 'local-2', placement: 'local', pid: 102, version: '0.9.0', current: true, state: 'idle', done: 5, failed: 1, memoryMb: 120, connectedAt: T0, lastSeenAt: T0 },
+    ],
+    tasks: { queued: 1, running: 1, onWorkers: 8, inHub: 2, failed: 1, cancelled: 0, retried: 1, refused: 0 },
+    loop: { minute: window, hour: window, held: [{ at: T0, ms: 2_100, during: ['hub/convert'] }], threshold: 100 },
+    ...over,
+  };
+}
+
 export function fakeAdminApi() {
   return {
     systems: fakeCaller<'systems'>(() => Promise.resolve([systemView(), systemView({ name: 'notes', status: 'needs-config', needsConfig: true, config: undefined })])),
@@ -253,6 +268,8 @@ export function fakeAdminApi() {
     setAutoClassifier: fakeCaller<'setAutoClassifier'>((value) => Promise.resolve({ value: AutoClassifier.parse(value) })),
     zdr: fakeCaller<'zdr'>(() => Promise.resolve({ value: { required: false }, problems: [] })),
     setZdr: fakeCaller<'setZdr'>((value) => Promise.resolve({ value, problems: [] })),
+    workers: fakeCaller<'workers'>(() => Promise.resolve(workersView())),
+    setWorkers: fakeCaller<'setWorkers'>((value) => Promise.resolve(workersView({ value }))),
     imageEmbedding: fakeCaller<'imageEmbedding'>(() => Promise.resolve(IMAGE_VIEW)),
     setImageEmbedding: fakeCaller<'setImageEmbedding'>((value) => Promise.resolve({ ...IMAGE_VIEW, value })),
     embedder: fakeCaller<'embedder'>(() => Promise.resolve(EMBEDDER_VIEW)),

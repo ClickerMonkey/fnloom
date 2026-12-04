@@ -17,6 +17,8 @@ import type { Scope } from './db.ts';
 import { SQLITE_SQL } from './sqlite-sql.ts';
 import { StoreError } from './errors.ts';
 import { WITHIN_CHUNK, type IndexWhere, type VectorIndex } from './index.ts';
+import { during } from '../metrics/loop.ts';
+import type { VectorReader } from './vector-thread.ts';
 
 /**
  * sqlite-vec's ceiling on a KNN's k (`SQLITE_VEC_VEC0_K_MAX`): a larger k is an error ("k value in knn query too large"),
@@ -25,6 +27,7 @@ import { WITHIN_CHUNK, type IndexWhere, type VectorIndex } from './index.ts';
 export const KNN_K_MAX = 4096;
 
 const Nearest = z.object({ kind: IndexedKind, key: z.string(), distance: z.number() });
+const Listed = z.object({ id: z.string() });
 
 /** The `vec0` table of an embedder: readable, and unique even when two names slug the same. */
 export function vectorTable(embedder: string): string {
@@ -129,11 +132,30 @@ export class SqliteVectorIndex implements VectorIndex {
   readonly #scope: Scope;
   readonly #dimensions: Map<string, number>;
   readonly #log: Logger;
+  /** Where searches run off the hub's loop (a file database); absent: on the hub's connection. */
+  readonly #reader: VectorReader | undefined;
 
-  constructor(scope: Scope, dimensions: Map<string, number>, log: Logger) {
+  constructor(scope: Scope, dimensions: Map<string, number>, log: Logger, reader?: VectorReader) {
     this.#scope = scope;
     this.#dimensions = dimensions;
     this.#log = log;
+    this.#reader = reader;
+  }
+
+  /**
+   * A search query's rows: on the reader's thread when there is one and this isn't a transaction (the thread sees only
+   * what is committed), else on the hub's connection. A thread that couldn't start sends the query back here.
+   */
+  async #rows(query: RawBuilder<unknown>): Promise<unknown[]> {
+    const reader = this.#reader;
+    if (reader?.working() === true && !this.#scope.inTransaction) {
+      try {
+        return await reader.all(query.compile(this.#scope.db));
+      } catch (error) {
+        if (reader.working()) throw error;
+      }
+    }
+    return during('vector search', async () => (await query.execute(this.#scope.db)).rows);
   }
 
   async ensure(embedder: QualifiedName, dimensions: number): Promise<boolean> {
@@ -189,20 +211,20 @@ export class SqliteVectorIndex implements VectorIndex {
       // and a vec0 `id in` outside a KNN scans the whole table. So the listed items are measured directly, each looked
       // up by id (`cross join` keeps the list first, so every row is a point lookup); an id with no vector finds none.
       // Excluded keys are the same: applied after the KNN's k, so it asks for that many more and the outer query drops them.
-      const result = ids === undefined
-        ? await sql`
+      const rowsFound = ids === undefined
+        ? await this.#rows(sql`
           select kind, key, distance from (
             select kind, key, distance from ${sql.table(table)}
             where embedding match ${vectorBlob(vector)} and k = ${Math.min(k + excludeKeys.length, KNN_K_MAX)} ${byKind} ${byPrefix}
           ) where true ${byExclude('key')}
-          order by distance limit ${k}`.execute(this.#scope.db)
-        : await sql`
+          order by distance limit ${k}`)
+        : await this.#rows(sql`
           with listed(id) as (values ${sql.join(ids.map((id) => sql`(${id})`))})
           select v.kind, v.key, vec_distance_cosine(v.embedding, ${vectorBlob(vector)}) as distance
           from listed cross join ${sql.table(table)} as v on v.id = listed.id
           where true ${byKind} ${byExclude('v.key')}
-          order by distance limit ${k}`.execute(this.#scope.db);
-      const rows = result.rows.map((row) => Nearest.parse(row));
+          order by distance limit ${k}`);
+      const rows = rowsFound.map((row) => Nearest.parse(row));
       // the range is checked here for listed ids (a range on the vec0 table fails, see below)
       return ids === undefined || range === undefined ? rows : rows.filter((row) => row.key >= range.from && (range.below === undefined || row.key < range.below));
     };
@@ -211,7 +233,7 @@ export class SqliteVectorIndex implements VectorIndex {
     // a plain query (which can) and measures those directly, like `within`.
     const listed = within !== undefined ? within.map((item) => compositeKey(item.kind, item.key))
       : range === undefined ? undefined
-      : (await sql<{ id: string }>`select id from ${sql.table(table)} where key >= ${range.from} ${range.below === undefined ? sql`` : sql`and key < ${range.below}`} ${byKind}`.execute(this.#scope.db)).rows.map((row) => row.id);
+      : (await this.#rows(sql`select id from ${sql.table(table)} where key >= ${range.from} ${range.below === undefined ? sql`` : sql`and key < ${range.below}`} ${byKind}`)).map((row) => Listed.parse(row).id);
     if (listed?.length === 0) return [];
     // a long list is searched in pieces; each piece's nearest are the database's, the best of them are kept
     const found = listed === undefined

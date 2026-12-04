@@ -43,6 +43,7 @@ import { embedderPlugin } from './embedders.ts';
 import { outsideImagesPlugin } from './outside-images.ts';
 import { compactionPlugin } from './compaction.ts';
 import { httpsPlugin } from './https.ts';
+import { workersPlugin } from './workers.ts';
 import { llmFnsPlugin } from './llm-fns.ts';
 import { vaultPlugin } from './vault.ts';
 import { versionsPlugin } from './versions.ts';
@@ -141,6 +142,7 @@ export function webPlugins(hub: HubServices, options: WebPluginOptions): readonl
     compactionPlugin(hub, systems),
     extensionsPlugin(hub, auth, options.extensions ?? (() => [])),
     httpsPlugin(hub, systems),
+    workersPlugin(hub, systems),
     versionsPlugin(auth, reads),
     llmFnsPlugin(hub, auth),
     vaultPlugin(hub, auth),

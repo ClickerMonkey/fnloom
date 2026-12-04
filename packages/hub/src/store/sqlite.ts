@@ -21,6 +21,7 @@ import type { StoreFactory, StoreOptions } from './index.ts';
 import { PORT_PREFIX, type RawPorts, ScopedPorts } from './ports.ts';
 import { SqliteTextIndex, createTextTables } from './text.ts';
 import { SqliteVectorIndex, createVectorTables } from './vectors.ts';
+import { VectorReader } from './vector-thread.ts';
 
 export { SQLITE_SQL };
 
@@ -55,10 +56,12 @@ export function connectSqlite(options: StoreOptions): StoreConnection {
   const named = new Map<string, SqliteQueue>();
   /** Each embedder's table size, as made in the database (grows as `vectors.ensure` makes tables). */
   const dimensions = new Map(Object.entries(options.dimensions ?? {}));
+  // vector searches on a database file run on a read-only connection in a thread of their own (FNLOOM_VECTOR_THREAD)
+  const reader = onDisk && tuning.FNLOOM_VECTOR_THREAD ? new VectorReader({ file: options.file, log, busy: tuning.FNLOOM_DB_BUSY_TIMEOUT }) : undefined;
   return {
     root: rootScope,
     text: (scope) => new SqliteTextIndex(scope),
-    vectors: (scope) => new SqliteVectorIndex(scope, dimensions, log),
+    vectors: (scope) => new SqliteVectorIndex(scope, dimensions, log, reader),
     ports: (scope) => new ScopedPorts(raw, scope, named),
     migrateIndexes: async (scope) => {
       await createTextTables(scope);
@@ -74,6 +77,7 @@ export function connectSqlite(options: StoreOptions): StoreConnection {
       },
     } : {}),
     close: async () => {
+      await reader?.close();
       raw.pubsub.close();
       raw.bus?.close();
       await root.destroy();
