@@ -31,13 +31,15 @@ export interface Recorded {
   telemetry?: Telemetry;
   /** What `hub/test_note` kept, and for whom. */
   readonly notes: Array<{ readonly text: string; readonly user: ActorId }>;
+  /** Each key the key sign-in was asked about: the endpoint and the address. */
+  readonly keys: Array<{ readonly endpoint: string; readonly from?: string | undefined }>;
   storeOpened: number;
   settings?: object;
 }
 
 /** A fresh record. */
 export function recorded(): Recorded {
-  return { stages: [], audit: [], modelCalls: [], logs: [], jobs: [], notes: [], storeOpened: 0 };
+  return { stages: [], audit: [], modelCalls: [], logs: [], jobs: [], notes: [], keys: [], storeOpened: 0 };
 }
 
 /**
@@ -122,6 +124,16 @@ export function testExtension(publicKey: string, record: Recorded, options: { re
     })],
     // a default model for one person
     modelDefaults: [() => ({ name: 'test-default', choose: ({ actor }) => (actor === 'act_defaulted' ? { model: 'defaulted-model' } : undefined) })],
+    // a key sign-in: tst_good signs in as the first admin, scoped to two endpoints; anything else is refused
+    keySignIns: [({ hub }) => ({
+      name: 'test-keys', prefix: 'tst_', capability: 'audit.export',
+      verify: async (key, request) => {
+        record.keys.push({ endpoint: request.endpoint, from: request.from });
+        if (key !== 'tst_good') return undefined;
+        const admin = (await hub.store.table('actors').find({ where: { kind: 'user' }, limit: 1 })).items[0];
+        return admin?.kind === 'user' ? { user: { id: admin.id, kind: 'user', name: admin.name, email: admin.email, role: admin.role }, scopes: ['hubCapabilities', 'setHub*'], key: 'key1' } : undefined;
+      },
+    })],
     // a listener for every auditable event
     events: () => ({
       'auth.signed-in': (data) => { record.audit.push({ event: 'auth.signed-in', data }); },

@@ -19,6 +19,7 @@ import { updown, type Component } from '@ayepi/updown';
 import { mintId, readOnlyCapabilities, systemLinkSpec, type ActorId, type CapabilityName, type SystemActor } from '@fnloom/core';
 import { ModelCallHooks } from '../execution/model-hooks.ts';
 import { ModelDefaults } from '../execution/model-defaults.ts';
+import { KeySignIns } from '../api/key-sign-ins.ts';
 import { contextOf, extensionParts, extensionViews, ExtensionBundleRoute, LICENSE_CHECK, noExtensions, openJobQueue, replacedModules, storeFactory } from '../extensions/host.ts';
 import type { HubExtension } from '../extensions/index.ts';
 import { ExtensionHubFns, NO_EXTENSION_HUB_FNS } from '../extensions/hub-fns.ts';
@@ -326,7 +327,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
         name: COMPONENTS.plugins, deps: [COMPONENTS.store],
         up: async () => {
           const views = (): ReturnType<typeof extensionViews> => extensionViews(extensions.loaded, capabilities);
-          for (const plugin of webPlugins(hub, { secret: keys.jwtSecret, sockets: web.ws, extensions: views })) { await webHost.install(plugin); }
+          for (const plugin of webPlugins(hub, { secret: keys.jwtSecret, sockets: web.ws, extensions: views, keySignIns: new KeySignIns(added.keySignIns, has) })) { await webHost.install(plugin); }
           // extensions' web API slices, merged into the same spec (and its docs)
           for (const plugin of added.apiSlices) { await webHost.install(plugin); }
           for (const plugin of built.flatMap((m) => m.linkPlugins ?? [])) { await linkHost.install(plugin); }

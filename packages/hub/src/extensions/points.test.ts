@@ -186,6 +186,18 @@ describe('extension points', () => {
     expect(new Set(record.audit.map((one) => one.event))).toEqual(new Set(Object.keys(AUDIT_EVENTS)));
     await expect(api().call('hubCapabilities', as)).resolves.toMatchObject({ seats: 10, notices: [] });
   });
+
+  it('takes a key with its key sign-in prefix instead of a sign-in, within its scopes', async () => {
+    const key = (token: string) => ({ headers: { authorization: `Bearer ${token}` } });
+    // the admin exists from the test before: the key runs as them
+    await expect(api().call('hubCapabilities', key('tst_good'))).resolves.toMatchObject({ seats: 10 });
+    await expect(api().call('setHubName', { name: 'Named by a key' }, key('tst_good'))).resolves.toBeDefined();
+    await expect(api().call('budgets', {}, key('tst_good'))).rejects.toMatchObject({ status: 403 });
+    await expect(api().call('hubCapabilities', key('tst_wrong'))).rejects.toMatchObject({ status: 401 });
+    // a token without the prefix is a JWT, checked as before
+    await expect(api().call('hubCapabilities', key('not-a-jwt'))).rejects.toMatchObject({ status: 401 });
+    expect(record.keys).toEqual([{ endpoint: 'hubCapabilities', from: '127.0.0.1' }, { endpoint: 'setHubName', from: '127.0.0.1' }, { endpoint: 'budgets', from: '127.0.0.1' }, { endpoint: 'hubCapabilities', from: '127.0.0.1' }]);
+  });
 });
 
 describe('log transports', () => {

@@ -25,6 +25,7 @@ import type { QueueBackend } from '../execution/queue-backends.ts';
 import type { IdentityProviderFactory } from '../api/identity-providers.ts';
 import type { ModelCallHook } from '../execution/model-hooks.ts';
 import type { ModelDefault } from '../execution/model-defaults.ts';
+import type { KeySignIn } from '../api/key-sign-ins.ts';
 import type { LogTransportFactory, MetricsExporter } from '../telemetry/index.ts';
 import type { ScheduledJob } from '../jobs/index.ts';
 import type { FileRoute } from '../api/serve.ts';
@@ -93,6 +94,11 @@ export interface HubExtension {
    * model chosen (none on the chat, none on its agent fn), before the `chat` role. The first that answers wins.
    */
   readonly modelDefaults?: ReadonlyArray<(context: ExtensionContext) => ModelDefault>;
+  /**
+   * Key sign-ins (`api/key-sign-ins.ts`): long-lived keys automation calls the web API with, each sign-in taking the
+   * bearer tokens with its prefix while its capability is on; a call outside a key's scopes is refused.
+   */
+  readonly keySignIns?: ReadonlyArray<(context: ExtensionContext) => KeySignIn>;
   /** Listeners for auditable events. */
   readonly events?: (context: ExtensionContext) => AuditListeners;
   /** Metrics exporters and log transports. */

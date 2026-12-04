@@ -14,11 +14,20 @@ export interface ModelDefaultAsk {
   readonly actor: ActorId;
 }
 
+/** A model on one provider (a provider's id, such as a connected system's `models/vllm`, may hold a `/` too). */
+export interface ModelPin {
+  readonly model: string;
+  readonly provider: string;
+}
+
+/** What a default answers: a choice (a model, a category, automatic selection), or a model pinned to its provider. */
+export type DefaultChoice = ModelChoice | ModelPin;
+
 /** A default: the model choice for this person, or undefined to leave it to the next default and the `chat` role. */
 export interface ModelDefault {
   /** Its name, for logs. */
   readonly name: string;
-  choose(ask: ModelDefaultAsk): ModelChoice | undefined | Promise<ModelChoice | undefined>;
+  choose(ask: ModelDefaultAsk): DefaultChoice | undefined | Promise<DefaultChoice | undefined>;
 }
 
 /** The defaults extensions added, asked in order. */
@@ -42,7 +51,7 @@ export class ModelDefaults {
   }
 
   /** The first default's choice for this person, or undefined when none answers. */
-  async choose(ask: ModelDefaultAsk): Promise<ModelChoice | undefined> {
+  async choose(ask: ModelDefaultAsk): Promise<DefaultChoice | undefined> {
     for (const one of this.#added) {
       try {
         const chosen = await one.choose(ask);

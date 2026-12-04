@@ -31,7 +31,9 @@ export class ModelResolver {
   async resolve(choice: ModelChoice | undefined, actor?: ActorId): Promise<HubCallMetadata> {
     if (choice === undefined) {
       const chosen = actor === undefined ? undefined : await this.#deps.modelDefaults?.choose({ actor });
-      return chosen === undefined ? this.#fallback() : this.resolve(chosen);
+      if (chosen === undefined) return this.#fallback();
+      // a model pinned to its provider goes there, as the chat role's does
+      return 'provider' in chosen ? { model: chosen.model, provider: chosen.provider } : this.resolve(chosen);
     }
     if ('model' in choice) return { model: choice.model };
     if ('auto' in choice) {

@@ -13,18 +13,54 @@ import { reject } from '@ayepi/core';
 import { telemetry } from '@ayepi/otel/server';
 import { plugin } from '@ayepi/plugin';
 import { limiter, type RateLimitResult } from '@ayepi/rate';
-import { authSlice, AccessClaims, hubAuth, SIGN_IN_HANDOFF_COOKIE, tel, type TryLimit } from '@fnloom/core';
+import { authSlice, AccessClaims, AuthSessionId, hubAuth, SIGN_IN_HANDOFF_COOKIE, tel, type TryLimit } from '@fnloom/core';
 import type { HubServices } from '../../boot/index.ts';
 import { ACCESS_TOKEN } from '../auth.ts';
 import { clientAddress, limitKey } from '../client-address.ts';
 import { normalEmail, signInLimits } from '../identities.ts';
 import { deviceOf, type FullHandlers } from './access.ts';
 import { personViews } from './person-views.ts';
+import { inScopes, NO_KEY_SIGN_INS, type KeySignIns } from '../key-sign-ins.ts';
 
 /** What the sign-in plugin needs besides the services. */
 export interface AuthPluginOptions {
   /** The JWT secret. */
   readonly secret: string;
+  /** Extensions' key sign-ins (`api/key-sign-ins.ts`): a bearer token with one's prefix is a key, never a JWT. None when absent. */
+  readonly keySignIns?: KeySignIns;
+}
+
+/** The bound `hubAuth` middleware. */
+type BoundAuth = ReturnType<typeof bearerAuth.server<typeof hubAuth>>;
+
+/**
+ * The bearer middleware, taking extensions' keys too (`api/key-sign-ins.ts`): a bearer token with a key sign-in's
+ * prefix (in the `Authorization` header only) goes to that key sign-in, never to the JWT check; the call runs as the
+ * account it names, refused (401) when it names none or its capability is off, and refused (403) when the endpoint
+ * isn't in the key's scopes. Any other token is a JWT, checked as before.
+ */
+function withKeys(hub: HubServices, jwt: BoundAuth, keys: KeySignIns): BoundAuth {
+  if (keys.size === 0) return jwt;
+  const impl: BoundAuth['impl'] = async (io) => {
+    const header = io.req.headers.get('authorization');
+    const token = header?.startsWith('Bearer ') === true ? header.slice(7).trim() : undefined;
+    const one = token === undefined ? undefined : keys.for(token);
+    if (one === undefined || token === undefined) return jwt.impl(io);
+    if (!keys.on(one)) throw reject(401, 'KEY_OFF', 'Keys aren’t taken on this hub now.');
+    const endpoint = io.route.name;
+    const from = await clientAddress(io.req, hub.store).catch(() => undefined);
+    const credential = await one.verify(token, { endpoint, ...(from === undefined ? {} : { from }) });
+    if (credential === undefined) throw reject(401, 'KEY_REFUSED', 'That key isn’t valid: it may be revoked, expired or mistyped.');
+    if (!inScopes(credential.scopes, endpoint)) throw reject(403, 'KEY_SCOPE', `This key may not call ${endpoint}.`);
+    const now = Math.floor(hub.clock() / 1000);
+    // a key's calls carry no sign-in session: the claims name one no sign-in has, so session reads find nothing
+    const claims = { actor: credential.user.id, session: AuthSessionId.parse(`aus_key_${credential.key}`), version: 1 };
+    return io.next({
+      user: credential.user, jwt: { ...claims, iat: now, exp: now + 60 },
+      signToken: () => { throw reject(403, 'KEY_NO_TOKENS', 'A key can’t make sign-in tokens.'); },
+    });
+  };
+  return { ...jwt, impl };
 }
 
 /** The sign-in plugin. Install it first: it binds `tel` and `hubAuth` for every other slice. */
@@ -38,10 +74,10 @@ export function authPlugin(hub: HubServices, options: AuthPluginOptions) {
       response: { status: true, duration: true, error: true },
       overrides: { presence: { request: false, response: false } },
     }))
-    .middleware(bearerAuth.server(hubAuth, {
+    .middleware(withKeys(hub, bearerAuth.server(hubAuth, {
       secret: options.secret, claims: AccessClaims, expiresIn: Math.floor(authEnv.FNLOOM_ACCESS_TTL / 1000), ...ACCESS_TOKEN,
       toUser: (claims) => hub.api.auth.user(claims),
-    }))
+    }), options.keySignIns ?? NO_KEY_SIGN_INS))
     .handlers((): FullHandlers<typeof authSlice> => ({
       setup: () => hub.api.auth.setup(),
       createAdmin: async ({ data, req }) => {

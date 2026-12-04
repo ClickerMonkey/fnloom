@@ -307,6 +307,17 @@ wins, and without one the `chat` role decides as before. A choice made on the ch
 default that throws is logged (`model.default.failed`) and skipped. Example: a model policy's default model per
 group. A default only chooses; a model-call hook still decides whether the call may go out.
 
+### Key sign-ins (`keySignIns`)
+
+`keySignIns: [(context) => ({ name, prefix, capability, verify(key, { endpoint, from }) })]` (`api/key-sign-ins.ts`):
+long-lived keys automation calls the web API with (a service account's, say). A bearer token in the `Authorization`
+header that starts with a key sign-in's `prefix` (letters and digits ending in `_`, so never a JWT; prefixes may not
+overlap) goes to its `verify`, never to the JWT check, and only while its `capability` is on (else 401). `verify`
+answers `{ user, scopes, key }` (the account the call runs as, the endpoint names it may call with `*` patterns, the
+key's id) or nothing (401). A call outside the scopes is refused (403) before any handler runs. Keys are never read
+from a URL, can't make sign-in tokens, and open no live events. Making, hashing, showing once, revoking, last-used
+times and seats are the extension's.
+
 ### Rows in the hub's database (`extensionRows`)
 
 There is no point for an extension's own tables. Instead the hub has one table extensions share, `extensionRows`

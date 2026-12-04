@@ -19,10 +19,11 @@ describe('default models per person', () => {
     const store = await testStore();
     await store.table('modelCategories').insert({ id: ModelCategoryId.parse('mct_1'), name: 'fast', description: 'Fast ones', models: ['m-fast'] });
     const defaults = new ModelDefaults();
-    defaults.add({ name: 'groups', choose: ({ actor }) => (actor === ALICE ? { model: 'internal-llama' } : undefined) });
+    defaults.add({ name: 'groups', choose: ({ actor }) => (actor === ALICE ? { model: 'internal-llama', provider: 'models/vllm' } : undefined) });
     defaults.add({ name: 'fallback', choose: ({ actor }) => (actor === BOB ? { category: 'fast' } : undefined) });
     const models = new ModelResolver({ store, settings: testSettings(), roles, modelDefaults: defaults });
-    expect(await models.resolve(undefined, ALICE)).toEqual({ model: 'internal-llama' });
+    // pinned to its provider, as the chat role's model is
+    expect(await models.resolve(undefined, ALICE)).toEqual({ model: 'internal-llama', provider: 'models/vllm' });
     // the second default answers for Bob, and its category resolves as any choice does
     expect(await models.resolve(undefined, BOB)).toEqual({ model: 'm-fast' });
     // nobody's call, or a person no default answers for: the chat role

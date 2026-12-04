@@ -14,6 +14,7 @@ import type { HubSettings } from '../boot/env.ts';
 import { AUDIT_EVENTS, type AuditEventName, type EventBus } from '../bus.ts';
 import type { ModelCallHook } from '../execution/model-hooks.ts';
 import type { ModelDefault } from '../execution/model-defaults.ts';
+import type { KeySignIn } from '../api/key-sign-ins.ts';
 import { storeQueueBackend, type OpenQueue, type QueueBackend, type QueueBackendContext } from '../execution/queue-backends.ts';
 import type { ScheduledJob } from '../jobs/index.ts';
 import type { MarketplaceSource } from '../marketplace/index.ts';
@@ -126,6 +127,7 @@ export class ExtensionBundleRoute implements FileRoute {
 export interface ExtensionParts {
   readonly modelCallHooks: readonly ModelCallHook[];
   readonly modelDefaults: readonly ModelDefault[];
+  readonly keySignIns: readonly KeySignIn[];
   /** Subscribe one extension's audit listeners; each returns its unsubscribe. */
   readonly audit: ReadonlyArray<(bus: Pick<EventBus, 'subscribe'>) => () => void>;
   readonly exporters: readonly MetricsExporter[];
@@ -142,6 +144,7 @@ export function extensionParts(loaded: readonly LoadedExtension[], hub: HubServi
   return {
     modelCallHooks: each((e) => e.modelCallHooks),
     modelDefaults: each((e) => e.modelDefaults),
+    keySignIns: each((e) => e.keySignIns),
     audit: loaded.flatMap((one) => {
       const listeners = one.extension.events?.(contextOf(one, hub));
       if (listeners === undefined) return [];

@@ -11,6 +11,8 @@ same version.
   extension can name one for them (a group's default model) before the `chat` role decides.
 - **Rows in the hub's database** (`extensionRows`): one table extensions share for their own records, keyed by
   extension, collection and id, indexed by time, its fields as JSON that list reads filter and search.
+- **Key sign-ins** (`HubExtension.keySignIns`): long-lived keys with their own prefix, checked by the extension and
+  limited to the endpoints their scopes name, so automation can call the web API without a person's sign-in.
 - The auditable events `auth.signed-in`, `auth.sign-in-refused` and `admin.action` carry the client's address
   (`from`) when it is known.
 - `@fnloom/sdk` compiles from `node_modules` without js-yaml's types (its declaration is referenced from the file
