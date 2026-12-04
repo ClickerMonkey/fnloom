@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /**
- * A context group's settings, for its managers, or a new group under one:
+ * A context group's settings, for its managers, or a new group under one (or, with no `parent`, a new top-level group,
+ * which only admins are offered):
  * its name and what it is for; its three rules (who views it, who adds to it, who manages it; a sub-group can only
  * narrow who views it); what new items there start as; its sweep (every how many days, and which comparisons,
  * findings and items), with "Sweep now" and the last sweep's summary; export (a download of its items as context
@@ -21,7 +22,7 @@ import {
 const props = withDefaults(defineProps<{
   /** The group to change; undefined with `parent` to make a new one. */
   group?: ContextGroupView | undefined;
-  /** The new group's parent. */
+  /** The new group's parent; undefined (with no `group`) for a new top-level group. */
   parent?: ContextGroupView | undefined;
   /** Every group the person sees, for where removed items go. */
   groups?: readonly ContextGroupView[];
@@ -84,9 +85,9 @@ function toggle<T extends SweepComparison | SweepFinding>(list: readonly T[], va
 function save(): void {
   tried.value = true;
   if (props.group === undefined) {
-    if (props.parent === undefined || draft.value.name.trim() === '') { return; }
+    if (draft.value.name.trim() === '') { return; }
     emit('add', {
-      name: draft.value.name.trim(), parent: props.parent.id, ...(draft.value.about.trim() === '' ? {} : { about: draft.value.about.trim() }),
+      name: draft.value.name.trim(), ...(props.parent === undefined ? {} : { parent: props.parent.id }), ...(draft.value.about.trim() === '' ? {} : { about: draft.value.about.trim() }),
       view: draft.value.view, add: draft.value.add, manage: draft.value.manage,
     });
     return;
@@ -109,8 +110,8 @@ function importPasted(): void {
 
 <template>
   <UiDialog
-    v-model:open="open" :title="making ? 'New group' : (group?.name ?? 'Group')" width="680px"
-    :description="making ? `Under ${parent === undefined ? '' : groupPath(parent)}. It starts with its parent's rules; it can only narrow who views it.` : (group === undefined ? '' : groupPath(group))"
+    v-model:open="open" :title="making ? (parent === undefined ? 'New top-level group' : 'New group') : (group?.name ?? 'Group')" width="680px"
+    :description="making ? (parent === undefined ? 'At the top of the tree. It starts with only you viewing, adding to and managing it; admins manage every group.' : `Under ${groupPath(parent)}. It starts with its parent's rules; it can only narrow who views it.`) : (group === undefined ? '' : groupPath(group))"
   >
     <form class="form" data-testid="group-form" @submit.prevent="save">
       <UiInput

@@ -130,6 +130,11 @@ describe('the components', () => {
     await wrapper.get('[data-group="shared"] [data-testid="group-manage"]').trigger('click');
     expect(wrapper.emitted('manage')?.[0]).toEqual(['shared']);
     expect(wrapper.find('[data-group="systems/fs"] [data-testid="group-manage"]').exists()).toBe(false);
+    // only an admin is offered a top-level group
+    expect(wrapper.find('[data-testid="group-add-top"]').exists()).toBe(false);
+    await wrapper.setProps({ topLevel: true });
+    await wrapper.get('[data-testid="group-add-top"]').trigger('click');
+    expect(wrapper.emitted('add')?.[1]).toEqual([undefined]);
     wrapper.unmount();
   });
 
@@ -185,6 +190,26 @@ describe('the pages', () => {
     await flushPromises();
     expect(String(r.currentRoute.value.query['q'])).toContain('group:grp_family');
     expect(context.api.list.calls.at(-1)?.[0]).toMatchObject({ query: { filters: [{ field: 'group', op: 'is', value: 'grp_family' }] } });
+  });
+
+  it('adds a top-level group for an admin, and offers none to a member', async () => {
+    const { app, context } = await start('/context');
+    await app.get('[data-testid="group-add-top"]').trigger('click');
+    await flushPromises();
+    const dialog = document.body.querySelector('[data-testid="group-form"]')?.closest('[role="dialog"]');
+    expect(dialog?.textContent).toContain('New top-level group');
+    const name = document.body.querySelector<HTMLInputElement>('[data-testid="group-name"] input');
+    if (name === null) throw new Error('no name field');
+    name.value = 'Clubs';
+    name.dispatchEvent(new Event('input'));
+    document.body.querySelector<HTMLFormElement>('[data-testid="group-form"]')?.requestSubmit();
+    await flushPromises();
+    const sent = context.api.addGroup.calls.at(-1)?.[0];
+    expect(sent).toMatchObject({ name: 'Clubs', view: { visibility: 'private' } });
+    expect(sent && 'parent' in sent).toBe(false);
+    for (const app of mounted.splice(0)) { app.unmount(); }
+    const member = await start('/context', true);
+    expect(member.app.find('[data-testid="group-add-top"]').exists()).toBe(false);
   });
 
   it('shows Review to a member, with the proposals they decide, and decides one in part', async () => {

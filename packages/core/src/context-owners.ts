@@ -304,10 +304,14 @@ export type ContextGroupsQuery = z.infer<typeof ContextGroupsQuery>;
 export const ContextGroupTree = z.object({ groups: z.array(ContextGroupView) });
 export type ContextGroupTree = z.infer<typeof ContextGroupTree>;
 
-/** `hub/ctx_group_add`: a new group under one this person manages; its rules start as the parent's. */
+/**
+ * `hub/ctx_group_add`: a new group under one this person manages, its rules starting as the parent's; or, with no
+ * `parent`, a new top-level group (admins only, like the hub's own top-level groups), its rules starting as only its owner's.
+ */
 export const ContextGroupAddArgs = z.object({
   name: z.string().min(1).max(120),
-  parent: ContextGroupId,
+  /** The group it goes under; left out, a top-level group (admins only). */
+  parent: ContextGroupId.optional(),
   about: z.string().max(1000).optional(),
   /** Who views it (only narrower than the parent's view takes effect). */
   view: ShareRule.optional(),

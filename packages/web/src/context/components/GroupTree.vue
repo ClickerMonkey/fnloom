@@ -3,8 +3,8 @@
  * The Context page's group tree: every group the person can see, sub-groups
  * under their parents (folded and unfolded here), each with how many items live in it, how many proposals wait for
  * the person there, and their level (view, add, manage). Choosing a group filters the list to it (`select`, '' for
- * every group); a group the person manages offers its settings (`manage`), and "New group" adds one under the chosen
- * group when they manage it.
+ * every group); a group the person manages offers its settings (`manage`), and "New" adds one under the chosen
+ * group when they manage it. An admin (`topLevel`) also gets "New top-level group" under the tree (`add` with no parent).
  */
 import type { ContextGroupId, ContextGroupView } from '@fnloom/core';
 import { computed, ref } from 'vue';
@@ -17,8 +17,10 @@ const props = withDefaults(defineProps<{
   selected: string;
   loading?: boolean;
   problem?: string;
-}>(), { loading: false, problem: '' });
-const emit = defineEmits<{ select: [group: string]; manage: [group: ContextGroupId]; add: [parent: ContextGroupId] }>();
+  /** Whether the person may add a top-level group (admins). */
+  topLevel?: boolean;
+}>(), { loading: false, problem: '', topLevel: false });
+const emit = defineEmits<{ select: [group: string]; manage: [group: ContextGroupId]; add: [parent: ContextGroupId | undefined] }>();
 
 const folded = ref<ReadonlySet<ContextGroupId>>(new Set());
 const rows = computed(() => groupRows(props.groups, folded.value));
@@ -72,6 +74,12 @@ function fold(id: ContextGroupId): void {
         </div>
       </li>
     </ul>
+    <UiButton
+      v-if="topLevel" class="add-top" size="sm" variant="ghost" icon="plus" data-testid="group-add-top"
+      title="A new group at the top of the tree, beside Shared and Documents" @click="emit('add', undefined)"
+    >
+      New top-level group
+    </UiButton>
   </nav>
 </template>
 
@@ -93,6 +101,7 @@ function fold(id: ContextGroupId): void {
 .count { color: var(--text-faint); font-size: var(--text-xs); }
 .waiting { min-width: 18px; padding: 0 5px; border-radius: var(--radius-full); background: var(--accent); color: var(--on-accent, white); font-size: var(--text-xs); text-align: center; }
 .level { flex: none; }
+.add-top { justify-self: start; margin-top: var(--space-1); color: var(--text-dim); }
 .problem { margin: 0; color: var(--danger); font-size: var(--text-sm); }
 .dim { margin: 0; color: var(--text-faint); font-size: var(--text-sm); }
 </style>

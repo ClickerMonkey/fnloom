@@ -20,7 +20,7 @@
  *
  * Context owners: the group tree beside the list (`GroupTree`) filters it to a
  * group (a `group is …` filter in the list's own query); a manager opens a group's settings (`GroupDialog`: rules,
- * new-item policy, sweep, export and import, removal) or adds a group under it. A new memory goes in a group the
+ * new-item policy, sweep, export and import, removal) or adds a group under it; an admin also adds top-level groups. A new memory goes in a group the
  * person may add to (their own by default).
  *
  * Plans (`hub/ctx_plan`, `components/plans/`): "New plan" in the header's actions starts one in a new chat, and the
@@ -202,7 +202,7 @@ const parentGroup = ref<ContextGroupId | undefined>(undefined);
 const openGroup = computed(() => (editingGroup.value === undefined ? undefined : groups.group(editingGroup.value)));
 const openParent = computed(() => (parentGroup.value === undefined ? undefined : groups.group(parentGroup.value)));
 function manageGroup(id: ContextGroupId): void { editingGroup.value = id; parentGroup.value = undefined; groupOpen.value = true; }
-function newGroup(parent: ContextGroupId): void { editingGroup.value = undefined; parentGroup.value = parent; groupOpen.value = true; }
+function newGroup(parent: ContextGroupId | undefined): void { editingGroup.value = undefined; parentGroup.value = parent; groupOpen.value = true; }
 
 async function addGroup(args: ContextGroupAddArgs): Promise<void> {
   const result = await groups.add(args);
@@ -286,7 +286,7 @@ async function fromResource(args: ContextFromResourceArgs): Promise<void> {
       <template #default="{ value }">
         <div v-if="value === 'items'" class="with-tree">
           <GroupTree
-            :groups="groupList" :selected="chosenGroup" :loading="groups.tree.loading.value" :problem="groups.tree.problem.value"
+            :groups="groupList" :selected="chosenGroup" :loading="groups.tree.loading.value" :problem="groups.tree.problem.value" :top-level="admin"
             @select="chooseGroup" @manage="manageGroup" @add="newGroup"
           />
           <div class="items">
