@@ -6,7 +6,7 @@
  * picks, or load it (`ChooserAction`).
  */
 import {
-  actionOf, LOAD_OUTCOME_LABELS, SEARCH_DECISION_DEFAULT, SUGGEST_DECISION_DEFAULT, SuggestDecision, SuggestPicking, type ChooserAction, type ModelInfo, type RoleModel, type SearchDecision, type SearchDecisionView,
+  actionOf, isLiveModel, LOAD_OUTCOME_LABELS, SEARCH_DECISION_DEFAULT, SUGGEST_DECISION_DEFAULT, SuggestDecision, SuggestPicking, type ChooserAction, type ModelInfo, type RoleModel, type SearchDecision, type SearchDecisionView,
   type SearchItemKind, type SearchJudge, type SuggestDecisionView, type SuggestionChooser, type SuggestionOutcome, type SuggestionRecord,
 } from '@fnloom/core';
 import { skipText } from '../../chat/logic/session.ts';
@@ -91,7 +91,7 @@ const DECISION_FIELD_WORDS: Readonly<Partial<Record<string, string>>> = { messag
 export function chooserModels(by: SuggestionChooser, models: readonly ModelInfo[]): readonly ModelInfo[] {
   if (by === 'none') { return []; }
   const capability = by === 'decision' ? 'decision' : 'chat';
-  return models.filter((model) => model.capabilities.includes(capability));
+  return models.filter((model) => model.capabilities.includes(capability) && isLiveModel(model));
 }
 
 /**

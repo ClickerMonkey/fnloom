@@ -262,6 +262,12 @@ describe('lists and cards', () => {
     expect(table.text()).toContain('No models match');
   });
 
+  it('ModelTable never lists a model that runs only in provider batches', () => {
+    const table = mount(ModelTable, { props: { models: [model({ id: 'x/m', name: 'Live' }), model({ id: 'x/m:batch', name: 'Batch', batchOnly: true, batchOf: 'x/m' })], providerName: () => 'OpenRouter' } });
+    expect(table.findAll('[data-testid=model-row]')).toHaveLength(1);
+    expect(table.text()).not.toContain('x/m:batch');
+  });
+
   it('RuleRow, SpendMeter, BrowserRow and LoadState draw their parts', async () => {
     const row = mount(RuleRow, { props: { icon: 'coins', title: 'Whole hub', detail: '$5.00 per day', label: 'budget' }, slots: { measure: '<span class="m">m</span>' } });
     expect(row.find('.m').exists()).toBe(true);

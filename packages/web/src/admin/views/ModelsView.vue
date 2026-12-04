@@ -10,7 +10,7 @@
  * retention: whether every call must keep no data at its provider, and the models in use that can't, each linking to
  * where it is set.
  */
-import { ModelRole, SearchItemKind, type AutoClassifier, type SearchDecision, type EmbedderChoice, type ImageEmbedding, type ModelCategory, type SessionId, type SuggestDecision, type ModelLimits, type ProviderEdit, type RoleChoice } from '@fnloom/core';
+import { isLiveModel, ModelRole, SearchItemKind, type AutoClassifier, type SearchDecision, type EmbedderChoice, type ImageEmbedding, type ModelCategory, type SessionId, type SuggestDecision, type ModelLimits, type ProviderEdit, type RoleChoice } from '@fnloom/core';
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import AppPage from '../../app/AppPage.vue';
 import { useParamChoice, useRouteQuery } from '../../app/url.ts';
@@ -118,7 +118,7 @@ const providers = computed(() => models.providers.value.value ?? []);
 const categories = computed(() => models.categories.value.value ?? []);
 const tabs = computed<readonly TabItem<ModelsTab>[]>(() => [
   { value: 'providers', label: 'Providers', count: providers.value.length },
-  { value: 'models', label: 'Models', count: models.models.value.value?.length ?? 0 },
+  { value: 'models', label: 'Models', count: models.models.value.value?.filter(isLiveModel).length ?? 0 },
   { value: 'categories', label: 'Categories', count: categories.value.length },
   { value: 'roles', label: 'Roles' },
   { value: 'limits', label: 'Model limits', count: roles.limits.value.value?.length ?? 0 },

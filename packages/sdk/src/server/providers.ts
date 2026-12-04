@@ -134,7 +134,8 @@ export class ProviderServer {
     if (provider.listModels === undefined) { return { listed: false }; }
     const declared = new Set(def.models.map((m) => m.id));
     const live = await provider.listModels();
-    const models = live.filter((model) => declared.has(model.id)).map((model): LiveProviderModel => ({
+    // a model the provider runs only in batches (`batchOnly`, e.g. OpenRouter's `:batch` variants) serves no live call
+    const models = live.filter((model) => declared.has(model.id) && model.batchOnly !== true).map((model): LiveProviderModel => ({
       id: model.id,
       ...(model.contextWindow > 0 ? { contextWindow: Math.floor(model.contextWindow) } : {}),
       ...(model.maxOutputTokens === undefined || model.maxOutputTokens < 1 ? {} : { maxOutput: Math.floor(model.maxOutputTokens) }),

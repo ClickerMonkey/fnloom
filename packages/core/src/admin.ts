@@ -68,8 +68,19 @@ export const ModelInfo = z.object({
   transcription: TranscriptionStreaming.optional(),
   /** Why it can't be picked now: zero data retention is required and it can't keep it. Pickers show it, disabled. */
   blocked: z.string().optional(),
+  /**
+   * It runs only in provider batches (aeye's `ModelInfo.batchOnly`, e.g. OpenRouter's `:batch` variants), never in a
+   * live call. The hub's model lists leave such a model out and pickers never offer one; `batchOf` names the model it batches.
+   */
+  batchOnly: z.boolean().optional(),
+  batchOf: z.string().optional(),
 });
 export type ModelInfo = z.infer<typeof ModelInfo>;
+
+/** Whether a model can serve a live call: not one that runs only in provider batches (`ModelInfo.batchOnly`). */
+export function isLiveModel(model: { readonly batchOnly?: boolean | undefined }): boolean {
+  return model.batchOnly !== true;
+}
 
 /**
  * A model as a system's aeye sees it through the hub (`models` on the hub link, `ctx.ai()` / `hubAi()`):

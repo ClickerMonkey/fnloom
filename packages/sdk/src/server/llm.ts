@@ -24,7 +24,7 @@ import {
 } from '@aeye/ai';
 import { a, deferRequest, getResponseFromChunks, LENIENT, schemaRejection, toFile, type AudioFormat, type Chunk, type Message, type Request, type Response } from '@aeye/core';
 import {
-  ginA, HarnessGrammar, ModelChoice, type HubModelInfo, type ImageEstimate, type ImageForwardEvent, type ImageForwardRequest, type LlmForward, type LlmForwardChunk, type LlmRequest, type ModelForward,
+  ginA, HarnessGrammar, isLiveModel, ModelChoice, type HubModelInfo, type ImageEstimate, type ImageForwardEvent, type ImageForwardRequest, type LlmForward, type LlmForwardChunk, type LlmRequest, type ModelForward,
   type ModelForwardResult, type RunId,
 } from '@fnloom/core';
 import { z } from 'zod';
@@ -256,6 +256,8 @@ export class HarnessProvider implements Provider<HarnessProviderConfig> {
     this.#names.clear();
     const models: ModelInfo[] = [];
     for (const model of listed) {
+      // the hub lists none that run only in provider batches; one that says so is never offered to selection here either
+      if (!isLiveModel(model)) { continue; }
       const id = hubModelId(model);
       this.#names.set(id, id);
       models.push(aeyeModelOf(model));

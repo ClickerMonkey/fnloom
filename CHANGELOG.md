@@ -15,7 +15,11 @@ Chats stay quick when there is a lot of background work, and deleting a chat cle
   had queued.
 - **Groundwork for the update panel.** The hub now knows what kind of work is waiting, and for which run and chat, so a
   coming update panel can show what is still running before you update. Nothing to see yet.
-- A data folder from 0.9.0 is brought up to date on the first start; nothing to do. Built on `@ayepi` 0.8.
+- **Batch-only model variants no longer appear in model pickers.** Some providers list a cheaper copy of a model that
+  only works in bulk batches (OpenRouter's `:batch` models). They are left out of every model list and picker, are
+  never picked automatically for a job or a chat, and a chat that names one is refused with the model to use instead.
+- A data folder from 0.9.0 is brought up to date on the first start; nothing to do. Built on `@ayepi` 0.8 and
+  `@aeye` 0.14.
 
 ## 0.9.0
 

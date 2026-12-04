@@ -2,7 +2,7 @@
  * The model picker's logic: which of the hub's chat models match a search ("claude", "free", "vision 128k"), the
  * filters and sorts it offers, and a model's price, context and abilities in plain words. Pure, so it is tested alone.
  */
-import type { ModelInfo } from '@fnloom/core';
+import { isLiveModel, type ModelInfo } from '@fnloom/core';
 import { formatCost, formatTokens } from './format.ts';
 
 /** A model as the hub lists it (the chat's picker and the admin's model table both read these). */
@@ -68,11 +68,11 @@ function matches(model: ChatModel, words: readonly string[]): boolean {
   });
 }
 
-/** The models that match a query, in its order. */
+/** The models that match a query, in its order; never one that runs only in provider batches (no live call can use it). */
 export function findModels(models: readonly ChatModel[], query: ModelQuery): ChatModel[] {
   const words = query.text.toLowerCase().split(/\s+/).filter((word) => word !== '');
   return models
-    .filter((model) => matches(model, words) && [...query.filters].every((filter) => FILTER_LOOK[filter].test(model)))
+    .filter((model) => isLiveModel(model) && matches(model, words) && [...query.filters].every((filter) => FILTER_LOOK[filter].test(model)))
     .sort(SORT_LOOK[query.sort].compare);
 }
 
