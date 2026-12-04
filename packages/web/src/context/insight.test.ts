@@ -112,6 +112,38 @@ describe('the Context page', () => {
     expect(contributors.app.get('[data-testid="contributors-placeholder"]').text()).toContain('fnloom Enterprise');
   });
 
+  it('keeps "Just this group" on the hub, and starts from the hub’s choice on another device', async () => {
+    const first = await start('/context?group=shared');
+    await first.app.get('[data-testid="just-this-group"] [role="switch"]').trigger('click');
+    await flushPromises();
+    expect(first.insight.api.setPrefs.calls.at(-1)?.[0]).toEqual({ justThisGroup: true });
+    // another device: nothing cached here, the hub says on
+    for (const app of mounted.splice(0)) { app.unmount(); }
+    const fakes = fakeStores({ signedIn: true, context: fakeContext(reviewGraph(), { actor: IDS.actor.parse('act_ada'), admin: true }) });
+    fakes.insight.double.prefs = { justThisGroup: true };
+    const r = createAppRouter(fakes.stores.session, createMemoryHistory());
+    await r.push('/context?group=shared');
+    await r.isReady();
+    const app = mount(App, { attachTo: document.body, global: { plugins: [r], provide: { [STORES]: fakes.stores } } });
+    mounted.push(app);
+    await flushPromises();
+    expect(fakes.context.api.list.calls.at(-1)?.[0]).toMatchObject({ query: { filters: [{ field: 'group', op: 'is', value: 'shared' }] } });
+  });
+
+  it('lets a manager set and clear the group’s budget from its Costs tab, and says why one above the hub budget is refused', async () => {
+    const { app, insight, stores } = await start('/context?group=shared&tab=costs');
+    await app.get('[data-testid="group-budget-amount"] input').setValue('25');
+    await app.get('[data-testid="group-budget-form"]').trigger('submit');
+    await flushPromises();
+    expect(insight.api.setBudget.calls.at(-1)?.[0]).toMatchObject({ group: 'shared', maxCost: 25, days: 30, onLimit: 'ask' });
+    expect(stores.toasts.items.at(-1)?.body).toContain('more than the hub budget of $10.00');
+    await app.get('[data-testid="group-budget-amount"] input').setValue('4');
+    await app.get('[data-testid="group-budget-form"]').trigger('submit');
+    await flushPromises();
+    expect(insight.api.setBudget.calls.at(-1)?.[0]).toMatchObject({ maxCost: 4 });
+    expect(stores.toasts.items.at(-1)?.title).toBe('Budget set');
+  });
+
   it('hides Costs and Settings from someone who only views a group', async () => {
     const { app } = await start('/context?group=systems/fs&tab=costs', true);
     const labels = app.findAll('[data-testid="context-tabs"] [role="tab"]').map((tab) => tab.text());

@@ -5,7 +5,7 @@
  */
 import { ContextTraceId } from '@fnloom/core';
 import type {
-  ContextActivityView, ContextCostsQuery, ContextCostsView, ContextFeedbackPage, ContextHealthView, ContextScopeQuery, ContextTestSaveArgs, ContextTestsRunArgs, ContextTestsView, ContextTrace,
+  ContextActivityView, ContextBudgetSetArgs, ContextCostsQuery, ContextPagePrefs, ContextCostsView, ContextFeedbackPage, ContextHealthView, ContextScopeQuery, ContextTestSaveArgs, ContextTestsRunArgs, ContextTestsView, ContextTrace,
   ContextTraceArgs, ContextTracesPage, ContextUsage, QualifiedName, TraceCall, TraceHit, TraceNode, TurnId,
 } from '@fnloom/core';
 import { getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue';
@@ -51,6 +51,9 @@ export class ContextInsightStore {
   /** Items' usage over the last 90 days, by name, as rows asked for them. */
   readonly usage = ref<ReadonlyMap<string, ContextUsage>>(new Map());
   readonly exporting = new Task();
+  readonly budgeting = new Task();
+  /** The person's Context page choices as the hub keeps them (undefined until read). */
+  readonly prefs = shallowRef<ContextPagePrefs | undefined>(undefined);
 
   constructor(deps: InsightDeps) {
     this.#api = deps.api;
@@ -152,6 +155,31 @@ export class ContextInsightStore {
       const { items } = await this.#api.usage.call({ names: wanted, days: 90 });
       this.usage.value = new Map([...this.usage.value, ...items.map((item) => [item.item, item] as const)]);
     } catch { /* the rows show without their usage */ }
+  }
+
+  /** Read the person's Context page choices from the hub (quietly: the page keeps its cached choice when this fails). */
+  async loadPrefs(): Promise<ContextPagePrefs | undefined> {
+    try { this.prefs.value = await this.#api.prefs.call({}); } catch { /* the cached choice stands */ }
+    return this.prefs.value;
+  }
+
+  /** Keep a choice on the hub, so it follows the person to every device. */
+  async savePrefs(prefs: ContextPagePrefs): Promise<void> {
+    this.prefs.value = prefs;
+    try { await this.#api.setPrefs.call(prefs); } catch { /* kept on this device; the next change tries again */ }
+  }
+
+  /** Set or replace a group's budget (its managers); the costs reload. */
+  async setBudget(args: ContextBudgetSetArgs, reload: ContextCostsQuery): Promise<Outcome<unknown>> {
+    const result = await this.budgeting.run(() => this.#api.setBudget.call(args), "Couldn't set the budget.");
+    if (result.ok) { await this.loadCosts(reload, true); }
+    return result;
+  }
+
+  async clearBudget(group: string, reload: ContextCostsQuery): Promise<Outcome<unknown>> {
+    const result = await this.budgeting.run(() => this.#api.clearBudget.call({ group }), "Couldn't clear the budget.");
+    if (result.ok) { await this.loadCosts(reload, true); }
+    return result;
   }
 
   /** A scope's items as JSON lines. */

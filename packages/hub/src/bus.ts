@@ -115,7 +115,9 @@ export type PermissionChange =
   /** A person joined or left a group. */
   | { readonly kind: 'membership'; readonly group: ActorId; readonly user: ActorId; readonly member: boolean }
   /** A context group (its managers, members and rules) was added, changed or removed. */
-  | { readonly kind: 'context-group'; readonly group: string; readonly action: 'added' | 'updated' | 'removed' };
+  | { readonly kind: 'context-group'; readonly group: string; readonly action: 'added' | 'updated' | 'removed' }
+  /** A context group's budget was set or cleared by one of its managers (`context-insight/budgets.ts`). */
+  | { readonly kind: 'context-budget'; readonly group: string; readonly action: 'set' | 'cleared'; readonly maxCost?: number | undefined; readonly days?: number | undefined };
 
 /** Someone decided about context (`context.decision`): proposals accepted or rejected, or items' status set. */
 export interface ContextDecision {

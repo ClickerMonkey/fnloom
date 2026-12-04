@@ -39,7 +39,7 @@ async function rig(level: ContextGroupView['level'] = 'manage') {
     search: () => ({ search: () => Promise.resolve({ items: [] }) }), access: () => Promise.reject(new Error('unused')), llm: () => ({ chat: () => Promise.reject(new Error('unused')) }),
     explainModel: () => Promise.resolve(undefined),
   });
-  return { store, ledger, insight };
+  return { store, ledger, insight, bus };
 }
 
 const line = (fields: Partial<LedgerEntry>): Omit<LedgerEntry, 'id' | 'at'> => ({ cost: 0.1, tokens: 100, actor: ADA, model: 'small', modelCall: 'mdl_1', purpose: 'x', ...fields });
@@ -114,5 +114,43 @@ describe('usage, traces, activity, feedback and health', () => {
     expect(activity.entries.map((entry) => entry.kind)).toContain('trace');
     await store.table('contextTraces').update(ContextTraceId.parse(listed.items[0]?.id ?? 'ctr_x'), { until: NOW - 1 });
     expect(await insight.tracer.prune()).toBe(1);
+  });
+});
+
+describe('a group budget set by its managers, and the Context page choices kept per person', () => {
+  it('lets a manager set and clear their group’s budget, never above one that covers it, and tells the audit', async () => {
+    const { store, insight, bus } = await rig();
+    await store.table('budgets').put({ id: BudgetId.parse('bgt_hub'), target: { scope: 'hub' }, period: { window: 30 * DAY }, maxCost: 10, onLimit: 'refuse', setBy: ADA });
+    await store.table('budgets').put({ id: BudgetId.parse('bgt_shared'), target: { scope: 'contextGroup', group: 'shared' }, period: { window: 30 * DAY }, maxCost: 2, onLimit: 'ask', setBy: ADA });
+    // grp_hr is under shared: shared's $2 is the ceiling
+    await expect(insight.budgets.set({ group: 'grp_hr', maxCost: 3, days: 30, onLimit: 'ask' }, { actor: BOB, admin: false }))
+      .rejects.toThrow('$3.00 is more than the shared group’s budget of $2.00'.replace('’', "'"));
+    const { rule } = await insight.budgets.set({ group: 'grp_hr', maxCost: 1.5, days: 7, onLimit: 'wait' }, { actor: BOB, admin: false });
+    expect(rule).toMatchObject({ target: { scope: 'contextGroup', group: 'grp_hr' }, period: { window: 7 * DAY }, maxCost: 1.5, onLimit: 'wait', setBy: BOB });
+    // set again: the same rule, changed
+    const again = await insight.budgets.set({ group: 'grp_hr', maxCost: 1, days: 30, onLimit: 'ask' }, { actor: BOB, admin: false });
+    expect(again.rule?.id).toBe(rule?.id);
+    expect(await store.table('budgets').count()).toBe(3);
+    expect(await insight.budgets.clear({ group: 'grp_hr' }, { actor: BOB, admin: false })).toEqual({ removed: true });
+    expect(await store.table('budgets').count()).toBe(2);
+    expect(bus.of('permission.changed').map((event) => [event.by, event.change])).toEqual([
+      [BOB, { kind: 'context-budget', group: 'grp_hr', action: 'set', maxCost: 1.5, days: 7 }],
+      [BOB, { kind: 'context-budget', group: 'grp_hr', action: 'set', maxCost: 1, days: 30 }],
+      [BOB, { kind: 'context-budget', group: 'grp_hr', action: 'cleared' }],
+    ]);
+  });
+
+  it('refuses someone who only views the group', async () => {
+    const { insight } = await rig('view');
+    await expect(insight.budgets.set({ group: 'shared', maxCost: 1, days: 30, onLimit: 'ask' }, { actor: BOB, admin: false })).rejects.toThrow('only a manager');
+    await expect(insight.budgets.clear({ group: 'shared' }, { actor: BOB, admin: false })).rejects.toThrow('only a manager');
+  });
+
+  it('keeps "Just this group" on the hub per person, off until chosen', async () => {
+    const { insight } = await rig();
+    expect(await insight.budgets.prefs(ADA)).toEqual({ justThisGroup: false });
+    await insight.budgets.setPrefs({ justThisGroup: true }, ADA);
+    expect(await insight.budgets.prefs(ADA)).toEqual({ justThisGroup: true });
+    expect(await insight.budgets.prefs(BOB)).toEqual({ justThisGroup: false });
   });
 });

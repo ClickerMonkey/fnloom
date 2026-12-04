@@ -290,6 +290,31 @@ export type ContributorsQuery = z.infer<typeof ContributorsQuery>;
 export const ContributorsView = z.object({ rows: z.array(ContributorRow), from: Timestamp, to: Timestamp });
 export type ContributorsView = z.infer<typeof ContributorsView>;
 
+// ─── A group's budget, set by its managers ───────────────────────────────────
+
+/**
+ * `setContextBudget`: a context group's budget, set by its managers from its Costs tab (one per group; setting it again
+ * replaces it): the most its context work may cost in a rolling window of `days`, and what happens on reaching it.
+ * Never above a budget that already covers it (the hub's, the hub work's, or a group's above it).
+ */
+export const ContextBudgetSetArgs = z.object({
+  group: ContextGroupId,
+  maxCost: Usd.positive(),
+  days: z.number().int().min(1).max(366).default(30),
+  onLimit: z.enum(['ask', 'wait', 'refuse']).default('ask'),
+});
+export type ContextBudgetSetArgs = z.infer<typeof ContextBudgetSetArgs>;
+export const ContextBudgetClearArgs = z.object({ group: ContextGroupId });
+export type ContextBudgetClearArgs = z.infer<typeof ContextBudgetClearArgs>;
+export const ContextBudgetResult = z.object({ rule: BudgetRule.optional(), removed: z.boolean().optional() });
+export type ContextBudgetResult = z.infer<typeof ContextBudgetResult>;
+
+// ─── A person's Context page choices ─────────────────────────────────────────
+
+/** What the Context page remembers per person, on the hub, so it follows them to every device. */
+export const ContextPagePrefs = z.object({ justThisGroup: z.boolean() });
+export type ContextPagePrefs = z.infer<typeof ContextPagePrefs>;
+
 // ─── Export ──────────────────────────────────────────────────────────────────
 
 /** `exportContextDataset`: a scope's items as JSON lines (name, group, question, text, tags), for evaluation sets. */

@@ -42,7 +42,7 @@ import { ContextTrace, ContextTraceArgs, ContextTraceId, ContextTracesPage, Cont
 import {
   ContextActivityQuery, ContextActivityView, ContextCostsQuery, ContextCostsView, ContextDatasetArgs, ContextDatasetResult, ContextFeedbackArgs, ContextFeedbackId, ContextFeedbackPage,
   ContextFeedbackQuery, ContextFeedbackResult, ContextHealthView, ContextScopeQuery, ContextTestId, ContextTestRecord, ContextTestSaveArgs, ContextTestsRunArgs, ContextTestsView,
-  ContextUsageQuery, ContextUsageView, ContributorsQuery, ContributorsView,
+  ContextUsageQuery, ContextUsageView, ContributorsQuery, ContributorsView, ContextBudgetSetArgs, ContextBudgetClearArgs, ContextBudgetResult, ContextPagePrefs,
 } from './context-insight.ts';
 import {
   ContextBulkResult, ContextDecideArgs, ContextDecideResult, ContextEditArgs, ContextExportArgs, ContextExportResult, ContextGroupAddArgs, ContextGroupRemoveArgs, ContextGroupsQuery,
@@ -793,6 +793,12 @@ export const contextInsightSlice = spec({
     runContextTests: { body: ContextTestsRunArgs, response: ContextTestsView, ws: 'runContextTests' },
     contextContributors: { body: ContributorsQuery, response: ContributorsView, ws: 'contextContributors' },
     exportContextDataset: { body: ContextDatasetArgs, response: ContextDatasetResult, ws: 'exportContextDataset' },
+    /** A group's budget, by its managers (never above a budget that covers it); clearing removes it. */
+    setContextBudget: { body: ContextBudgetSetArgs, response: ContextBudgetResult, ws: 'setContextBudget' },
+    clearContextBudget: { body: ContextBudgetClearArgs, response: ContextBudgetResult, ws: 'clearContextBudget' },
+    /** The person's Context page choices ("Just this group"), kept on the hub so they follow them to every device. */
+    contextPrefs: { body: z.object({}), response: ContextPagePrefs, ws: 'contextPrefs' },
+    setContextPrefs: { body: ContextPagePrefs, response: ContextPagePrefs, ws: 'setContextPrefs' },
   }),
 });
 

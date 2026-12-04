@@ -3442,6 +3442,87 @@ export const manifest = {
       "multi": false,
       "bodyEnc": "json"
     },
+    "setContextBudget": {
+      "method": "POST",
+      "path": "/setContextBudget",
+      "ws": "setContextBudget",
+      "httpOnly": false,
+      "streamIn": null,
+      "itemsIn": false,
+      "streamOut": null,
+      "items": false,
+      "p": [],
+      "q": [],
+      "b": [
+        "group",
+        "maxCost",
+        "days",
+        "onLimit"
+      ],
+      "f": [],
+      "hasBody": true,
+      "hasHeaders": false,
+      "multi": false,
+      "bodyEnc": "json"
+    },
+    "clearContextBudget": {
+      "method": "POST",
+      "path": "/clearContextBudget",
+      "ws": "clearContextBudget",
+      "httpOnly": false,
+      "streamIn": null,
+      "itemsIn": false,
+      "streamOut": null,
+      "items": false,
+      "p": [],
+      "q": [],
+      "b": [
+        "group"
+      ],
+      "f": [],
+      "hasBody": true,
+      "hasHeaders": false,
+      "multi": false,
+      "bodyEnc": "json"
+    },
+    "contextPrefs": {
+      "method": "POST",
+      "path": "/contextPrefs",
+      "ws": "contextPrefs",
+      "httpOnly": false,
+      "streamIn": null,
+      "itemsIn": false,
+      "streamOut": null,
+      "items": false,
+      "p": [],
+      "q": [],
+      "b": [],
+      "f": [],
+      "hasBody": true,
+      "hasHeaders": false,
+      "multi": false,
+      "bodyEnc": "json"
+    },
+    "setContextPrefs": {
+      "method": "POST",
+      "path": "/setContextPrefs",
+      "ws": "setContextPrefs",
+      "httpOnly": false,
+      "streamIn": null,
+      "itemsIn": false,
+      "streamOut": null,
+      "items": false,
+      "p": [],
+      "q": [],
+      "b": [
+        "justThisGroup"
+      ],
+      "f": [],
+      "hasBody": true,
+      "hasHeaders": false,
+      "multi": false,
+      "bodyEnc": "json"
+    },
     "modelLimits": {
       "method": "POST",
       "path": "/modelLimits",

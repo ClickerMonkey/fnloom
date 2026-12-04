@@ -7,6 +7,7 @@
 import type { Logger } from '@ayepi/log';
 import type { IdRandom } from '@fnloom/core';
 import { ContextActivity } from './activity.ts';
+import { ContextBudgets } from './budgets.ts';
 import { ContextCosts } from './costs.ts';
 import { ContextTracer, type TracerDeps } from './trace.ts';
 import { ContextUsageCounter } from './usage.ts';
@@ -30,6 +31,8 @@ export class ContextInsight {
   readonly costs: ContextCosts;
   readonly activity: ContextActivity;
   readonly views: ContextViews;
+  /** Groups' budgets by their managers, and people's Context page choices. */
+  readonly budgets: ContextBudgets;
 
   constructor(deps: InsightDeps) {
     const { store, clock, owners } = deps;
@@ -38,5 +41,6 @@ export class ContextInsight {
     this.costs = new ContextCosts({ store, clock, owners, spend: deps.spend, usage: this.usage });
     this.activity = new ContextActivity({ store, clock, owners });
     this.views = new ContextViews({ store, clock, random: deps.random, owners, usage: this.usage, tracer: this.tracer });
+    this.budgets = new ContextBudgets({ store, clock, log: deps.log, random: deps.random, bus: deps.bus, owners });
   }
 }

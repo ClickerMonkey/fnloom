@@ -57,6 +57,8 @@ export class InsightDouble {
   readonly traces: ContextTrace[];
   readonly tests: ContextTestRecord[];
   readonly feedback: ContextFeedbackRecord[];
+  /** The person's Context page choices, as the hub keeps them. */
+  prefs = { justThisGroup: false };
   readonly #now: () => number;
 
   constructor(now: () => number = Date.now) {

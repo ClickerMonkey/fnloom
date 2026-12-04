@@ -104,10 +104,17 @@ const who = computed<Acting>(() => ({ admin: admin.value, me: me.value, manages:
 /** The group shown ('' for every group). */
 const chosenGroup = computed(() => groupParam.value);
 const group = computed(() => (chosenGroup.value === '' ? undefined : groupList.value.find((one) => one.id === chosenGroup.value)));
-/** "Just this group": the URL's when it says, else the person's last choice. */
+/**
+ * "Just this group": the URL's when it says, else the person's last choice, kept on the hub so it follows them to every
+ * device (this browser's copy shows at once, then the hub's replaces it).
+ */
 const just = computed({
   get: () => (justParam.value === '1' ? true : justParam.value === '0' ? false : layout.contextJust(me.value)),
-  set: (value: boolean) => { layout.setContextJust(me.value, value); justParam.value = value ? '1' : '0'; },
+  set: (value: boolean) => { layout.setContextJust(me.value, value); justParam.value = value ? '1' : '0'; void insight.savePrefs({ justThisGroup: value }); },
+});
+onMounted(async () => {
+  const prefs = await insight.loadPrefs();
+  if (prefs !== undefined) { layout.setContextJust(me.value, prefs.justThisGroup); }
 });
 const scope = computed(() => scopeOf(chosenGroup.value, just.value));
 /** The groups the shown scope covers (undefined: every group). */
@@ -417,7 +424,7 @@ watch(traceParam, async (id) => {
                 />
                 <FeedbackPanel :scope="scope" />
               </div>
-              <CostsTab v-else-if="value === 'costs'" :scope="scope" :group-name="group?.name ?? 'every-group'" />
+              <CostsTab v-else-if="value === 'costs'" :scope="scope" :group-name="group?.name ?? 'every-group'" :manages="admin || group?.level === 'manage'" />
               <ActivityTab v-else-if="value === 'activity'" :scope="scope" />
             </template>
           </UiTabs>

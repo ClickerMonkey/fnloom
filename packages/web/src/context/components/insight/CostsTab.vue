@@ -12,13 +12,13 @@ import LoadState from '../../../admin/components/LoadState.vue';
 import SpendMeter from '../../../admin/components/SpendMeter.vue';
 import { links } from '../../../app/routes.ts';
 import { useStores } from '../../../state/stores.ts';
-import { UiButton, UiSegmented } from '../../../ui/index.ts';
+import { UiButton, UiInput, UiSegmented, UiSelect } from '../../../ui/index.ts';
 import { changeText, csv, download, duration, money } from '../../logic/insight.ts';
 import BreakdownBars from './BreakdownBars.vue';
 import StackedBars from './StackedBars.vue';
 
-const props = defineProps<{ scope: ContextScopeQuery; groupName: string }>();
-const { contextInsight: insight } = useStores();
+const props = withDefaults(defineProps<{ scope: ContextScopeQuery; groupName: string; manages?: boolean }>(), { manages: false });
+const { contextInsight: insight, toasts } = useStores();
 const days = ref<'7' | '30' | '90' | '365'>('30');
 const bucket = ref<CostBucket>('day');
 const stack = ref<CostStack>('op');
@@ -38,6 +38,30 @@ const budgetUse = computed(() => {
   return max <= 0 ? undefined : budgets.reduce((sum, one) => sum + one.spent, 0) / max;
 });
 const itemLink = (slice: CostSlice) => { const name = QualifiedName.safeParse(slice.key); return name.success ? links.contextItem(name.data) : undefined; };
+// ─── the group's own budget, set by its managers ───
+const own = computed(() => view.value?.budgets.find((one) => one.rule.target.scope === 'contextGroup' && one.rule.target.group === props.scope.group));
+const budgetAmount = ref('');
+const budgetDays = ref<'7' | '30' | '90'>('30');
+const budgetOnLimit = ref<'ask' | 'wait' | 'refuse'>('ask');
+watch(own, (now) => {
+  budgetAmount.value = now === undefined ? '' : String(now.rule.maxCost);
+  const window = now !== undefined && typeof now.rule.period === 'object' ? Math.round(now.rule.period.window / 86_400_000) : 30;
+  budgetDays.value = window === 7 ? '7' : window === 90 ? '90' : '30';
+  if (now !== undefined) { budgetOnLimit.value = now.rule.onLimit; }
+}, { immediate: true });
+const reload = () => ({ ...props.scope, days: Number(days.value), bucket: bucket.value, stack: stack.value });
+async function saveBudget(): Promise<void> {
+  const amount = Number(budgetAmount.value);
+  if (props.scope.group === undefined || !Number.isFinite(amount) || amount <= 0) { toasts.error('Not set', 'Give the most it may spend, in dollars.'); return; }
+  const result = await insight.setBudget({ group: props.scope.group, maxCost: amount, days: Number(budgetDays.value), onLimit: budgetOnLimit.value }, reload());
+  if (result.ok) { toasts.ok('Budget set'); } else { toasts.error("Couldn't set the budget", result.problem); }
+}
+async function clearBudget(): Promise<void> {
+  if (props.scope.group === undefined) { return; }
+  const result = await insight.clearBudget(props.scope.group, reload());
+  if (result.ok) { toasts.ok('Budget cleared'); } else { toasts.error("Couldn't clear the budget", result.problem); }
+}
+
 const DAY_CHOICES = [{ value: '7', label: '7 days' }, { value: '30', label: '30 days' }, { value: '90', label: '90 days' }, { value: '365', label: 'Year' }] as const;
 
 /** Every row behind the spend-over-time chart, as CSV. */
@@ -104,7 +128,17 @@ function receiptsCsv(): void {
         </section>
         <section class="panel" data-testid="costs-budgets">
           <h3 class="title">Budgets</h3>
-          <p v-if="view.budgets.length === 0" class="dim">No budget is set on this group or its sources. An admin sets one under Admin › Budgets (a context group or a source).</p>
+          <p v-if="view.budgets.length === 0" class="dim">No budget is set on this group or its sources.</p>
+          <form v-if="manages && scope.group !== undefined" class="budget-form" data-testid="group-budget-form" @submit.prevent="saveBudget">
+            <UiInput v-model="budgetAmount" label="This group's budget ($)" inputmode="decimal" placeholder="5.00" data-testid="group-budget-amount" />
+            <UiSelect v-model="budgetDays" label="Over" :options="[{ value: '7', label: '7 days' }, { value: '30', label: '30 days' }, { value: '90', label: '90 days' }]" />
+            <UiSelect v-model="budgetOnLimit" label="When it is reached" :options="[{ value: 'ask', label: 'Pause and ask a manager' }, { value: 'wait', label: 'Wait for the window' }, { value: 'refuse', label: 'Refuse the work' }]" />
+            <div class="budget-actions">
+              <UiButton type="submit" variant="primary" icon="check" :loading="insight.budgeting.busy.value" data-testid="group-budget-save">{{ own ? 'Change budget' : 'Set budget' }}</UiButton>
+              <UiButton v-if="own" variant="ghost" icon="trash" data-testid="group-budget-clear" @click="clearBudget">Clear</UiButton>
+            </div>
+            <p class="dim small">It covers this group and the groups under it. It can't be above a budget that already covers them (the hub's, or a group's above it).</p>
+          </form>
           <div v-for="one in view.budgets" :key="one.rule.id" class="budget">
             <span class="budget-name">{{ one.label }}</span>
             <SpendMeter :spent="one.spent" :max="one.rule.maxCost" />
@@ -148,6 +182,9 @@ function receiptsCsv(): void {
 .table th, .table td { padding: 4px var(--space-2); border-bottom: 1px solid var(--border); text-align: left; }
 .budget { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(160px, 2fr); align-items: center; gap: var(--space-1) var(--space-3); }
 .budget .dim { grid-column: 1 / -1; font-size: var(--text-xs); }
+.budget-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); align-items: end; gap: var(--space-2); margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--border); }
+.budget-actions { display: flex; gap: var(--space-2); }
+.budget-form .small { grid-column: 1 / -1; font-size: var(--text-xs); }
 .receipts { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
 .receipt { display: grid; gap: 2px; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius); font-size: var(--text-sm); }
 </style>

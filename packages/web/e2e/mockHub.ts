@@ -495,6 +495,8 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
       contextFeedback: () => ({ items: insight.feedback }),
       contextTests: () => ({ tests: insight.tests }),
       runContextTests: () => ({ tests: insight.tests }),
+      contextPrefs: () => ({ ...insight.prefs }),
+      setContextPrefs: ({ data }) => { insight.prefs = { ...data }; return { ...data }; },
       // a generated proposals page never finishes (its schema nests), so the context page's Review asks the double
       contextProposals: ({ data }) => owners.page(data),
       addContextGroup: ({ data }) => {
@@ -530,7 +532,7 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
     'pick', 'accessInfo', 'access', 'setAccess', 'connectPages', 'connect', 'updateConnection', 'disconnect',
     'contexts', 'contextItem', 'remember', 'updateMemory', 'forget', 'linkContext', 'unlinkContext',
     'contextMetadata', 'setContextStatus', 'contextReview', 'mergeContext', 'notDuplicate', 'reextractContext', 'newContextStatus', 'setNewContextStatus', 'listValues', 'contextPlans', 'contextPlan', 'answerPlan', 'contextGroups', 'addContextGroup', 'contextProposals',
-    'traceContext', 'contextTraces', 'contextTrace', 'contextCosts', 'contextActivity', 'contextHealth', 'contextUsage', 'contextFeedback', 'contextTests', 'runContextTests',
+    'traceContext', 'contextTraces', 'contextTrace', 'contextCosts', 'contextActivity', 'contextHealth', 'contextUsage', 'contextFeedback', 'contextTests', 'runContextTests', 'contextPrefs', 'setContextPrefs',
     'dataSets', 'records', 'recordTable', 'record', 'saveRecord', 'updateRecord', 'removeRecord', 'recordVersions', 'rowActions', 'itemVersions',
   ] as const;
   // system names must match their pattern, which the generator can't read from a regex

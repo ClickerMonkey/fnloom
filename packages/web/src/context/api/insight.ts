@@ -26,6 +26,10 @@ export function insightApi(hub: Hub) {
     runTests: hub.caller('runContextTests'),
     contributors: hub.caller('contextContributors', { lastOnly: true }),
     dataset: hub.caller('exportContextDataset'),
+    setBudget: hub.caller('setContextBudget'),
+    clearBudget: hub.caller('clearContextBudget'),
+    prefs: hub.caller('contextPrefs', { dedupe: true }),
+    setPrefs: hub.caller('setContextPrefs'),
   };
 }
 

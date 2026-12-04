@@ -55,6 +55,10 @@ export function contextInsightPlugin(hub: HubServices, auth: ReturnType<typeof a
         runContextTests: ({ data, user }) => insight().views.runTests(data, as(user), AbortSignal.timeout(TRACE_WAIT)),
         contextContributors: ({ data, user }) => insight().views.contributors(data, as(user)),
         exportContextDataset: ({ data, user }) => insight().views.dataset(data, as(user)),
+        setContextBudget: ({ data, user }) => insight().budgets.set(data, as(user)),
+        clearContextBudget: ({ data, user }) => insight().budgets.clear(data, as(user)),
+        contextPrefs: ({ user }) => insight().budgets.prefs(user.id),
+        setContextPrefs: ({ data, user }) => insight().budgets.setPrefs(data, user.id),
       };
     });
 }

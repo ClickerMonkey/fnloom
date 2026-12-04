@@ -3,6 +3,7 @@
  * mock hub answers from too), a context-event channel a test pushes into, and the store built on them.
  */
 import { ContextFeedbackId, ContextProposalId, ContextTestId, IDS, QualifiedName, type ContextTraceId, type TraceStep } from '@fnloom/core';
+import { ApiError } from '@ayepi/core/client';
 import { fakeCaller } from '../../test/fakes.ts';
 import type { ContextEvents } from '../api/context.ts';
 import { ContextStore } from '../state/context.ts';
@@ -129,6 +130,13 @@ export function fakeInsight(now: () => number = Date.now) {
     runTests: fakeCaller<'runContextTests'>(() => answer(() => ({ tests: double.tests }))),
     contributors: fakeCaller<'contextContributors'>(() => answer(() => ({ rows: [], from: now() - 90 * 86_400_000, to: now() }))),
     dataset: fakeCaller<'exportContextDataset'>(() => answer(() => ({ jsonl: '{"name":"memory/holiday-pay"}\n', items: 1 }))),
+    setBudget: fakeCaller<'setContextBudget'>((args) => answer(() => {
+      if (args.maxCost > 10) { throw new ApiError(409, 'OVER_BUDGET', `${args.maxCost.toFixed(2)} is more than the hub budget of $10.00.`); }
+      return { rule: { id: IDS.budget.parse('bgt_new'), target: { scope: 'contextGroup' as const, group: args.group }, period: { window: (args.days ?? 30) * 86_400_000 }, maxCost: args.maxCost, onLimit: args.onLimit ?? 'ask', setBy: IDS.actor.parse('act_admin') } };
+    })),
+    clearBudget: fakeCaller<'clearContextBudget'>(() => answer(() => ({ removed: true }))),
+    prefs: fakeCaller<'contextPrefs'>(() => answer(() => ({ ...double.prefs }))),
+    setPrefs: fakeCaller<'setContextPrefs'>((args) => answer(() => { double.prefs = { ...args }; return { ...args }; })),
   };
   const insight = new ContextInsightStore({ api, events: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; } });
   return { insight, api, double };

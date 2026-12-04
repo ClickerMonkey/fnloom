@@ -676,7 +676,7 @@ from its own plugin (`packages/hub/src/api/web/`). Every endpoint is served on `
 the table says `GET`) and on the `/ws` socket by its `ws` id, except the ones marked "HTTP only" (a cookie, a redirect
 or a file). Event channels are on the socket only.
 
-276 endpoints and 3 event channels; 105 endpoints are for admins only, and 130 are also hub fns.
+280 endpoints and 3 event channels; 105 endpoints are for admins only, and 130 are also hub fns.
 
 **Guards.** "signed in" is the `bearerAuth` guard (a valid access token); "admin" is `adminOnly`, which refuses anyone
 who isn't an admin. Inside an endpoint the hub also applies the person's access (what they may see) and checks that
@@ -923,6 +923,10 @@ the spec (health checks, presigned files, API docs, hub MCPs, systems' client bu
 | `runContextTests` | POST | signed in | `ContextTestsRunArgs` | `ContextTestsView` |  | Body: `runContextTests`: run a scope's tests (or some by id); each result says whether it got better or worse than before. |
 | `contextContributors` | POST | signed in | `ContributorsQuery` | `ContributorsView` |  |  |
 | `exportContextDataset` | POST | signed in | `ContextDatasetArgs` | `ContextDatasetResult` |  | Body: `exportContextDataset`: a scope's items as JSON lines (name, group, question, text, tags), for evaluation sets. |
+| `setContextBudget` | POST | signed in | `ContextBudgetSetArgs` | `ContextBudgetResult` |  | A group's budget, by its managers (never above a budget that covers it); clearing removes it. |
+| `clearContextBudget` | POST | signed in | `ContextBudgetClearArgs` | `ContextBudgetResult` |  |  |
+| `contextPrefs` | POST | signed in | `{}` | `ContextPagePrefs` |  | The person's Context page choices ("Just this group"), kept on the hub so they follow them to every device. |
+| `setContextPrefs` | POST | signed in | `ContextPagePrefs` | `ContextPagePrefs` |  | Body: What the Context page remembers per person, on the hub, so it follows them to every device. |
 
 ### `contextor`
 
