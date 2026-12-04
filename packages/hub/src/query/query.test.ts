@@ -3,7 +3,7 @@ import { IDS, LIST_FIELDS, QualifiedName, ResourceUri, SystemName, TypeRecord, n
 import { afterEach, describe, expect, it } from 'vitest';
 import { chatWorld, FixtureCatalog, makeRun } from '../chat/testing.ts';
 import { instanceRow, systemRow } from '../catalog/fixtures.ts';
-import { memoryLog, RecordingBus, testStore } from '../testing.ts';
+import { memoryLog, ReadCountingStore, RecordingBus, testStore } from '../testing.ts';
 import { StoreCatalog } from '../catalog/catalog.ts';
 import { queryEnv } from './env.ts';
 import { evaluate, passes } from './evaluate.ts';
@@ -157,6 +157,11 @@ describe('the lists', () => {
     });
     await w.store.table('runs').insert(makeRun({ id: IDS.run.parse('run_w'), fn: 'fs/read', turn: IDS.turn.parse('trn_w'), actor: admin.id, status: 'done', cost: 0.01, createdAt: 5, endedAt: 9 }));
     await w.store.table('types').insert(TypeRecord.parse({ name: QualifiedName.parse('fs/Entry'), system: SystemName.parse('fs'), description: 'A file.', def: { name: 'text' }, display: { label: 'Entry' }, references: [], updatedAt: 1 }));
+    // the LLM-calls list never reads a call's request or response (whole prompts), only what it shows
+    const counting = new ReadCountingStore(w.store);
+    const counted = new HubQuery(listSources({ ...w, store: counting, access: w.deps.access, fns: NO_FN_SEARCH }, queryEnv.parse()));
+    expect((await counted.page('llmCalls', {}, admin)).items.map((c) => c.id)).toEqual(['llm_1']);
+    expect(counting.finds.filter((f) => f.table === 'llmInteractions').map((f) => f.unread)).toEqual([['request', 'response']]);
     for (const list of ['resources', 'fns', 'runs', 'modelCalls', 'llmCalls', 'sessions', 'contexts', 'notifications', 'systems', 'types'] as const) {
       const all = (await lists.page(list, {}, admin)).items.length;
       for (const [field, decl] of Object.entries<FieldDecl>(LIST_FIELDS[list].fields)) {

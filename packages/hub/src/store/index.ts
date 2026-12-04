@@ -63,6 +63,12 @@ export interface TableQuery<Row> {
   limit: number;
   /** The cursor of the previous page. */
   cursor?: string | undefined;
+  /**
+   * Fields not read: their columns are left out of the read (a large JSON field a list never shows, such as a model
+   * call's whole request), and each row gets the value given here instead (`undefined` for an optional field), checked
+   * by the row's schema like any value read.
+   */
+  unread?: Readonly<Record<string, unknown>> | undefined;
 }
 
 /** The scalar fields of a row whose values are numbers: the ones `Table.totals` can add up. */

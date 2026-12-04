@@ -39,10 +39,13 @@ export class DriverTable<Row, Key> implements Table<Row, Key> {
     const { limit } = query;
     const columns = orderColumns(this.name, this.#codec.layout, query.order);
     const condition = all([whereCondition(this.name, this.#codec.layout, query.where, this.#sql), afterCursor(this.name, columns, query.cursor)]);
-    const rows = await this.#scope.db.selectFrom(this.name).selectAll().where(condition).orderBy(orderBy(columns, this.#sql)).limit(limit + 1).execute();
+    const unread = query.unread === undefined ? undefined : Object.keys(query.unread);
+    const select = this.#scope.db.selectFrom(this.name);
+    const read = unread === undefined ? select.selectAll() : select.select([KEY_COLUMN, ...[...this.#codec.layout.keys()].filter((column) => !unread.includes(column))]);
+    const rows = await read.where(condition).orderBy(orderBy(columns, this.#sql)).limit(limit + 1).execute();
     const page = rows.slice(0, limit);
     const last = page.at(-1);
-    const items = page.map((cells) => this.#codec.decode(cells));
+    const items = page.map((cells) => (query.unread === undefined ? this.#codec.decode(cells) : this.#codec.decode(cells, query.unread)));
     return rows.length > limit && last !== undefined ? { items, cursor: makeCursor(this.name, columns, last) } : { items };
   }
 

@@ -133,6 +133,14 @@ describe('rows', () => {
     expect(await lines.totals({ where: { actor: actorId(9) }, sum: ['cost'], by: 'purpose' })).toEqual([]);
   });
 
+  it('leaves unread fields in the database, standing their given values in', async () => {
+    const notifications = store.table('notifications');
+    await notifications.insert(notification(1, { body: 'a long body' }));
+    const page = await notifications.find({ where: {}, limit: 5, unread: { body: '' } });
+    expect(page.items).toEqual([notification(1, { body: '' })]);
+    expect(await notifications.get(notification(1).id)).toEqual(notification(1, { body: 'a long body' }));
+  });
+
   it('stores every member of a union row', async () => {
     const actors = store.table('actors');
     await actors.insert({ id: actorId('g'), kind: 'group', name: 'Team', about: '', createdAt: 1, disabled: false });
