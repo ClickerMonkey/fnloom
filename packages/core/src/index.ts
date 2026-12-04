@@ -143,6 +143,7 @@ export * from './sign-in.ts';
 export * from './stores.ts';
 export * from './flow.ts';
 export * from './llm-fns.ts';
+export * from './subagent.ts';
 export * from './vault.ts';
 export * from './capabilities.ts';
 export * from './license.ts';

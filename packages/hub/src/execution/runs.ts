@@ -15,6 +15,7 @@ import {
   type ProgressWire, type ResumeWire, type Run, type RunId, type RunInfo, type RunRequest, type RunSettled, type RunStatus, type RunText, type RunUpdate,
   type Turn, type UndoOutcome, type Usd, type RunControlAction, type FnError, type InputProblem, type InvalidInput, type Compact,
   flagsVerdict, proposalSubjectOf, type CompareFork, type SessionId, type ApprovalPreview, type ProposalAsk, type Approver, type PreviewPart, type SensitivityFlag, type InstanceName, type ProposedRun, type ProposeRun, type UserInfo, type QualifiedName, qualify,
+  SUBAGENT_FN, SUBAGENT_KEY, subagentAllows, subagentRefusal,
 } from '@fnloom/core';
 import { HUB_SYSTEM, systemAvailability } from '../catalog/availability.ts';
 import { installCard } from '../link/install.ts';
@@ -41,6 +42,11 @@ import type { StreamMask } from '../vault/guard.ts';
  */
 export function chatOwn(run: Pick<Run, 'session' | 'background'>, parent: Pick<Run, 'parent'> | undefined): boolean {
   return run.session !== undefined && !run.background && parent?.parent === undefined;
+}
+
+/** Whether a run is a subagent's own agent: the agent run `hub/subagent` started (its turn is the subagent's own). */
+export function isSubagentAgent(run: Pick<Run, 'kind' | 'key' | 'parent'>): boolean {
+  return run.kind === AGENT_KIND && run.parent !== undefined && run.key === SUBAGENT_KEY;
 }
 
 /** Why a signal aborted, as an error. */
@@ -347,6 +353,8 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
         return { run: existing.id, settled: this.#waitFor(existing) };
       }
       await this.#checkDep(parent, fn);
+      // a subagent's own calls keep to its fn lists, whatever its prompt offered it (`core/subagent.ts`)
+      if (!blockedCall) await this.#checkSubagentFn(parent, fn);
       // an agent called under other agents: within the hub's nesting limit, and itself only as often as it allows
       if (fn.decl.kind === AGENT_KIND) await this.#checkAgentDepth(parent, fn);
     }
@@ -583,7 +591,7 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
     // a fn whose asking depends on its args says who it asks, unless a policy says otherwise (`RunExecutor.asks`)
     const asks = this.#executors.get(executorKind(fn))?.asks?.({ fn: fn.name, args: input.args });
     const decision = await this.#deps.policies.decide({
-      fn: fn.name, actor: input.actor, turnUser: turn.user.id, args, run: id, caller: input.caller, ...(input.session === undefined ? {} : { session: input.session }),
+      fn: fn.name, actor: input.actor, turnUser: turn.user.id, args, run: id, caller: input.caller, ...(await this.#approvalSession(input.session)),
       ...(asks === 'allow' ? { autoAllowed: true } : asks === undefined ? {} : { ask: asks }),
       ...(preview === undefined ? {} : { preview, form: () => previewed.ask }),
       ...(sensitive.effect === 'ask' ? { sensitive: true } : {}),
@@ -622,9 +630,21 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
     return fns;
   }
 
-  /** The compare variant a session is the fork of, if it is one (`Session.fork`). */
+  /**
+   * The chat a run's approvals belong to: its own session, or for a subagent's the chat it was started from, so the
+   * person sees them there and a "this chat" answer given there counts for its subagents too.
+   */
+  async #approvalSession(session: SessionId | undefined): Promise<{ session?: SessionId }> {
+    if (session === undefined) return {};
+    const row = await this.#deps.store.table('sessions').get(session);
+    return { session: row?.subagent === undefined ? session : row.subagent.chat ?? session };
+  }
+
+  /** The compare variant a session is the fork of, if it is one (`Session.fork`); a subagent's, through its chat. */
   async #variantOf(session: SessionId | undefined): Promise<{ variant?: CompareFork }> {
-    const fork = session === undefined ? undefined : (await this.#deps.store.table('sessions').get(session))?.fork;
+    const row = session === undefined ? undefined : await this.#deps.store.table('sessions').get(session);
+    const chat = row?.subagent?.chat;
+    const fork = chat === undefined ? row?.fork : (await this.#deps.store.table('sessions').get(chat))?.fork;
     return fork === undefined ? {} : { variant: fork };
   }
 
@@ -1514,6 +1534,18 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
    * payload's `selfCalls` allows (0 when absent). Refused before anything is written: no run, no approval. The caller is
    * told which limit stopped it and to finish with what it has (product's `agentChainRefusal`).
    */
+  /**
+   * A call a subagent's own agent makes must be to a fn its session's fn lists allow (`subagentAllows`), and
+   * `hub/subagent` only while it may still hand work on. Its prompt never offers it anything else; this holds even
+   * when the model names one anyway. Calls further down (a fn it called calling its deps) are their fns' own.
+   */
+  async #checkSubagentFn(parent: Run, fn: FnRecord): Promise<void> {
+    if (!isSubagentAgent(parent) || parent.session === undefined) return;
+    const scope = (await this.#deps.store.table('sessions').get(parent.session))?.subagent;
+    if (scope === undefined || subagentAllows(scope, fn.name)) return;
+    throw new RunRefused(fnError('caller', `${fn.name} can't be used here: ${subagentRefusal(scope, fn.name)}.`, 'outside-subagent'));
+  }
+
   async #checkAgentDepth(parent: Run, fn: FnRecord): Promise<void> {
     const max = this.#deps.settings.execution.FNLOOM_AGENT_MAX_DEPTH;
     let agents = 1;
@@ -1525,7 +1557,9 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
       run = run.parent === undefined ? undefined : await this.#deps.store.table('runs').get(run.parent);
     }
     const allowed = selfCallsOf(fn);
-    if (copies > allowed) {
+    // a subagent's own agent (`hub/subagent` starts the chat's agent again) is handed work, not calling itself: only
+    // the hub's nesting limit holds it
+    if (copies > allowed && parent.fn !== SUBAGENT_FN) {
       throw new RunRefused(fnError('caller', allowed === 0
         ? `${fn.name} can't call itself: it is already running above this call. Finish with what you have instead.`
         : `${fn.name} may call itself only ${String(allowed)} time${allowed === 1 ? '' : 's'} deep, and that is used up here. Finish with what you have instead.`, AGENT_DEPTH));
@@ -1609,6 +1643,12 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
 
   /** A turn's root agent run settled: the turn has ended (chat settles the turns of fns people run themselves). */
   async #settleTurn(run: Run): Promise<void> {
+    // a subagent's agent ends its own turn, in its own chat, though it runs under the `hub/subagent` run
+    if (isSubagentAgent(run)) {
+      const status = run.status === 'done' || run.status === 'undone' ? 'done' : run.status === 'cancelled' ? 'cancelled' : 'failed';
+      await this.#deps.turns.settle(run.turn, status);
+      return;
+    }
     if (run.parent !== undefined) return;
     // a system's own turn, made for a run it proposed, ends with that run
     const proposed = run.key.startsWith(PROPOSED_KEY);

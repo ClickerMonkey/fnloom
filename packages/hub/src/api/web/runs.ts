@@ -6,7 +6,9 @@
  */
 import { reject } from '@ayepi/core';
 import { plugin } from '@ayepi/plugin';
-import { runsSlice, compact, RunSummary, type LlmInteraction, type Run, type RunId, type TreeNode, type Turn } from '@fnloom/core';
+import { runsSlice, compact, RunSummary, type LlmInteraction, type Run, type RunId, type SessionId, type TreeNode, type Turn, type TurnId } from '@fnloom/core';
+import type { HubStore } from '../../store/index.ts';
+import { subagentTurns } from '../../chat/subagents.ts';
 import type { HubServices } from '../../boot/index.ts';
 import { personOperations } from '../person-ops.ts';
 import { visibleRun, visibleSession, visibleTurn, type FullHandlers } from './access.ts';
@@ -32,6 +34,19 @@ export function buildTree(turn: Pick<Turn, 'root'>, runs: readonly Run[], calls:
   return root === undefined ? undefined : node(root);
 }
 
+/**
+ * A turn's runs and LLM calls for its tree, with its subagents' (`hub/subagent`): a subagent answers in a turn of its
+ * own, but its agent run is a child of the `hub/subagent` run, so its runs hang under that run in this turn's tree.
+ */
+export async function treeRuns(store: HubStore, turn: TurnId): Promise<{ runs: Run[]; calls: LlmInteraction[] }> {
+  const turns = [turn, ...await subagentTurns(store, turn)];
+  const [runs, calls] = await Promise.all([
+    allRows(store.table('runs'), { where: { turn: { in: turns } }, order: [['createdAt', 'asc']] }),
+    allRows(store.table('llmInteractions'), { where: { turn: { in: turns } }, order: [['queuedAt', 'asc']] }),
+  ]);
+  return { runs, calls };
+}
+
 /** The runs plugin. */
 export function runsPlugin(hub: HubServices, auth: ReturnType<typeof authPlugin>, reads: HubReads) {
   const person = personOperations(hub);
@@ -54,7 +69,17 @@ export function runsPlugin(hub: HubServices, auth: ReturnType<typeof authPlugin>
           allRows(store.table('handlerCalls'), { where: { status: 'pending' } }),
         ]);
         const runs = await Promise.all([...new Set([...approvals.map((a) => a.run), ...calls.map((c) => c.run)])].map((id) => store.table('runs').get(id)));
-        const here = new Set(runs.flatMap((run) => (run?.session === data.session ? [run.id] : [])));
+        // a subagent's runs ask in the chat it was started from (`Session.subagent.chat`)
+        const chats = new Map<SessionId, SessionId | undefined>();
+        const chatOf = async (session: SessionId): Promise<SessionId | undefined> => {
+          if (!chats.has(session)) { chats.set(session, (await store.table('sessions').get(session))?.subagent?.chat); }
+          return chats.get(session);
+        };
+        const here = new Set<RunId>();
+        for (const run of runs) {
+          if (run?.session === undefined) { continue; }
+          if (run.session === data.session || await chatOf(run.session) === data.session) { here.add(run.id); }
+        }
         return {
           approvals: approvals.filter((a) => here.has(a.run)),
           handlers: calls.filter((c) => here.has(c.run) && 'user' in c.answerer && c.answerer.user === user.id),

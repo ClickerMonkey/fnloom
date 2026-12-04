@@ -103,6 +103,26 @@ chat already sent, so the provider's cache covers most of it, with one more mess
 A compaction is a model call like any other: it shows its cost and counts toward budgets. If a budget refuses it or the
 model fails, the chat is left as it was and the line says why.
 
+### Subagents
+
+The chat can hand a self-contained piece of work (reading through many files, a careful check, a draft, or one of
+several parts of a bigger job) to a **subagent**: a second chat agent that gets only the brief the chat wrote for it,
+works in a chat of its own and answers back. It finds and loads fns and context as the chat does, gets suggestions and
+your memories for its brief, and acts for you with your permissions, never more:
+
+- **Kept to some fns** when the chat says so (only the file fns, say), and never to a fn the chat itself couldn't use.
+- **Within limits** the chat sets (spend, tokens, model calls, steps, time, a model or model category), always inside
+  what the message has left: what it spends counts toward the message, the chat and your budgets.
+- **Its approvals come to you** in the chat that started it, like the chat's own.
+- **It works in the chat's own state** (the working folder a fn set, say): what it changes there shows in the chat, and
+  undoing the chat's message puts it back. When the chat and a subagent change the same thing at once, the later
+  change wins, and a change made from what was there before is tried again on top of the other.
+- **In the run tree** its run hangs under the chat's call, with every fn it called. The call's details say how it
+  ended, the limits it ran under, and open its run or its chat. Stopping the chat stops it too.
+
+A subagent can't start subagents of its own unless the chat allows it, and the hub caps how deep they go
+(`FNLOOM_SUBAGENT_MAX_DEPTH`, 2). **Admin › Policies** can ask before `hub/subagent` runs, or turn it off.
+
 ## Give it more to work with
 
 - **Files:** the fs system serves the folder you started `fnloom` in. Ask about its files, or have it run commands.

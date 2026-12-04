@@ -21,7 +21,7 @@ import type { HubStore } from '../store/index.ts';
 import type { AccessScope } from '../access/index.ts';
 import { keepSeen } from '../access/hits.ts';
 import { seesContextNamed } from '../access/scope.ts';
-import { allowsSystem, searchSystems } from '../chat/support.ts';
+import { allowsFn, allowsSystem, searchSystems } from '../chat/support.ts';
 import type { HubFnCtx, HubFns, HubUndoCtx } from '../execution/executors.ts';
 import type { HandlerRelay } from '../execution/handlers.ts';
 import { parseSectionIndexKey } from '../index/indexer.ts';
@@ -341,8 +341,8 @@ export function registerHubFns(fns: HubFns, deps: HubFnDeps): void {
       deps.mcpScope === undefined ? undefined : deps.mcpScope(ctx.request.run.caller),
       deps.access(actor),
     ]);
-    // in a session only its systems' items; through a hub MCP only what it exposes
-    const keep = (item: SearchItemKind, name: QualifiedName): boolean => (session === undefined || allowsSystem(session, splitName(name).system))
+    // in a session only its systems' items (a subagent's: only the fns its lists allow); through a hub MCP only what it exposes
+    const keep = (item: SearchItemKind, name: QualifiedName): boolean => (session === undefined || (allowsSystem(session, splitName(name).system) && (item !== 'fn' || allowsFn(session, name))))
       && (scope === undefined || (item === 'fn' ? scope.fns.has(name) : scope.context.has(name)));
     // the model sees what it can't use too, each hit marked with what blocks it, unless it asks for usable ones only;
     // never a fn not for the model; the admin's search decisions judge hits against the turn's latest user message

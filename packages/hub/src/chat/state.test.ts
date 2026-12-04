@@ -180,3 +180,65 @@ describe('session state', () => {
     expect(await w.chat.state.set({ run: cd }, { patch: { cwd: '/a' }, clear: [] })).toEqual({ version: 1 });
   });
 });
+
+describe('a subagent\'s session state', () => {
+  /** A subagent's hidden chat started from the world's chat, sharing its state, and a run in it. */
+  async function withSubagent() {
+    const w = await world();
+    const own = IDS.session.parse('ses_subagent');
+    await w.store.table('sessions').insert({
+      ...w.session, id: own, forkOf: w.session.id, subagentOf: IDS.run.parse('run_handoff'),
+      subagent: { run: IDS.run.parse('run_handoff'), turn, chat: w.session.id, state: w.session.id, level: 1, depthLeft: 0, limits: { maxSpend: 1, timeout: 60_000, depth: 0 } },
+    });
+    const inSubagent = async (id: string, fn: `${string}/${string}`): Promise<RunId> => {
+      const row = makeRun({ id: IDS.run.parse(id), fn, turn, actor: w.admin.id, session: own });
+      await w.store.table('runs').insert(row);
+      return row.id;
+    };
+    return { ...w, own, inSubagent };
+  }
+
+  it('is the calling chat\'s: what the subagent writes shows in the chat, and the other way round', async () => {
+    const w = await withSubagent();
+    const sub = await w.inSubagent('run_sub_cd', 'fs/cd');
+    const chat = await w.run('run_chat_bash', 'fs/bash');
+    await w.chat.state.set({ run: sub }, { patch: { cwd: '/repo' }, clear: [] });
+    expect(await w.chat.state.get({ run: chat })).toEqual({ values: { cwd: '/repo' }, version: 1 });
+    // the chat's people hear of it in the chat
+    expect(w.bus.of('state.changed').at(-1)).toMatchObject({ session: w.session.id, system: 'fs' });
+    await w.chat.state.set({ run: chat }, { patch: { cwd: '/other' }, clear: [] });
+    expect((await w.chat.state.get({ run: sub })).values).toEqual({ cwd: '/other' });
+    // it keeps nothing of its own
+    expect(await w.store.table('stateFields').count({ session: w.own })).toBe(0);
+  });
+
+  it('loses no update when the chat and a subagent write at once: a field each merges, a read-then-write is retried', async () => {
+    const w = await withSubagent();
+    const sub = await w.inSubagent('run_sub_bash', 'fs/bash');
+    const chat = await w.run('run_chat_bash', 'fs/bash');
+    // two writes of different fields at the same time: both kept
+    await Promise.all([
+      w.chat.state.set({ run: sub }, { patch: { cwd: '/sub' }, clear: [] }),
+      w.chat.state.set({ run: chat }, { patch: { last: 1 }, clear: [] }),
+    ]);
+    expect((await w.chat.state.get({ run: chat })).values).toEqual({ cwd: '/sub', last: 1 });
+    // both read the same version, then both write: the second is refused, reads again and writes on top
+    const seen = await w.chat.state.get({ run: sub });
+    const also = await w.chat.state.get({ run: chat });
+    expect(await w.chat.state.set({ run: sub }, { patch: { last: Number(seen.values['last']) + 1 }, clear: [], version: seen.version })).toEqual({ version: seen.version + 1 });
+    expect(await w.chat.state.set({ run: chat }, { patch: { last: Number(also.values['last']) + 1 }, clear: [], version: also.version })).toEqual({ conflict: true });
+    const again = await w.chat.state.get({ run: chat });
+    await w.chat.state.set({ run: chat }, { patch: { last: Number(again.values['last']) + 1 }, clear: [], version: again.version });
+    expect((await w.chat.state.get({ run: sub })).values).toEqual({ cwd: '/sub', last: 3 });
+  });
+
+  it('is put back in the chat when the subagent\'s run is undone, unless changed since', async () => {
+    const w = await withSubagent();
+    const chat = await w.run('run_chat_cd', 'fs/cd');
+    const sub = await w.inSubagent('run_sub_cd', 'fs/cd');
+    await w.chat.state.set({ run: chat }, { patch: { cwd: '/start' }, clear: [] });
+    await w.chat.state.set({ run: sub }, { patch: { cwd: '/moved' }, clear: [] });
+    await w.chat.state.revert(sub);
+    expect((await w.chat.state.get({ run: chat })).values).toEqual({ cwd: '/start' });
+  });
+});

@@ -24,7 +24,7 @@ import type { People } from './people.ts';
 import { continuableTurn, UNTITLED, type StoreSessionService } from './sessions.ts';
 import type { StoreCompareService } from './compare.ts';
 import type { StreamBuffer, StreamedText } from './streams.ts';
-import { allowsSystem, clip, participantOf, peopleOf, unmark } from './support.ts';
+import { allowsFn, allowsSystem, clip, participantOf, peopleOf, unmark } from './support.ts';
 import { allRows } from '../store/rows.ts';
 import { timeInfo } from '../execution/time.ts';
 
@@ -141,6 +141,41 @@ export class StoreTurnService implements TurnService {
       if (end !== undefined) { await this.settle(turn, end); }
     }
     return { turn, message };
+  }
+
+  /**
+   * A subagent's first message (`hub/subagent`, `chat/subagents.ts`): the command its caller wrote, sent into the
+   * subagent's own chat as a message is, so it is read the same way: the hub's extras (the time, the systems), the
+   * suggested and loaded fns and context, the person's recalled memories and the hooks' blocks. It is written by the
+   * calling agent for the person, and makes the subagent's turn (under `parentTurn`, with `limits`), whose agent the
+   * caller starts. Nobody is notified of it.
+   */
+  async subagentTurn(input: {
+    session: Session; author: ActorId; text: string; user: UserInfo; actor: ActorId; client?: ClientInfo | undefined; limits: ResolvedLimits; parentTurn: TurnId;
+  }): Promise<Turn> {
+    const { session } = input;
+    const turn = mintId('turn', this.#deps.random);
+    const access = await this.#deps.access.scope(input.actor);
+    const { parts: extraParts, suggestions, announcedSystems } = await this.#parts.enricher.enrich({ session, turn, text: input.text, user: input.user });
+    const message: ChatMessage = {
+      id: mintId('message', this.#deps.random), session: session.id, turn, author: input.author, role: 'user', parts: [{ type: 'text', text: input.text }, ...extraParts], runs: [], status: 'done',
+      replyAll: false, answerers: [], createdAt: this.#deps.clock(), ...(suggestions === undefined ? {} : { suggestions }),
+    };
+    const record: Turn = {
+      ...this.#turn({ id: turn, session, message: message.id, user: input.user, actor: input.actor, client: input.client, limits: input.limits, running: true }),
+      parentTurn: input.parentTurn,
+    };
+    await this.#deps.store.tx(async (store) => {
+      await store.table('turns').insert(record);
+      await store.table('messages').insert(message);
+    });
+    this.#deps.bus.publish('message', { message });
+    await this.#parts.sessions.save(session.id, {
+      ...this.#sessionAfterSend(session, message, input.text, await this.#loads(session, extraParts, access), []),
+      ...(announcedSystems === undefined ? {} : { announcedSystems }), status: 'running',
+    });
+    this.#deps.log.info('chat.subagent.turn', { session: session.id, turn, parentTurn: input.parentTurn, parts: message.parts.length });
+    return record;
   }
 
   async invoke(input: { session: SessionId; author: ActorId; fn: QualifiedName; args: Json; on?: InstanceName | undefined; client: ClientInfo }): Promise<{ turn: TurnId; run: RunId }> {
@@ -502,7 +537,8 @@ export class StoreTurnService implements TurnService {
       const checked = await Promise.all(names.map(async (name) => allowsSystem(session, splitName(name).system) && (await this.#deps.catalog.availability(name)) === true && await sees(name)));
       return names.filter((_, i) => checked[i] === true);
     };
-    const seesFn = (name: QualifiedName): Promise<boolean> => Promise.resolve(access.mayUse({ name, system: splitName(name).system }));
+    // a subagent's chat loads only the fns its lists allow
+    const seesFn = (name: QualifiedName): Promise<boolean> => Promise.resolve(access.mayUse({ name, system: splitName(name).system }) && allowsFn(session, name));
     const seesContext = (name: QualifiedName): Promise<boolean> => seesContextNamed(access, (n) => this.#deps.catalog.context(n), name, session.id);
     // the fns the suggestions chooser loaded for the turn join the tools too (their context is in the message itself)
     return { tools: await usable([...asked.flatMap((b) => b.fns ?? []), ...loadedFnsIn(extras), ...fileReaders(parts)], seesFn), context: await usable(asked.flatMap((b) => b.context ?? []), seesContext) };

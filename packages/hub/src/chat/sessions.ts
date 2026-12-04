@@ -98,7 +98,7 @@ export class StoreSessionService implements SessionService {
   async list(viewer: ActorId, query: Compact<SessionListQuery>): Promise<Page<SessionSummary>> {
     const page = await filteredPage(
       this.#deps.store.table('sessions'),
-      { where: { owner: viewer, archived: false, forkOf: { exists: false } }, order: [['updatedAt', 'desc']], limit: query.limit ?? this.#deps.settings.chat.FNLOOM_SESSION_PAGE, cursor: query.cursor },
+      { where: { owner: viewer, archived: false, forkOf: { exists: false }, subagentOf: { exists: false } }, order: [['updatedAt', 'desc']], limit: query.limit ?? this.#deps.settings.chat.FNLOOM_SESSION_PAGE, cursor: query.cursor },
       () => true,
     );
     return { items: page.items.map((s) => SessionSummary.parse(s)), ...(page.cursor === undefined ? {} : { cursor: page.cursor }) };
@@ -312,6 +312,7 @@ export class StoreSessionService implements SessionService {
 
   /** Tell a session's people it changed. */
   changed(session: Session): void {
-    this.#deps.bus.publish('session.changed', { session: SessionSummary.parse(session), participants: audienceOf(session) });
+    // a subagent's chat is never listed, so its people's lists don't hear of it (whoever has it open still does)
+    this.#deps.bus.publish('session.changed', { session: SessionSummary.parse(session), participants: session.subagentOf === undefined ? audienceOf(session) : [] });
   }
 }

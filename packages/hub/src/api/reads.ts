@@ -19,9 +19,9 @@ import { HubGraph } from '../graph/graph.ts';
 import { HubQuery } from '../query/service.ts';
 import { listSources } from '../query/sources.ts';
 import { knownSystem } from './admin-ops.ts';
-import { allRows, someRows } from '../store/rows.ts';
+import { someRows } from '../store/rows.ts';
 import { visibleRun, visibleSession, visibleTurn, type Viewer } from './web/access.ts';
-import { buildTree } from './web/runs.ts';
+import { buildTree, treeRuns } from './web/runs.ts';
 import { itemVersionsPage } from '../catalog/versions.ts';
 import { systemView } from './web/systems.ts';
 
@@ -92,10 +92,7 @@ export function hubReads(hub: HubServices): HubReads {
     run_get: (data, who) => visibleRun(hub, data.run, who),
     run_tree: async (data, who) => {
       const turn = await visibleTurn(hub, data.turn, who);
-      const [runs, calls] = await Promise.all([
-        allRows(store.table('runs'), { where: { turn: turn.id }, order: [['createdAt', 'asc']] }),
-        allRows(store.table('llmInteractions'), { where: { turn: turn.id }, order: [['queuedAt', 'asc']] }),
-      ]);
+      const { runs, calls } = await treeRuns(store, turn.id);
       const tree = buildTree(turn, runs, calls);
       if (tree === undefined) { throw reject(404, 'TURN_HAS_NO_RUNS', 'nothing has run in this turn yet'); }
       return tree;

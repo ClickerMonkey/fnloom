@@ -14,6 +14,7 @@ import type { HubServices } from '../../boot/index.ts';
 import { checkSpec, specOf, tryLlmFn, type LlmFnDeps } from '../../boot/llm-fns.ts';
 import { stateOf } from '../../execution/agent.ts';
 import { causeOf, RunRefused } from '../../execution/errors.ts';
+import { isSubagentAgent } from '../../execution/runs.ts';
 import { allRows } from '../../store/rows.ts';
 import { openPersonTurn, userInfo, visibleRun, type FullHandlers } from './access.ts';
 import type { authPlugin } from './auth.ts';
@@ -42,8 +43,8 @@ export async function runTranscript(hub: HubServices, id: RunId, user: Pick<User
   const ordered = [...calls].sort((a: LlmInteraction, b: LlmInteraction) => a.iteration - b.iteration || a.queuedAt - b.queuedAt);
   const first = ordered[0];
   const system = first?.request.messages.filter((message) => message.role === 'system').map((message) => textOf(message.content)).join('\n\n');
-  // the conversation: a session's agent keeps it on its session, any other agent on its run
-  const messages = run.session !== undefined && run.parent === undefined
+  // the conversation: a session's agent keeps it on its session (a subagent's too, in its own chat), any other agent on its run
+  const messages = run.session !== undefined && (run.parent === undefined || isSubagentAgent(run))
     ? (await hub.store.table('sessions').get(run.session))?.transcript ?? []
     : state.messages ?? [];
   const approvals = await Promise.all(children.map((child) => allRows(hub.store.table('approvals'), { where: { run: child.id } })));

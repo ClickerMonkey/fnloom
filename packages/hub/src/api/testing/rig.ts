@@ -258,7 +258,7 @@ export function fakeServices(fakes: Fakes = {}): Pick<HubServices, ModuleKey> {
       ...fakes.execution,
     }),
     chat: group('chat', keysOf<HubServices['chat']>({
-      sessions: true, turns: true, reply: true, enrich: true, state: true, deliveries: true, undo: true, mentions: true, presence: true, notifications: true, approvers: true, suggestions: true, compare: true,
+      sessions: true, turns: true, reply: true, enrich: true, state: true, deliveries: true, undo: true, mentions: true, presence: true, notifications: true, approvers: true, suggestions: true, compare: true, subagents: true,
     }), fakes.chat),
     index: group('index', keysOf<HubServices['index']>({ embedders: true, indexer: true, search: true, suggest: true, images: true, choices: true }), fakes.index),
     contextor: group('contextor', keysOf<HubServices['contextor']>({ planner: true, limits: true, tokens: true, graph: true, views: true, dynamic: true }), fakes.contextor),

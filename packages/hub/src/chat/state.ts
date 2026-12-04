@@ -5,7 +5,10 @@
  *
  * Every write bumps the session's counter for that system, and each field remembers the counter value of its last
  * write; an owner's version is the newest of its own fields, so writes to fields it doesn't declare never conflict
- * with it. Cleared fields keep their clearing version in the counter row, so versions never go back. Writes by runs
+ * with it. A subagent's runs use the calling chat's state (`SubagentScope.state`), so the same rule holds between a
+ * chat's agent and its subagents working at once: a write touches only its own fields (per-field, last write wins), and
+ * an update made from what it read (`ctx.state.update`, with `version`) is refused and retried when one of its fields
+ * changed meanwhile, so no update is lost. Cleared fields keep their clearing version in the counter row, so versions never go back. Writes by runs
  * are recorded on the run with the value before, so undoing the turn puts them back.
  */
 import {
@@ -169,6 +172,15 @@ export class TableStateService implements StateService {
     this.#publish(scope, reverted);
   }
 
+  /**
+   * The session whose state a run's session uses: its own, or for a subagent's chat the calling chat's
+   * (`SubagentScope.state`), so a subagent's fns read and write the state the chat sees.
+   */
+  async #stateSession(session: SessionId | undefined): Promise<SessionId | undefined> {
+    if (session === undefined) { return undefined; }
+    return (await this.#deps.store.table('sessions').get(session))?.subagent?.state ?? session;
+  }
+
   /** The object type a state declaration names (directly, or through a named type). */
   async #objectShape(def: GinTypeDef | undefined, depth = 0): Promise<GinTypeDef | undefined> {
     if (def === undefined) { return undefined; }
@@ -186,7 +198,7 @@ export class TableStateService implements StateService {
       if (run === undefined) { throw new ChatError('not-found', `No run ${owner.run}.`); }
       const fn = await this.#deps.catalog.fn(run.fn);
       const system = fn?.system ?? run.system;
-      return { session: run.session ?? turnScope(run.turn), system, fields: await this.fields(system, fn?.decl.state), by: { run: run.id }, run: run.id };
+      return { session: await this.#stateSession(run.session) ?? turnScope(run.turn), system, fields: await this.fields(system, fn?.decl.state), by: { run: run.id }, run: run.id };
     }
     const delivery = await this.#deps.store.table('deliveries').get(owner.delivery);
     if (delivery === undefined) { throw new ChatError('not-found', `No delivery ${owner.delivery}.`); }

@@ -1,6 +1,6 @@
 /** Small helpers the chat services share: a monotonic clock, agent actors, session scoping, paging and system calls. */
 import {
-  IDS, QualifiedName, splitName, type SystemName, type ActorId, type AgentActor, type FnRecord, type Json, type ManifestSection, type Participant, type Session, type SessionId,
+  IDS, QualifiedName, splitName, subagentAllows, type SystemName, type ActorId, type AgentActor, type FnRecord, type Json, type ManifestSection, type Participant, type Session, type SessionId,
   type TurnId,
 } from '@fnloom/core';
 import { canonicalJson } from '@fnloom/sdk';
@@ -77,6 +77,14 @@ export function peopleOf(session: Session): Participant[] {
 /** Whether a session lets a system's fns, context, mentions and hooks apply. The hub's own always do. */
 export function allowsSystem(session: Pick<Session, 'systems'>, system: string): boolean {
   return system === HUB_SYSTEM || session.systems === 'all' || session.systems.some((s) => s === system);
+}
+
+/**
+ * Whether a session lets its agent use a fn by name, as far as a subagent's fn lists go (`subagentAllows`): any fn in a
+ * chat that isn't a subagent's. The systems, the person's access and the fn's availability are asked separately.
+ */
+export function allowsFn(session: Pick<Session, 'subagent'>, fn: string): boolean {
+  return subagentAllows(session.subagent, fn);
 }
 
 /** The systems an index search for a session covers: the ones it enables, and always the hub's own. */

@@ -4,17 +4,17 @@
  * once per fn version. Whether a session may use a fn (switched on, available, a system the session uses) is
  * answered here too, so every mode and contextor asks the same question the same way.
  */
-import { effectsLine, RESULT_TABLE_ROUTING, type Audience, type FnBlock, type FnRefusal, type FnRecord, type QualifiedName, type RegistryEffect, type Session, type TypeRecord } from '@fnloom/core';
+import { effectsLine, RESULT_TABLE_ROUTING, subagentRefusal, type Audience, type FnBlock, type FnRefusal, type FnRecord, type QualifiedName, type RegistryEffect, type Session, type TypeRecord } from '@fnloom/core';
 import { returnsTable } from '@fnloom/sdk';
 import type { AccessScope } from '../access/index.ts';
 import type { Catalog } from '../catalog/index.ts';
 import { GinScopes } from '../catalog/scope.ts';
-import { allowsSystem } from '../chat/support.ts';
+import { allowsFn, allowsSystem } from '../chat/support.ts';
 import type { FnView, FnViewSource } from './index.ts';
 
-/** Whether a session (or an agent outside one) may use a fn now, for a person who may see it. */
-export function usable(record: FnRecord, session: Pick<Session, 'systems'> | undefined, access: AccessScope): boolean {
-  return !record.disabled && record.available === true && (session === undefined || allowsSystem(session, record.system)) && access.mayUse(record);
+/** Whether a session (or an agent outside one) may use a fn now, for a person who may see it: a subagent's only those its fn lists allow. */
+export function usable(record: FnRecord, session: Pick<Session, 'systems' | 'subagent'> | undefined, access: AccessScope): boolean {
+  return !record.disabled && record.available === true && (session === undefined || (allowsSystem(session, record.system) && allowsFn(session, record.name))) && access.mayUse(record);
 }
 
 /** Whether an audience (a fn's `visibility`, a context item's `suggest`) includes the model. */
@@ -26,7 +26,7 @@ export function forModel(audience: Audience): boolean {
  * Whether the model may run a fn by name (static `run`, `load`, `inspect`): usable here, and meant for the model. A fn
  * of visibility `none` (the hub's own, such as `web/fetch_raw`) or `user` is never run for the model, whatever it names.
  */
-export function modelMayUse(record: FnRecord, session: Pick<Session, 'systems'> | undefined, access: AccessScope): boolean {
+export function modelMayUse(record: FnRecord, session: Pick<Session, 'systems' | 'subagent'> | undefined, access: AccessScope): boolean {
   return usable(record, session, access) && forModel(record.decl.visibility);
 }
 
@@ -36,12 +36,13 @@ export function modelMayUse(record: FnRecord, session: Pick<Session, 'systems'> 
  * An unavailable fn says why in the hub's own words (its availability's `detail`, "database/create_table changed and
  * waits for an admin to approve it"), never a bare "unavailable". A fn the person can't see reads as missing.
  */
-export function fnRefusal(record: FnRecord | undefined, session: Pick<Session, 'systems'> | undefined, access: AccessScope): FnBlock | undefined {
+export function fnRefusal(record: FnRecord | undefined, session: Pick<Session, 'systems' | 'subagent'> | undefined, access: AccessScope): FnBlock | undefined {
   if (record === undefined || !access.seesFn(record)) return { code: 'no-such-fn', reason: 'no such fn' };
   if (modelMayUse(record, session, access)) return undefined;
   const { system } = record;
   if (record.disabled) return { code: 'disabled', reason: `${record.name} is switched off`, system };
   if (session !== undefined && !allowsSystem(session, system)) return { code: 'other-system', reason: `this session does not use ${system}`, system };
+  if (session?.subagent !== undefined && !allowsFn(session, record.name)) return { code: 'outside-subagent', reason: subagentRefusal(session.subagent, record.name), system };
   if (!forModel(record.decl.visibility)) return { code: 'not-for-model', reason: 'not for the model', system };
   // every other check passed above, so one of these two is what blocks it
   return unavailableBlock(record, access) ?? { code: 'connect-account', reason: 'connect your account to use this fn', system };
@@ -59,10 +60,11 @@ export function unavailableBlock(record: FnRecord, access: Pick<AccessScope, 'ma
 
 /**
  * Whether a block reads as "no such fn" where the model didn't name the fn itself (a context's brought fns, a static
- * `run` of a guessed name): one the person can't see, or one never meant for the model, is not announced.
+ * `run` of a guessed name): one the person can't see, one never meant for the model, or one a subagent's fn list
+ * leaves out, is not announced.
  */
 export function readsAsMissing(block: Pick<FnBlock, 'code'>): boolean {
-  return block.code === 'no-such-fn' || block.code === 'not-for-model';
+  return block.code === 'no-such-fn' || block.code === 'not-for-model' || block.code === 'outside-subagent';
 }
 
 /** A refusal of a fn by the name it was asked for. */

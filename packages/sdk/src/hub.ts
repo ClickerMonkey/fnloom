@@ -13,7 +13,7 @@ import {
   graphSlice, injectionsSlice, versionsSlice, dataSlice, ContributionView, ReadTableArgs, ResultTable, RowActionsQuery, RowActionOption, mcpsSlice, metricsSlice, accessSlice, autoPairSlice, connectionsSlice, explorerSlice, suggestionsSlice, MintMcpTokenArgs, modelsSlice, OWN_TAG, packagingSlice, READ_TAG, resourcesSlice, ResourceOutlineArgs, ResourceSendArgs, ImageReadArgs, ImageReadResult, RUN_STATUSES, runsSlice,
   FnLive, GinTypeDef, LlmFnLimits, LlmFnSpec, LlmFnSaved, LlmFnTry, LlmFnTryArgs, MakeLlmArgs, LIST_NAMES, querySlice, Section, settingsSlice, systemsSlice, LlmContentPart, ModelLimits, LINK_TARGET_KINDS, type Display,
   FnBlock, FnExample, FnExamplesPage, FnExamplesQuery, FnRouting, FnSearchArgs, ModelSearchPage, CtxSearchArgs, LoadContextResult, LoadFnsResult, ContextCrawlArgs, ContextCrawlResult, CRAWL_BATCH_MAX, ContextPlanArgs, ContextPlan, ContextPlanGetArgs, ContextPlanView, ContextAnswerArgs, ContextAnswerResult, ContextPlanExpandArgs, PLAN_LIMIT_DEFAULTS, NameRefusal, ShareRule, type RegistryEffect,
-  ChatReadArgs, ChatReadResult, ChatSearchArgs, ChatSearchPage, CHAT_READ_MAX,
+  ChatReadArgs, ChatReadResult, ChatSearchArgs, ChatSearchPage, CHAT_READ_MAX, SubagentArgs, SubagentResult,
   type QualifiedName, MARK_KINDS, MARKUP_MAX_SHAPES, MARK_MAX_POINTS, MARK_TEXT_MAX, VaultClearArgs, VaultDeclare, VaultEntryView, VaultList, VaultListQuery, VaultName, VaultSetArgs, VaultSetAnswer, VaultShare, VaultUsesPage, VaultUsesQuery,
 } from '@fnloom/core';
 import { z } from 'zod';
@@ -491,6 +491,38 @@ const chatSearchFns = {
     args: ginAs(ChatReadArgs), returns: ginAs(ChatReadResult),
     examples: [{ args: { message: 'msg_01HZX3', before: 1, after: 3 }, note: 'The hit, the message before it and the three after.' }],
     tags: [READ_TAG], display: 'hidden', effects: { mode: 'read', free: true },
+  }),
+};
+
+/**
+ * Subagents (`core/subagent.ts`): handing a piece of work to a fresh chat agent, a child run of the caller with a
+ * hidden chat of its own, the same person's permissions and approvals, and limits taken from the caller's budget.
+ */
+const SUBAGENT_USAGE = [
+  'A subagent is a second chat agent like you, started for one piece of work. It gets its own empty conversation: it never sees this chat, only your `command`. It finds and loads fns and context as you do, gets suggestions and the person\'s memories for its command, and works step by step until it answers. Its answer comes back to you as this fn\'s result (with what it called, how far it got and what it spent); the person never sees it unless you tell them.',
+  'Use it for a self-contained task that would take many steps or a lot of reading and only needs a short answer back: research across many files or records, a careful check, a draft to bring back, or one of several independent parts of a larger job (start several in the same step and they work at the same time). Don\'t use it for something one or two fn calls do, for anything that needs this chat\'s history, or to ask the person something: it can\'t talk to them, only its fn calls can wait for their approval.',
+  'Write `command` as a complete brief to a colleague who knows nothing of this chat: the goal, every fact, name, path, id or value it needs, what to leave alone, when to stop, and exactly what to give back (a list, a yes or no with the reason, a short summary). Vague commands get vague answers.',
+  'It acts for the same person with the same permissions, never more: every fn it calls is checked and asks for approval just as yours do, and the approvals go to the person. `fns` keeps it to some fns, by name or pattern (`fs__read`, `fs__*`); it can always search for and load fns, but only those. Limits: `limits.maxSpend` (US dollars), `maxTokens`, `maxCalls` (model calls), `maxSteps`, `timeout` (milliseconds) and `model`; each is held to what your own turn has left, and what it spends counts as yours. It can\'t start subagents of its own unless you give it `limits.depth`, and the hub caps how deep they go.',
+  'When it ends early (a limit, a failure) `status` is `stopped` with the `reason`, and `answer` holds what it had: decide whether that is enough, try again with a better command or more room, or tell the person. Check what it reports before you rely on it.',
+].join(' ');
+const subagentFns = {
+  subagent: fn({
+    description: 'Hand a self-contained piece of work to a subagent: a fresh chat agent that works on your command alone, with the same fns, context, suggestions and permissions as you (or only the fns you name), within limits you set, and answers back. Gives its answer, whether it finished, what it called, its steps, tokens, cost and run.',
+    instructions: SUBAGENT_USAGE,
+    args: ginAs(SubagentArgs), returns: ginAs(SubagentResult),
+    examples: [
+      { args: { command: 'In the folder ~/projects/shop, find every place the code reads the PAYMENT_KEY setting. Change nothing. Give back a list of file paths with line numbers and one line on what each does with it.', fns: ['fs__*'] }, note: 'Research across many files, read-only fns, a list back.' },
+      { args: { command: 'Read the three customer emails in the tickets table that arrived today and draft a polite reply to each in the shop\'s usual tone. Don\'t send anything. Give back each draft with the ticket id it answers.', limits: { maxSpend: 0.05, maxSteps: 12 } }, note: 'A bounded drafting job: at most five cents and twelve steps.' },
+      { args: { command: 'Check whether the totals in the March invoices sheet add up to the figure in the summary row. Answer yes or no, and if no, which rows are wrong and by how much.', limits: { timeout: 120000, model: 'fast' } }, note: 'A careful check on the hub\'s fast models, for at most two minutes.' },
+    ],
+    status: {
+      active: { one: 'A subagent is working…', many: '{n} subagents are working…' },
+      retry: { one: 'A subagent is working again…', many: '{n} subagents are working again…' },
+      done: { one: 'A subagent answered', many: '{n} subagents answered' },
+      failed: { one: 'A subagent could not answer', many: '{n} subagents could not answer' },
+    },
+    // its own calls are checked and asked about one by one, as an agent's are: starting one reads nothing and changes nothing
+    effects: { mode: 'read', free: false },
   }),
 };
 
@@ -1493,7 +1525,7 @@ const hubContract = system('hub', {
       tables: sectioner({ description: 'One section per table (large tables in row groups, the header repeated).', match: { form: 'table' } }),
     },
   })
-  .with({ fns: { ...readFns, ...writeFns, ...personFns, ...exploreFns, ...dataFns, ...vaultFns, ...contextFns, ...chatSearchFns } })
+  .with({ fns: { ...readFns, ...writeFns, ...personFns, ...exploreFns, ...dataFns, ...vaultFns, ...contextFns, ...chatSearchFns, ...subagentFns } })
   .with(({ fns, kinds }) => {
     // the tools mode's own six: search, load and drop for fns and for context. Every other fn the chat starts with
     // (examples, following runs, asking people…) comes with the injected item that explains it (packages/hub/context/)
@@ -1524,7 +1556,8 @@ const hubContract = system('hub', {
           examples: [{ args: {}, note: 'Its input is the session itself: it takes no args.' }],
           payload: {
             instructions: CHAT_BASE,
-            tools,
+            // the big chat agent can hand work to a subagent from its first step (the small one finds it by search)
+            tools: [...tools, fns.subagent.name],
             canLoad: {},
             maxTools: 64,
             context: [],

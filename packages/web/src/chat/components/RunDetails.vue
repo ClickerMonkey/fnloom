@@ -5,10 +5,14 @@
  * asked for it, its parent) and what may be done with it now (look into its fn, move to the background, open the turn's tree, undo
  * the turn; for admins, its model calls). An agent run that isn't a chat's own agent (a saved llm fn: kind `hub/llm`, with a
  * parent or no session) has a Transcript tab: its prompt, model turns, fn calls with their approvals, and answer, like
- * reviewing a chat. Live while the run is going.
+ * reviewing a chat. A `hub/subagent` run says how its subagent ended, the limits it ran under and what it called, with
+ * its own run and its chat to open. Live while the run is going.
  */
 import { LLM_FN_KIND, type GinTypeDef, type Json, type LlmInteractionId, type QualifiedName, type Run, type RunId } from '@fnloom/core';
 import { computed } from 'vue';
+import { RouterLink } from 'vue-router';
+import { links } from '../../app/routes.ts';
+import { subagentFacts } from '../logic/subagent.ts';
 import { UiBanner, UiButton, UiCodeBlock, UiIcon, UiSkeleton, UiTabs, fullTime, type TabItem } from '../../ui/index.ts';
 import { formatCost, formatDuration } from '../logic/format.ts';
 import { humanize } from '../logic/labels.ts';
@@ -63,6 +67,8 @@ const repaired = computed(() => (props.run === undefined ? '' : repairedNote(pro
 const result = computed(() => (props.run === undefined ? undefined : runResult(props.run)));
 /** What the call changed (a command's files), when its result says. */
 const changes = computed(() => changeSetOf(result.value));
+/** A `hub/subagent` run's subagent, once it has ended. */
+const subagent = computed(() => (props.run === undefined ? undefined : subagentFacts(props.run.fn, result.value)));
 const elapsed = computed(() => (props.run === undefined ? undefined : runElapsed(props.run, props.now)));
 /** The args and result in brief, for the overview. */
 const about = computed(() => argSummary(props.run?.args, 200));
@@ -121,6 +127,15 @@ const json = computed(() => JSON.stringify(props.record ?? props.run ?? null, nu
               <UiCodeBlock v-if="invalid.raw" :code="invalid.raw" language="text" :max-height="200" />
             </section>
             <p v-if="repaired !== ''" class="repaired" data-testid="run-repaired"><UiIcon name="refresh" :size="13" class="invalid-icon" />{{ repaired }}</p>
+            <section v-if="subagent" class="subagent" data-testid="run-subagent">
+              <p class="subagent-title"><strong>{{ subagent.ended }}</strong><span v-if="subagent.reason" class="dim"> · {{ subagent.reason }}</span></p>
+              <p class="dim">{{ subagent.calls }}</p>
+              <p class="dim" data-testid="run-subagent-limits">Limits: {{ subagent.limits.join(' · ') }}</p>
+              <div class="subagent-ops">
+                <UiButton size="sm" variant="ghost" icon="sparkles" data-testid="run-subagent-run" @click="subagent && emit('run', subagent.run)">Its run</UiButton>
+                <RouterLink class="subagent-chat" :to="links.session(subagent.session)" data-testid="run-subagent-chat">Open its chat</RouterLink>
+              </div>
+            </section>
             <p v-if="error" class="error" data-testid="run-error">{{ error.message }}<span v-if="error.code" class="dim"> ({{ error.code }})</span></p>
             <dl class="fields">
               <template v-if="about !== ''"><dt>Asked</dt><dd><code class="value">{{ about }}</code></dd></template>
@@ -177,5 +192,9 @@ dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .invalid-icon { margin-right: var(--space-1); color: var(--text-faint); vertical-align: -2px; }
 .problems { display: grid; gap: var(--space-1); margin: 0; padding-left: var(--space-4); font-size: var(--text-sm); }
 .path { font-family: var(--mono); font-size: var(--text-xs); color: var(--text-dim); }
+.subagent { display: grid; gap: var(--space-1); margin-bottom: var(--space-3); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); font-size: var(--text-sm); }
+.subagent p { margin: 0; overflow-wrap: anywhere; }
+.subagent-ops { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.subagent-chat { color: var(--accent); font-size: var(--text-sm); }
 .errors { display: grid; gap: var(--space-3); margin: 0; padding-left: var(--space-4); font-size: var(--text-sm); }
 </style>

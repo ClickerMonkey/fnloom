@@ -293,8 +293,8 @@ export function listSources(
       list: 'sessions', page,
       load: (viewer, query) => mapped(newest(
         store.table('sessions'),
-        // an A/B compare's forks are never listed (`Session.forkOf`)
-        { owner: viewer.id, forkOf: { exists: false }, ...column('createdAt', bound(query.filters, 'createdAt')), ...column('updatedAt', bound(query.filters, 'updatedAt')) },
+        // an A/B compare's forks and subagents' chats are never listed (`Session.forkOf`, `Session.subagentOf`)
+        { owner: viewer.id, forkOf: { exists: false }, subagentOf: { exists: false }, ...column('createdAt', bound(query.filters, 'createdAt')), ...column('updatedAt', bound(query.filters, 'updatedAt')) },
         scanOrder('sessions', query, { createdAt: 'createdAt', updatedAt: 'updatedAt' }, [['updatedAt', 'desc']]), max,
       ), (rows) => rows.map((s) => SessionSummary.parse(s))),
       fields: {
