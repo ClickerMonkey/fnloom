@@ -87,7 +87,14 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   fnTypes: [['type', 'use'], ['fn']],
   fnUses: [['uses'], ['fn']],
   fnVersions: [['fn', 'number']],
-  ledger: [['at'], ['actor', 'at'], ['session', 'at'], ['run'], ['system', 'at']],
+  // budgets add up a fn's or a model's spend in a window (`execution/spend.ts`)
+  ledger: [['at'], ['actor', 'at'], ['session', 'at'], ['run'], ['system', 'at'], ['fn', 'at'], ['model', 'at']],
+  // the model-calls list newest first (all, a system's, a session's), a run's calls (fn metrics), a turn's cache check
+  modelCalls: [['startedAt'], ['run'], ['session', 'startedAt'], ['system', 'startedAt']],
+  // an item's links and the links to a target (`contextor/graph.ts`, the graph)
+  contextLinks: [['from'], ['toKey']],
+  // a person's connections
+  connections: [['owner']],
   itemSwitches: [['system'], ['section']],
   refusals: [['system', 'at'], ['at'], ['rule', 'at']],
   // build 8
