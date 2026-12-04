@@ -4,7 +4,7 @@
  * at the turn's tree, and open the `@` picker. Checks the layout at each step and that the composer stays on screen.
  */
 import type { Scenario } from '../harness.ts';
-import { check, settle, signedIn } from './steps.ts';
+import { check, closePanel, settle, signedIn } from './steps.ts';
 
 export const chat: Scenario = {
   name: 'chat',
@@ -46,8 +46,8 @@ export const chat: Scenario = {
     // on a tablet the panel is a sheet sliding in; press Close once it is there
     await page.waitForSelector('[data-testid="panel-close"]', { visible: true });
     await settle(page, 300);
-    await page.click('[data-testid="panel-close"]');
-    await page.waitForFunction(() => !new URL(location.href).searchParams.has('resource'));
+    // and wait for the sheet to slide away: until it has, it covers the composer and swallows the Send press
+    await closePanel(page, 'resource');
 
     // a draft left from an earlier run is kept per chat; start from an empty box
     await page.$eval('[data-testid="composer-input"]', (el) => { if (el instanceof HTMLTextAreaElement) { el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); } });
@@ -76,8 +76,7 @@ export const chat: Scenario = {
     await page.reload({ waitUntil: 'networkidle0' });
     await page.waitForSelector('[data-testid="run-details"]');
     await settle(page);
-    await page.click('[data-testid="panel-close"]');
-    await page.waitForFunction(() => !new URL(location.href).searchParams.has('run'));
+    await closePanel(page, 'run');
     await settle(page);
 
     if (ctx.viewport === 'desktop') {

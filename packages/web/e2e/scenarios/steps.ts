@@ -66,6 +66,17 @@ export async function adminPage(ctx: StepContext, path: string, ready: string): 
   await settle(ctx.page);
 }
 
+/**
+ * Press the side panel's Close and wait until it has gone: the URL loses `param`, and on a phone or tablet, where the
+ * panel is a sheet, the sheet has finished sliding away. Until then it still covers the page (the phone's sheet over
+ * the composer, the backdrop over everything), so a press made too soon lands on it and does nothing.
+ */
+export async function closePanel(page: Page, param: string): Promise<void> {
+  await page.click('[data-testid="panel-close"]');
+  await page.waitForFunction((name) => !new URL(location.href).searchParams.has(name), {}, param);
+  await page.waitForFunction(() => document.querySelector('[aria-modal="true"]') === null);
+}
+
 /** Close the dialog on top with Escape and wait for it to go. */
 export async function closeDialog(page: Page): Promise<void> {
   await page.keyboard.press('Escape');
