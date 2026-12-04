@@ -62,7 +62,8 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/playwright" --no-save --no-audit --no-fund playwright@1.64.1
           NODE_PATH="$RUNNER_TEMP/playwright/node_modules" npm run desktop:smoke -- --shots "$RUNNER_TEMP/smoke-shots"
       - name: Say whether it is signed
-        run: node -p "const b = require('./packages/desktop/dist/build-info.json'); 'signed: ' + b.signed + ' (' + b.method + ')'"
+        run: |
+          node -p "const b = require('./packages/desktop/dist/build-info.json'); 'signed: ' + b.signed + ' (' + b.method + ')'"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
