@@ -54,6 +54,8 @@ describe('model roles', () => {
     // the image role offers the models that make pictures first, and takes no language
     const painter = model({ id: 'openai/gpt-image-2', name: 'GPT Image', capabilities: ['image'] });
     expect(modelsFor('image', [chat, painter])).toEqual({ able: [painter], other: [chat] });
+    // a model that runs only in provider batches is neither able nor other: it can't be picked
+    expect(modelsFor('transcribe', [chat, hearing, model({ id: 'openai/whisper-1:batch', name: 'Whisper (batch)', capabilities: ['hearing'], batchOnly: true })])).toEqual({ able: [hearing], other: [chat] });
     expect(hasLanguage('image')).toBe(false);
     expect(resolvedText(roleView('transcribe'))).toBe('openai/whisper-1 on openai');
     expect(resolvedText(roleView('speak'))).toBe('Not set: this job is off.');

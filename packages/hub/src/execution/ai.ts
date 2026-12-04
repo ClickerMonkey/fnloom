@@ -656,9 +656,10 @@ export class AeyeLlm implements RefreshableEngine {
     const required = this.#ai.config.defaultMetadata?.zdr === true;
     const seen = new Set<string>();
     const fresh = (key: string): boolean => !seen.has(key) && seen.add(key).has(key);
+    // aeye's list leaves out models that run only in provider batches (`batchOnly`): no live call can use one
     return this.#ai.models.list().flatMap((model): ModelView[] => {
       const kind = ModelProvider.safeParse(model.provider);
-      if (!kind.success || !providers.has(kind.data) || !fresh(`${kind.data}/${model.id}`)) return [];
+      if (model.batchOnly === true || !kind.success || !providers.has(kind.data) || !fresh(`${kind.data}/${model.id}`)) return [];
       const text = model.pricing.text;
       return [{
         id: model.id, provider: kind.data, name: model.name, contextWindow: model.contextWindow, capabilities: [...model.capabilities], tier: model.tier,

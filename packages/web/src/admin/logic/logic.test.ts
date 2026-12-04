@@ -282,6 +282,8 @@ describe('build 3 admin forms', () => {
     expect(chooserModels('decision', models).map((m) => m.id)).toEqual(['judge']);
     expect(chooserModels('llm', models).map((m) => m.id)).toEqual(['gpt-4o-mini']);
     expect(chooserModels('none', models)).toEqual([]);
+    // never a model that runs only in provider batches
+    expect(chooserModels('llm', [...models, { id: 'gpt-4o-mini:batch', provider: 'openrouter', name: 'Mini (batch)', capabilities: ['chat'], batchOnly: true }]).map((m) => m.id)).toEqual(['gpt-4o-mini']);
     // the search settings: as ranked by default; an LLM needs its model, a decision model falls back to the role's
     const ranked = searchDraft(undefined);
     expect(ranked).toEqual({ by: 'none', action: 'suggest', decision: '', llm: '' });

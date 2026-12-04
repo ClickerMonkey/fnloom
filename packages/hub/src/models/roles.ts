@@ -10,7 +10,7 @@
 import type { ModelCapability } from '@aeye/ai';
 import type { Logger } from '@ayepi/log';
 import {
-  DEFAULT_DECIDE_THRESHOLD, MODEL_ROLES, namesModel, ROLE_CAPABILITY, type ActorId, type ChatCapabilities, type ModelChoice, type ModelInfo, type ModelRole, type ModelRoleView, type ProviderId, type ResolvedRole, type RoleChoice, type RoleModel, type RoleResolution,
+  DEFAULT_DECIDE_THRESHOLD, isLiveModel, MODEL_ROLES, namesModel, ROLE_CAPABILITY, type ActorId, type ChatCapabilities, type ModelChoice, type ModelInfo, type ModelRole, type ModelRoleView, type ProviderId, type ResolvedRole, type RoleChoice, type RoleModel, type RoleResolution,
 } from '@fnloom/core';
 import type { EventBus } from '../bus.ts';
 import type { HubStore } from '../store/index.ts';
@@ -130,20 +130,21 @@ export function resolveChoice(
   const candidates = offered.filter((model) => pinned === undefined || model.provider === pinned);
   const id = idOf(wanted.model, categories);
   if (id === undefined) {
-    // automatic selection never picks a model zero data retention rules out
-    const able = candidates.filter((model) => model.capabilities.includes(capability) && model.blocked === undefined)
+    // automatic selection never picks a model zero data retention rules out, nor one that runs only in provider batches
+    const able = candidates.filter((model) => model.capabilities.includes(capability) && model.blocked === undefined && isLiveModel(model))
       .sort((a, b) => (a.pricing?.input ?? 0) - (b.pricing?.input ?? 0));
     const best = able[0];
-    const ruledOut = best === undefined && candidates.some((model) => model.capabilities.includes(capability));
+    const ruledOut = best === undefined && candidates.some((model) => model.capabilities.includes(capability) && isLiveModel(model));
     if (best === undefined) return { problem: ruledOut ? `No configured provider offers a model that can do ${capability} with zero data retention, which is required.` : `No configured provider offers a model that can do ${capability}.` };
     return { model: best.id, provider: best.provider };
   }
-  const found = candidates.find((model) => namesModel(id, model));
+  const found = candidates.find((model) => namesModel(id, model) && isLiveModel(model)) ?? candidates.find((model) => namesModel(id, model));
   if (found === undefined) {
     return pinned === undefined ? { problem: `No configured provider offers ${id}.` } : { model: id, provider: pinned };
   }
   if (!found.capabilities.includes(capability)) return { problem: `${found.id} can't do ${capability}, which ${role} needs.` };
   if (found.blocked !== undefined) return { problem: found.blocked };
+  if (!isLiveModel(found)) return { problem: `${found.id} runs only in provider batches, so it can't answer ${role}${found.batchOf === undefined ? '' : `; choose ${found.batchOf} instead`}.` };
   return { model: found.id, provider: found.provider };
 }
 

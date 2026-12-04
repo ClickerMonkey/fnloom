@@ -20681,6 +20681,8 @@ type HubModelInfo = {
   zdrReason?: string | undefined;
   transcription?: "text" | "none" | "live" | undefined;
   blocked?: string | undefined;
+  batchOnly?: boolean | undefined;
+  batchOf?: string | undefined;
   maxOutputTokens?: number | undefined;
 };
 ```

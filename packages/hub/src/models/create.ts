@@ -5,7 +5,7 @@
  */
 import { spec } from '@ayepi/core';
 import { plugin } from '@ayepi/plugin';
-import { hubLinkSpec, type HubModelInfo, type ModelForwardResult, type ModelRole, type ModelRoleView } from '@fnloom/core';
+import { hubLinkSpec, isLiveModel, type HubModelInfo, type ModelForwardResult, type ModelRole, type ModelRoleView } from '@fnloom/core';
 import type { EngineModel } from '../execution/ports.ts';
 import type { ModuleFactory } from '../boot/index.ts';
 import { HubDecider } from './decide.ts';
@@ -30,7 +30,8 @@ export function linkModels(models: readonly EngineModel[], roles: readonly Model
     const key = `${resolved.provider}/${resolved.model}`;
     filled.set(key, [...(filled.get(key) ?? []), view.role]);
   }
-  return models.map(({ tier, maxOutputTokens, ...info }) => ({
+  // never a model that runs only in provider batches: no live call can use it
+  return models.filter(isLiveModel).map(({ tier, maxOutputTokens, ...info }) => ({
     ...info, tier: tier ?? 'efficient', ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }), roles: filled.get(`${info.provider}/${info.id}`) ?? [],
   }));
 }

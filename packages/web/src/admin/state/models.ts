@@ -7,7 +7,7 @@ import { computed } from 'vue';
 import { Loaded, Task, type Outcome } from '../../state/loaded.ts';
 import type { ResponseOf } from '../../api/client.ts';
 import type { AdminApi } from '../api.ts';
-import type { ModelInfo } from '@fnloom/core';
+import { isLiveModel, type ModelInfo } from '@fnloom/core';
 import type { CategoryBody } from '../logic/forms.ts';
 
 type ModelsApi = Pick<AdminApi, 'providers' | 'configureProvider' | 'testProvider' | 'models' | 'modelCategories' | 'setModelCategory' | 'removeRule'>;
@@ -26,7 +26,7 @@ export class ModelsStore {
   readonly test = new Task();
   readonly remove = new Task();
   /** Every model id offered, for the category editor. */
-  readonly modelIds = computed(() => (this.models.value.value ?? []).map((m) => m.id).sort());
+  readonly modelIds = computed(() => (this.models.value.value ?? []).filter(isLiveModel).map((m) => m.id).sort());
 
   constructor(api: ModelsApi) {
     this.#api = api;

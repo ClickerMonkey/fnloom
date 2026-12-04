@@ -4,7 +4,7 @@
  * model's limits with where each came from. Pure, so it is tested alone.
  */
 import {
-  DEFAULT_DECIDE_THRESHOLD, ModelLimits, ROLE_CAPABILITY, RoleChoice, type DictationEngine, type LimitSource, type ModelInfo, type ModelLimitsView, type ModelRole, type ModelRoleView, type ProviderId,
+  DEFAULT_DECIDE_THRESHOLD, isLiveModel, ModelLimits, ROLE_CAPABILITY, RoleChoice, type DictationEngine, type LimitSource, type ModelInfo, type ModelLimitsView, type ModelRole, type ModelRoleView, type ProviderId,
 } from '@fnloom/core';
 import type { Outcome } from '../../ui/index.ts';
 
@@ -46,10 +46,13 @@ export const ROLE_WORDS = {
 /** Where a role's setting came from, in words. */
 export const ROLE_FROM_WORDS = { setting: 'Set here', env: 'Hub default', none: 'Off' } as const satisfies Record<ModelRoleView['from'], string>;
 
-/** The models that can do a role, the able ones first by name; the rest follow so a model aeye doesn't label can still be picked. */
+/**
+ * The models that can do a role, the able ones first by name; the rest follow so a model aeye doesn't label can still be
+ * picked. Never one that runs only in provider batches.
+ */
 export function modelsFor(role: ModelRole, models: readonly ModelInfo[]): { readonly able: readonly ModelInfo[]; readonly other: readonly ModelInfo[] } {
   const capability = ROLE_CAPABILITY[role];
-  const byName = [...models].sort((a, b) => a.name.localeCompare(b.name));
+  const byName = models.filter(isLiveModel).sort((a, b) => a.name.localeCompare(b.name));
   return { able: byName.filter((m) => m.capabilities.includes(capability)), other: byName.filter((m) => !m.capabilities.includes(capability)) };
 }
 

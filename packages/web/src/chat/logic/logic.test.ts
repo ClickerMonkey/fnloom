@@ -533,6 +533,13 @@ describe('model picker', () => {
     expect(ids({ text: 'nothing like it' })).toEqual([]);
   });
 
+  it('never offers a model that runs only in provider batches, though cheaper', () => {
+    const batch: ModelInfo = { id: 'acme/vision:batch', provider: 'openrouter', name: 'Acme vision (batch)', pricing: { input: 1.5, output: 7.5 }, capabilities: ['chat', 'vision', 'reasoning'], batchOnly: true, batchOf: 'acme/vision' };
+    const found = (query: Partial<ModelQuery>): string[] => findModels([...models, batch], { text: '', filters: new Set(), sort: 'name', ...query }).map((m) => m.id);
+    expect(found({ sort: 'price' })).toEqual(['meta/llama-free', 'acme/vision', 'x/mystery']);
+    expect(found({ text: 'batch' })).toEqual([]);
+  });
+
   it('sorts by price (unknown last) and context (largest first), and says price, context and abilities', () => {
     expect(ids({ sort: 'price' })).toEqual(['meta/llama-free', 'acme/vision', 'x/mystery']);
     expect(ids({ sort: 'context' })).toEqual(['acme/vision', 'meta/llama-free', 'x/mystery']);
