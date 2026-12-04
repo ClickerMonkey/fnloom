@@ -128,11 +128,12 @@ async function compactNow(): Promise<void> {
   if (!outcome.ok) { toasts.error("Couldn't compact", outcome.problem); }
 }
 
-/** A participant's name: you, the agent, or someone. */
+/** A participant's name: you, the agent, or a person the chat is shared with (by name once read). */
 function nameOf(actor: string): string {
   if (actor === me.value) { return auth.user.value?.name ?? 'You'; }
   const role = record.value?.participants.find((p) => p.actor === actor)?.role;
-  return role === 'agent' ? agent.value : 'Someone';
+  if (role === 'agent') { return agent.value; }
+  return thread.people.value.find((p) => p.actor === actor)?.name ?? 'Someone';
 }
 
 // ── runs and renderers ────────────────────────────────────────────────────────
@@ -443,7 +444,7 @@ const replyView = computed(() => {
 });
 const replyMessage = computed(() => thread.messages.value.find((m) => m.id === composer.replyTo.value));
 // said under the box only when it isn't the usual answer (the session's agent, which the bar under it shows already)
-const answerers = computed(() => { if (record.value === undefined) { return ''; } const who = whoAnswers(record.value, replyMessage.value, composer.replyAll.value); return who.usual ? '' : who.text; });
+const answerers = computed(() => { if (record.value === undefined) { return ''; } const who = whoAnswers(record.value, replyMessage.value, composer.replyAll.value, me.value); return who.usual ? '' : who.text; });
 const replyAllShown = computed(() => (record.value?.participants.filter((p) => p.role === 'agent').length ?? 0) > 1 || (record.value?.participants.filter((p) => p.role !== 'agent').length ?? 0) > 1);
 /** The engine the hub's dictation role picked (the model, unless it says the browser), and how this browser runs it. */
 const dictation = computed(() => caps.value.value?.dictation ?? { engine: 'model' as const });
@@ -739,8 +740,11 @@ defineExpose({ focusComposer: () => { composerBox.value?.focus(); } });
         />
         <InvocationForm v-if="composer.invoking.value" :invocation="composer.invoking.value" :busy="false" @submit="invoke" @cancel="composer.closeInvocation()" />
         <DraftSuggestions :items="suggest.items.value" @use="useDraftSuggestion" />
+        <p v-if="!thread.maySend.value" class="read-only" data-testid="read-only">
+          {{ record === undefined ? 'This chat' : nameOf(record.owner) }} shared this chat with you to read. You see it live, but can't send in it.
+        </p>
         <Composer
-          ref="composerBox" :text="composer.text.value" :caret-request="composer.caretRequest.value" :placeholder="placeholderFor(caps.value.value, compact || narrow)"
+          v-else ref="composerBox" :text="composer.text.value" :caret-request="composer.caretRequest.value" :placeholder="placeholderFor(caps.value.value, compact || narrow)"
           :tokens="tokens" :can-send="composer.canSend.value" :sending="thread.sending.value" :running="thread.running.value" :paused="thread.paused.value"
           :stopping="thread.stopping.value" :controls="thread.controls.value" :picker="picker" :hint="composer.hint.value" :files="composer.uploads.items.value"
           :reply="replyView" :editing="composer.editing.value !== undefined" :reply-all="{ shown: replyAllShown, on: composer.replyAll.value }" :answerers="answerers"
@@ -754,7 +758,7 @@ defineExpose({ focusComposer: () => { composerBox.value?.focus(); } });
           @focus="(focused) => thread.reportPresence({ typing: focused && composer.text.value !== '' })"
         />
         <ComposerMeta
-          :agent="agent" :agents="agents" :model="modelLabel(record?.model, caps.value.value?.models ?? [])" :systems="systems" :background="thread.background.value.length" :spent="thread.spent.value" :meter="meter" :compact="compact || narrow"
+          v-if="thread.maySend.value" :agent="agent" :agents="agents" :model="modelLabel(record?.model, caps.value.value?.models ?? [])" :systems="systems" :background="thread.background.value.length" :spent="thread.spent.value" :meter="meter" :compact="compact || narrow"
           :fn-mode="record?.fnMode ?? DEFAULT_FN_MODE" @fn-mode="setFnMode"
           @compare="comparing = true" @settings="emit('panel', 'settings')" @model="emit('panel', 'model')" @agent="switchAgent" @background="thread.background.value[0] && emit('run', thread.background.value[0].id)"
         />
@@ -819,5 +823,6 @@ defineExpose({ focusComposer: () => { composerBox.value?.focus(); } });
 .typing-others { margin: 0; padding: 0 var(--space-2); color: var(--text-faint); font-size: var(--text-sm); font-style: italic; }
 .dock { padding: 0 var(--space-5) max(var(--space-3), var(--safe-bottom)); background: linear-gradient(to bottom, transparent, var(--bg) var(--space-3)); }
 .dock-inner { display: grid; gap: var(--space-2); width: 100%; max-width: calc(var(--readable) + 120px - 2 * var(--space-5)); margin: 0 auto; }
+.read-only { margin: 0; padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); color: var(--text-faint); font-size: var(--text-sm); text-align: center; }
 @media (max-width: 759.98px) { .dock { padding: 0 var(--space-2) max(var(--space-2), var(--safe-bottom)); } .loading { padding: var(--space-3); } }
 </style>

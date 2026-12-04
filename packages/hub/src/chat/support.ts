@@ -69,6 +69,14 @@ export function participantOf(session: Session, actor: ActorId): Participant | u
   return session.participants.find((p) => p.actor === actor);
 }
 
+/**
+ * Refuse someone a chat is shared with only to read (a `viewer`): sending, stopping, undoing, choosing and acting are
+ * for its owner and the people it is shared with to send (`member`).
+ */
+export function refuseViewer(session: Session, actor: ActorId): void {
+  if (participantOf(session, actor)?.role === 'viewer') { throw new ChatError('forbidden', 'This chat is shared with you to read, not to send in or change.'); }
+}
+
 /** The people (not agents) in a session. */
 export function peopleOf(session: Session): Participant[] {
   return session.participants.filter((p) => p.role !== 'agent');

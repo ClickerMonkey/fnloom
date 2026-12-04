@@ -15,6 +15,12 @@ Chats stay quick when there is a lot of background work, and deleting a chat cle
   had queued.
 - **Groundwork for the update panel.** The hub now knows what kind of work is waiting, and for which run and chat, so a
   coming update panel can show what is still running before you update. Nothing to see yet.
+- **Shared chats.** With sharing with named people on (fnloom Enterprise), a chat's owner shares it from its People
+  panel with another person, who may send in it or only read it. Both see it live, each message says who wrote it, and
+  the agent answers each person (told who is asking). Removing someone takes the chat from their list and their open
+  window at once. The agent now answers every person's message in a chat with several people (it used to stay quiet
+  unless replied to); a reply to another person's message still wakes no agent. New: `shareSession`, `sessionPeople`,
+  the participant role `viewer`, the `sessionShares` table, the `permission.changed` kind `chat`.
 - A data folder from 0.9.0 is brought up to date on the first start; nothing to do. Built on `@ayepi` 0.8.
 
 ## 0.9.0

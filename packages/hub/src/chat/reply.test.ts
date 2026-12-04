@@ -44,8 +44,14 @@ describe('the reply rule', () => {
     expect(rule.answerers({ session: session([ada]), message: message(), repliedTo })).toEqual([chat]);
   });
 
-  it('with more people, agents stay quiet unless addressed', () => {
-    expect(rule.answerers({ session: session([ada, bo]), message: message() })).toEqual([]);
+  it('with more people (a shared chat), the session agent answers each person0027s message', () => {
+    expect(rule.answerers({ session: session([ada, bo]), message: message() })).toEqual([chat]);
+    expect(rule.answerers({ session: session([ada, bo]), message: message({ author: bo }) })).toEqual([chat]);
+  });
+
+  it('with more people, a reply to one0027s own message still wakes the session agent', () => {
+    const repliedTo = message({ id: IDS.message.parse('msg_old'), author: ada });
+    expect(rule.answerers({ session: session([ada, bo]), message: message(), repliedTo })).toEqual([chat]);
   });
 
   it('with more people, an agent answers a reply to its own message', () => {
@@ -53,9 +59,10 @@ describe('the reply rule', () => {
     expect(rule.answerers({ session: session([ada, bo]), message: message(), repliedTo })).toEqual([coach]);
   });
 
-  it('with more people, a reply to a person wakes nobody', () => {
+  it('with more people, a reply to another person wakes nobody (unless reply-all)', () => {
     const repliedTo = message({ id: IDS.message.parse('msg_old'), author: bo });
     expect(rule.answerers({ session: session([ada, bo]), message: message(), repliedTo })).toEqual([]);
+    expect(rule.answerers({ session: session([ada, bo]), message: message({ replyAll: true }), repliedTo })).toEqual([chat, coach]);
   });
 
   it('wakes every agent on reply-all', () => {
@@ -63,9 +70,9 @@ describe('the reply rule', () => {
     expect(rule.answerers({ session: session([ada]), message: message({ replyAll: true }) })).toEqual([chat, coach]);
   });
 
-  it('ignores replies to an agent that left the session', () => {
+  it('answers a reply to an agent that left the session with the session agent', () => {
     const repliedTo = message({ id: IDS.message.parse('msg_old'), author: coach, role: 'assistant' });
-    expect(rule.answerers({ session: session([ada, bo], [chat]), message: message(), repliedTo })).toEqual([]);
+    expect(rule.answerers({ session: session([ada, bo], [chat]), message: message(), repliedTo })).toEqual([chat]);
   });
 
   it('answers only user messages', () => {

@@ -140,18 +140,20 @@ describe('sending a message', () => {
     expect(w.agents.started).toHaveLength(1);
   });
 
-  it('wakes no agent when several people talk among themselves, and tells the person replied to', async () => {
+  it('with several people, the agent answers each person, but a reply to another person wakes none, and tells them', async () => {
     const w = await chatWorld();
     const bo = await addPerson(w, 'Bo');
     const first = await w.chat.turns.send({ session: w.session.id, author: bo.id, client: CLIENT, parts: [{ type: 'text', text: 'Lunch?' }] });
-    expect(first.message.answerers).toEqual([]);
-    const quiet = await w.store.table('turns').get(first.turn);
-    expect(quiet?.status).toBe('done');
-    expect(quiet?.endedAt).toBeTypeOf('number');
+    expect(first.message.answerers).toEqual([agentActorId('hub/chat')]);
+    expect(w.agents.started).toHaveLength(1);
     w.push.subscribed.add(bo.id);
     const reply = await w.chat.turns.send({ session: w.session.id, author: w.admin.id, client: CLIENT, replyTo: first.message.id, parts: [{ type: 'text', text: 'Sure, at noon.' }] });
     expect(reply.message.replyTo).toBe(first.message.id);
-    expect(w.agents.started).toHaveLength(0);
+    expect(reply.message.answerers).toEqual([]);
+    const quiet = await w.store.table('turns').get(reply.turn);
+    expect(quiet?.status).toBe('done');
+    expect(quiet?.endedAt).toBeTypeOf('number');
+    expect(w.agents.started).toHaveLength(1);
     const inbox = await w.chat.notifications.list(bo.id, {});
     expect(inbox.items).toEqual([expect.objectContaining({ reason: 'replied', body: 'Sure, at noon.', link: { session: w.session.id }, pushed: true })]);
     expect(w.push.sent.map((p) => p.user)).toEqual([w.admin.id, bo.id]);

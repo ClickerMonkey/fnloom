@@ -1,11 +1,13 @@
 <script setup lang="ts">
 /**
- * One chat in the list: its title, when it was last active, and a live status dot (working, paused, idle). Its menu
- * renames, archives or restores, or deletes it (the list asks first). Renaming happens in place: Enter saves, Escape cancels.
+ * One chat in the list: its title, when it was last active, and a live status dot (working, paused, idle); a chat
+ * shared with other people says so. Its menu renames, archives or restores, or deletes it (the list asks first), for
+ * its owner only: a chat someone shared with the person has none. Renaming happens in place: Enter saves, Escape cancels.
  */
 import type { SessionSummary } from '@fnloom/core';
 import { computed, nextTick, ref } from 'vue';
 import { UiIconButton, UiMenu, fullTime, relativeTime, type MenuItem } from '../../ui/index.ts';
+import { useStoresIfAny } from '../../state/stores.ts';
 
 type RowAction = 'rename' | 'archive' | 'restore' | 'delete';
 
@@ -22,6 +24,11 @@ const items = computed<MenuItem<RowAction>[]>(() => [
   { kind: 'separator' },
   { value: 'delete', label: 'Delete…', icon: 'trash', danger: true },
 ]);
+const me = useStoresIfAny()?.session.user;
+/** Someone else's chat, shared with the person. */
+const theirs = computed(() => me?.value !== undefined && props.session.owner !== me.value.id);
+/** The chat has other people in it: shared with someone, or by someone. */
+const shared = computed(() => props.session.participants.filter((p) => p.role !== 'agent').length > 1);
 const status = computed(() => (props.session.status === 'running' ? 'Working' : props.session.status === 'paused' ? 'Paused' : ''));
 
 async function choose(action: RowAction): Promise<void> {
@@ -54,10 +61,10 @@ function save(): void {
       <span class="dot" :title="status || 'Idle'" :aria-label="status || 'Idle'" role="img" data-testid="session-dot" />
       <span class="text">
         <span class="title" :title="session.title">{{ session.title || 'New chat' }}</span>
-        <span class="when" :title="fullTime(session.updatedAt)">{{ status || relativeTime(session.updatedAt, now) }}</span>
+        <span class="when" :title="fullTime(session.updatedAt)"><span v-if="shared" class="shared" data-testid="session-shared">{{ theirs ? 'Shared with you' : 'Shared' }} · </span>{{ status || relativeTime(session.updatedAt, now) }}</span>
       </span>
     </button>
-    <UiMenu v-if="!editing" :items="items" :label="`${session.title} actions`" @select="choose">
+    <UiMenu v-if="!editing && !theirs" :items="items" :label="`${session.title} actions`" @select="choose">
       <template #trigger="{ toggle, attrs }">
         <UiIconButton class="menu" size="sm" icon="more" :label="`More for ${session.title}`" v-bind="attrs" @click="toggle" />
       </template>
@@ -79,6 +86,7 @@ function save(): void {
 .active .title { color: var(--accent); }
 .when { color: var(--text-faint); font-size: var(--text-xs); }
 .running .when { color: var(--accent); }
+.shared { color: var(--text-faint); }
 .menu { opacity: 0; transition: opacity var(--fast) var(--ease); }
 .row:hover .menu, .row:focus-within .menu, .row.active .menu { opacity: 1; }
 @media (hover: none) { .menu { opacity: 1; } }

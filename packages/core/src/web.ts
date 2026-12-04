@@ -23,7 +23,7 @@ import { ClientInfo, RunUpdate } from './run.ts';
 import { LlmFnSaved, LlmFnSpec, LlmFnTry, LlmFnTryArgs, RunTranscript } from './llm-fns.ts';
 import { CompareChoose, CompareStart, CompareView } from './compare.ts';
 import { Actor, ActorSetting, Approval, Remember, UserView, type AccessClaims } from './records/actors.ts';
-import { ChatCapabilities, ChatMessage, NotifyChoice, OutgoingPart, Presence, Session, SessionControlAction, SessionControls, SessionSummary } from './records/chat.ts';
+import { ChatAccess, ChatCapabilities, ChatMessage, NotifyChoice, OutgoingPart, Presence, Session, SessionControlAction, SessionControls, SessionPerson, SessionSummary } from './records/chat.ts';
 import { Compaction, CompactionCheck, CompactionSettings, CompactionsView, ResolvedCompaction } from './records/compaction.ts';
 import { ModelChoice } from './llm.ts';
 import { StreamedCite } from './records/citations.ts';
@@ -357,11 +357,23 @@ export const chatSlice = spec({
     updateSession: { body: SessionPatch.extend({ session: SessionId }), response: Session, ws: 'updateSession' },
     /** Delete a session for good, with its messages and state; its owner only. Work still running in it is cancelled. */
     deleteSession: { body: z.object({ session: SessionId }), response: z.object({ deleted: z.boolean() }), ws: 'deleteSession' },
+    /**
+     * Share a chat with another person, its owner only, while the hub shares with named people (`sharing.people`): to
+     * read it (`view`), or to read it and send in it (`send`); `none` stops sharing it with them. They see it in their
+     * list and live from then on; stopped, it leaves their list and their open window.
+     */
+    shareSession: { body: z.object({ session: SessionId, user: ActorId, access: z.union([ChatAccess, z.literal('none')]) }), response: Session, ws: 'shareSession' },
+    /** Who is in a chat the person is in, by name: its owner, the people it is shared with and its agents. */
+    sessionPeople: { body: z.object({ session: SessionId }), response: z.array(SessionPerson), ws: 'sessionPeople' },
     /** The priority and budgets the next turn in a session would get, for the budget meter. */
     limits: { body: z.object({ session: SessionId }), response: ResolvedLimits, ws: 'limits' },
     /** Messages, newest first, paged backwards with the cursor. */
     messages: { body: MessageListQuery, response: page(ChatMessage), ws: 'messages' },
-    /** Send a message to a session the person is in: it is kept and starts a turn. With one person there the agent answers; with more, only an agent replied to (or every agent, on reply-all). */
+    /**
+     * Send a message to a session the person is in (its owner, or someone it is shared with to send): it is kept and
+     * starts a turn. The agent answers it; a reply to an agent's message goes to that agent, a reply-all to every
+     * agent, and a reply to another person's message to no agent.
+     */
     send: {
       body: z.object({ session: SessionId, parts: z.array(OutgoingPart).min(1), replyTo: MessageId.optional(), replyAll: z.boolean().optional(), client: ClientInfo }),
       response: z.object({ turn: TurnId, message: ChatMessage }),

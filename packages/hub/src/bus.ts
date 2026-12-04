@@ -9,7 +9,7 @@ import type {
   ActorId, Approval, AuthSessionId, BudgetRule, ChatMessage, DeliveryView, FnRecord, FnStats, HandlerCall, HubMcpId, MessageId, PairingRequest, Presence, QualifiedName, ResourceChange,
   FormKind, OutputLine, ResourceRoot, ResourceUri, RunId, RunUpdate, SessionControls, SessionId, SessionSummary, StateFieldValue, SystemName, SystemStatus, Notification,
   HubIdentity, ModelRole, StreamedCite, TurnId, Compaction,
-  ZdrUse, AccessTarget, ShareRule, VaultUse, ModelCallId, Modality, Usd, ContextStatusAction,
+  ZdrUse, AccessTarget, ShareRule, VaultUse, ModelCallId, Modality, Usd, ContextStatusAction, ChatAccess,
 } from '@fnloom/core';
 
 /** Every internal event, by name. */
@@ -22,6 +22,11 @@ export interface HubEvents {
   'session.changed': { session: SessionSummary; participants: readonly ActorId[] };
   /** A session was deleted for good. */
   'session.deleted': { session: SessionId; participants: readonly ActorId[] };
+  /**
+   * A chat's owner shared it with a person (`view` or `send`), or stopped (`none`): the person hears of it on their own
+   * channel, and once stopped their open windows of it close.
+   */
+  'session.shared': { session: SessionSummary; user: ActorId; access: ChatAccess | 'none'; by: ActorId };
   'session.controls': { session: SessionId; controls: SessionControls };
   /** A/B compare: a compared turn of a chat changed (a variant started or settled, or one was chosen). */
   'turn.compare': { session: SessionId; turn: TurnId };
@@ -113,7 +118,9 @@ export type PermissionChange =
   /** A person joined or left a group. */
   | { readonly kind: 'membership'; readonly group: ActorId; readonly user: ActorId; readonly member: boolean }
   /** A context group (its managers, members and rules) was added, changed or removed. */
-  | { readonly kind: 'context-group'; readonly group: string; readonly action: 'added' | 'updated' | 'removed' };
+  | { readonly kind: 'context-group'; readonly group: string; readonly action: 'added' | 'updated' | 'removed' }
+  /** A chat was shared with a person (to read it, or to send in it too), or no longer is (`none`). */
+  | { readonly kind: 'chat'; readonly session: SessionId; readonly owner: ActorId; readonly user: ActorId; readonly access: ChatAccess | 'none' };
 
 /** Someone decided about context (`context.decision`): proposals accepted or rejected, or items' status set. */
 export interface ContextDecision {
@@ -133,7 +140,7 @@ export const AUDIT_EVENTS = {
   'auth.signed-in': 'A person signed in.',
   'auth.sign-in-refused': 'A sign-in was refused.',
   'admin.action': 'An admin-only web API call succeeded.',
-  'permission.changed': 'Who sees and may do what changed: sharing, a role, a membership, a context group.',
+  'permission.changed': 'Who sees and may do what changed: sharing, a role, a membership, a context group, a chat shared with a person.',
   'vault.used': 'A Vault entry was used, refused, revealed or changed.',
   'model.call': 'A model call ended, or a hook refused it.',
   'mcp.call': 'An MCP client called a fn.',

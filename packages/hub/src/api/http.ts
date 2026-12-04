@@ -129,6 +129,11 @@ export class HttpFront {
     this.#dual.refresh();
   }
 
+  /** Close one browser socket from the server side (the browser connects again); a no-op for one already closed. */
+  closeBrowser(conn: WsConn, code: number, reason: string): void {
+    this.#sockets[0]?.close(conn, code, reason);
+  }
+
   /** Stop taking new connections; open ones carry on. */
   stopAccepting(): void {
     this.#server.close();

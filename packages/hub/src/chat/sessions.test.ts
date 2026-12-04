@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ChatError } from './errors.ts';
 import { DEFAULT_AGENT, UNTITLED, sessionPriorityRule } from './sessions.ts';
 import { agentActorId } from './support.ts';
-import { chatWorld, makeRun, settle } from './testing.ts';
+import { CLIENT, chatWorld, makeRun, settle } from './testing.ts';
 
 describe('sessions', () => {
   it('start with the owner and the default agent, whose actor is made on first use', async () => {
@@ -254,5 +254,72 @@ describe('session controls', () => {
     await expect(w.chat.sessions.presence({ session: w.session.id, user: bo.id, focused: true, typing: true })).rejects.toMatchObject({ code: 'not-found' });
     await settle();
     expect(w.bus.of('presence')).toHaveLength(1);
+  });
+});
+
+describe('sharing a session', () => {
+  it('lets in a person who sends (member) or only reads (viewer), lists it for them, and takes them out again', async () => {
+    const w = await chatWorld();
+    const bo = await w.user('Bo');
+    const shared = await w.chat.sessions.share(w.session.id, bo.id, 'send', w.admin.id);
+    expect(shared.participants.find((p) => p.actor === bo.id)?.role).toBe('member');
+    expect(await w.chat.sessions.get(w.session.id, bo.id)).toBeDefined();
+    expect((await w.chat.sessions.list(bo.id, {})).items.map((s) => s.id)).toEqual([w.session.id]);
+    expect(await w.store.table('sessionShares').get({ session: w.session.id, user: bo.id })).toMatchObject({ access: 'send', by: w.admin.id });
+    await settle();
+    expect(w.bus.of('session.shared').at(-1)).toMatchObject({ user: bo.id, access: 'send', by: w.admin.id });
+    expect(w.bus.of('permission.changed').at(-1)?.change).toMatchObject({ kind: 'chat', session: w.session.id, owner: w.admin.id, user: bo.id, access: 'send' });
+    expect(w.bus.of('session.changed').at(-1)?.participants).toEqual([w.admin.id, bo.id]);
+
+    const reading = await w.chat.sessions.share(w.session.id, bo.id, 'view', w.admin.id);
+    expect(reading.participants.filter((p) => p.actor === bo.id).map((p) => p.role)).toEqual(['viewer']);
+
+    const out = await w.chat.sessions.share(w.session.id, bo.id, 'none', w.admin.id);
+    expect(out.participants.some((p) => p.actor === bo.id)).toBe(false);
+    expect(await w.chat.sessions.get(w.session.id, bo.id)).toBeUndefined();
+    expect((await w.chat.sessions.list(bo.id, {})).items).toEqual([]);
+    expect(await w.store.table('sessionShares').get({ session: w.session.id, user: bo.id })).toBeUndefined();
+    await settle();
+    expect(w.bus.of('session.shared').at(-1)).toMatchObject({ user: bo.id, access: 'none' });
+  });
+
+  it('is for the owner alone, with people who can sign in', async () => {
+    const w = await chatWorld();
+    const bo = await w.user('Bo');
+    const cy = await w.user('Cy');
+    const off = await w.user('Off', { disabled: true });
+    await w.chat.sessions.share(w.session.id, bo.id, 'send', w.admin.id);
+    await expect(w.chat.sessions.share(w.session.id, cy.id, 'send', bo.id)).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(w.chat.sessions.share(w.session.id, cy.id, 'send', cy.id)).rejects.toMatchObject({ code: 'not-found' });
+    await expect(w.chat.sessions.share(w.session.id, w.admin.id, 'view', w.admin.id)).rejects.toMatchObject({ code: 'invalid' });
+    await expect(w.chat.sessions.share(w.session.id, off.id, 'view', w.admin.id)).rejects.toMatchObject({ code: 'invalid' });
+    await expect(w.chat.sessions.share(w.session.id, agentActorId('hub/chat'), 'view', w.admin.id)).rejects.toMatchObject({ code: 'invalid' });
+  });
+
+  it('lets a member send and stop, and refuses a viewer', async () => {
+    const w = await chatWorld();
+    const bo = await w.user('Bo');
+    const cy = await w.user('Cy');
+    await w.chat.sessions.share(w.session.id, bo.id, 'send', w.admin.id);
+    await w.chat.sessions.share(w.session.id, cy.id, 'view', w.admin.id);
+    const sent = await w.chat.turns.send({ session: w.session.id, author: bo.id, parts: [{ type: 'text', text: 'From Bo' }], client: CLIENT });
+    expect(sent.message.author).toBe(bo.id);
+    expect(sent.message.answerers).toEqual([agentActorId('hub/chat')]);
+    await expect(w.chat.turns.send({ session: w.session.id, author: cy.id, parts: [{ type: 'text', text: 'From Cy' }], client: CLIENT })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(w.chat.sessions.control(w.session.id, 'cancel', cy.id)).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(w.chat.sessions.control(w.session.id, 'cancel', bo.id)).resolves.toBeDefined();
+    // a viewer still reads it, and picks their own notify choice
+    expect((await w.chat.sessions.messages(w.session.id, cy.id, {})).items.map((m) => m.author)).toContain(bo.id);
+    await expect(w.chat.sessions.update(w.session.id, { notify: 'none' }, cy.id)).resolves.toBeDefined();
+  });
+
+  it('leaves with the session when it is deleted', async () => {
+    const w = await chatWorld();
+    const bo = await w.user('Bo');
+    await w.chat.sessions.share(w.session.id, bo.id, 'view', w.admin.id);
+    await w.chat.sessions.delete(w.session.id, w.admin.id);
+    expect(await w.store.table('sessionShares').get({ session: w.session.id, user: bo.id })).toBeUndefined();
+    await settle();
+    expect(w.bus.of('session.deleted').at(-1)?.participants).toEqual([w.admin.id, bo.id]);
   });
 });

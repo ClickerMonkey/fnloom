@@ -13,7 +13,7 @@ import type { ChatDeps } from './deps.ts';
 import { ChatError, messageOf } from './errors.ts';
 import type { DeliveryService } from './index.ts';
 import type { People } from './people.ts';
-import { allowsSystem, callSystem, entryOf } from './support.ts';
+import { allowsSystem, callSystem, entryOf, refuseViewer } from './support.ts';
 import { someRows } from '../store/rows.ts';
 
 /** How many queued deliveries are read at a time while draining a system's queue. */
@@ -37,6 +37,7 @@ export class LinkDeliveryService implements DeliveryService {
   async act(input: { session: SessionId; system: SystemName; action: string; input: Json; run?: RunId; actor: ActorId; client: ClientInfo }): Promise<DeliveryId> {
     const session = await this.#deps.store.table('sessions').get(input.session);
     if (session?.participants.some((p) => p.actor === input.actor && p.role !== 'agent') !== true) { throw new ChatError('not-found', 'No such session.'); }
+    refuseViewer(session, input.actor);
     if (!allowsSystem(session, input.system)) { throw new ChatError('unavailable', `The ${input.system} system is not enabled in this session.`); }
     const name = qualify(input.system, input.action);
     const action = await entryOf(this.#deps.catalog, 'actions', name);
@@ -61,6 +62,7 @@ export class LinkDeliveryService implements DeliveryService {
     if (run?.session === undefined) { throw new ChatError('not-found', `No session run ${input.run}.`); }
     const session = await this.#deps.store.table('sessions').get(run.session);
     if (session?.participants.some((p) => p.actor === input.actor && p.role !== 'agent') !== true) { throw new ChatError('not-found', `No session run ${input.run}.`); }
+    refuseViewer(session, input.actor);
     if (run.status !== 'running' && run.status !== 'waiting') { throw new ChatError('conflict', `The run is ${run.status}, not waiting for its form.`); }
     const fn = await this.#deps.catalog.fn(run.fn);
     if (fn?.decl.form === undefined) { throw new ChatError('invalid', `${run.fn} has no form.`); }

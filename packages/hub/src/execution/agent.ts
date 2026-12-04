@@ -23,7 +23,7 @@ import { HUB_SYSTEM } from '../catalog/availability.ts';
 import type { FnSignature } from '../catalog/index.ts';
 import { bindable, isObjectBound, jsonSchemaOf } from '../catalog/signature.ts';
 import type { MessageEnricher } from '../chat/index.ts';
-import { ensureAgentActor } from '../chat/support.ts';
+import { ensureAgentActor, escapeAttribute } from '../chat/support.ts';
 import { citationsNotice, withCiteId } from '../chat/cite-rule.ts';
 import { pictureParts, SEND_FN, shownMessage, type ConversationMedia } from '../chat/shown.ts';
 import type { Asking } from '../resources/index.ts';
@@ -818,8 +818,18 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
     // a suggested fn's example args as the model would send them for that fn here
     const asks = suggestedExamples(row);
     const written = asks.length === 0 ? [] : await this.#deps.planner.writeArgs(prompt, asks);
-    const text = this.#deps.enrich.render(row, new Map(asks.map((ask, index) => [ask.fn, written[index] ?? JSON.stringify(ask.args)])));
+    const rendered = this.#deps.enrich.render(row, new Map(asks.map((ask, index) => [ask.fn, written[index] ?? JSON.stringify(ask.args)])));
+    // a chat shared with other people: the model reads who wrote each message, so it answers the right person
+    const text = `${await this.#from(session, row.author)}${rendered}`;
     await conversation.append([{ role: 'user', content: cites.notice === undefined ? text : `${cites.notice}\n\n${text}` }]);
+  }
+
+  /** `<from name="Bo" email="…" />` and a line break when the chat has more than one person in it; nothing otherwise. */
+  async #from(session: Session, author: ActorId): Promise<string> {
+    if (session.participants.filter((p) => p.role !== 'agent').length < 2) return '';
+    const actor = await this.#deps.store.table('actors').get(author);
+    if (actor?.kind !== 'user') return '';
+    return `<from name="${escapeAttribute(actor.name)}" email="${escapeAttribute(actor.email)}" />\n`;
   }
 
   async control(run: Run, action: RunControlAction): Promise<ControlAnswer> {

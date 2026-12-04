@@ -5,7 +5,7 @@
  */
 import { z } from 'zod';
 import { Actor, ActorSetting, Approval, AuthSession, Credential, Membership, Policy } from './actors.ts';
-import { ChatMessage, Session } from './chat.ts';
+import { ChatMessage, Session, SessionShare } from './chat.ts';
 import { Compaction } from './compaction.ts';
 import { IndexEntry, Notification, PushSubscription, ResourceRecord, SectionRule } from './content.ts';
 import { DeliveryRecord, HandlerCall, LlmInteraction, Run, StateField, Turn } from './runs.ts';
@@ -168,6 +168,8 @@ export const HUB_TABLES = {
   compactions: byField(Compaction, 'id'),
   // what extensions keep in the hub's database (`extension-rows.ts`): rows by extension, collection and id
   extensionRows: byFields(ExtensionRow, 'extension', 'collection', 'id'),
+  // chats shared with people (`sharing.people`): one row per chat and person, found by person
+  sessionShares: byFields(SessionShare, 'session', 'user'),
 } as const;
 
 /** The table names. */

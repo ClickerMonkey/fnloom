@@ -300,7 +300,9 @@ describe('session facts', () => {
     const solo = session();
     expect(whoAnswers(solo, undefined, false)).toMatchObject({ text: 'Chat agent will answer', usual: true });
     const group = session({ participants: [...solo.participants, { actor: 'act_bea', role: 'member', notify: 'all', joinedAt: T0 }] });
-    expect(whoAnswers(group, undefined, false)).toMatchObject({ agents: [], usual: false });
+    // a chat shared with others: the agent answers each person; a reply to another person wakes none
+    expect(whoAnswers(group, undefined, false, 'act_me')).toMatchObject({ agents: ['act_agent'], usual: true });
+    expect(whoAnswers(group, message({ author: 'act_bea', role: 'user' }), false, 'act_me')).toMatchObject({ agents: [], usual: false });
     expect(whoAnswers(group, message({ author: 'act_agent' }), false).agents).toEqual(['act_agent']);
     expect(whoAnswers(group, undefined, true).agents).toEqual(['act_agent']);
   });

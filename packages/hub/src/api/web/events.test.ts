@@ -108,7 +108,7 @@ describe('live events', () => {
     expect(await boss.sub('on.user', { user: admin.user.id })).toBe(200);
     r.bus.publish('notification', { notification: notification(admin.user.id) });
     r.bus.publish('approval', { session: sessionId, approval, approvers: [admin.user.id], turnUser: admin.user.id });
-    r.bus.publish('session.changed', { session: { id: sessionId, title: 'Admin plans', owner: admin.user.id, agent: QualifiedName.parse('hub/chat'), status: 'idle', createdAt: 1, updatedAt: 1, archived: false }, participants: [admin.user.id] });
+    r.bus.publish('session.changed', { session: { id: sessionId, title: 'Admin plans', owner: admin.user.id, agent: QualifiedName.parse('hub/chat'), status: 'idle', createdAt: 1, updatedAt: 1, archived: false, participants: [] }, participants: [admin.user.id] });
     r.bus.publish('pairing', {
       pairing: { id: PairingId.parse('par_1'), name: SystemName.parse('fs'), keyFingerprint: 'f', publicKey: 'k', version: '1', address: 'a', method: 'code', status: 'pending', createdAt: 1, expiresAt: 2 },
     });

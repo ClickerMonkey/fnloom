@@ -27,9 +27,28 @@ export * from './compaction.ts';
 export const NotifyChoice = z.enum(['all', 'replies', 'none']);
 export type NotifyChoice = z.infer<typeof NotifyChoice>;
 
-/** Someone in a session. */
-export const Participant = z.object({ actor: ActorId, role: z.enum(['owner', 'member', 'agent']), notify: NotifyChoice, joinedAt: Timestamp });
+/**
+ * Someone in a session: its `owner` (everything), a `member` (a person it is shared with who may send messages and
+ * stop its work), a `viewer` (a person it is shared with who only reads it), or an `agent` that answers.
+ */
+export const Participant = z.object({ actor: ActorId, role: z.enum(['owner', 'member', 'viewer', 'agent']), notify: NotifyChoice, joinedAt: Timestamp });
 export type Participant = z.infer<typeof Participant>;
+
+/** What a person a chat is shared with may do there: read it (`view`), or read it and send in it (`send`). */
+export const CHAT_ACCESS = ['view', 'send'] as const;
+export const ChatAccess = z.enum(CHAT_ACCESS);
+export type ChatAccess = z.infer<typeof ChatAccess>;
+
+/**
+ * A chat shared with a person (`sharing.people`), kept beside the session's participants (which say what each may
+ * do) so the chats shared with a person are found by person, without reading every session.
+ */
+export const SessionShare = z.object({ session: SessionId, user: ActorId, access: ChatAccess, by: ActorId, at: Timestamp });
+export type SessionShare = z.infer<typeof SessionShare>;
+
+/** Someone in a chat, by name, as the people in it see them (`sessionPeople`). */
+export const SessionPerson = z.object({ actor: ActorId, name: z.string(), email: z.string().optional(), role: Participant.shape.role });
+export type SessionPerson = z.infer<typeof SessionPerson>;
 
 /** A session's state. */
 export const SessionStatus = z.enum(['idle', 'running', 'paused']);
@@ -46,8 +65,9 @@ export const FixedRegionStamp = z.object({ hash: z.string(), injected: z.array(Q
 export type FixedRegionStamp = z.infer<typeof FixedRegionStamp>;
 
 /**
- * A chat. With one person in it, the session's agent answers every message. With more than one person, an agent
- * answers a message that replies to one of its own messages, and every agent answers a reply-all.
+ * A chat. Its agent answers every person's message, with one person in it or several (a chat its owner shared): a
+ * reply to an agent's message is answered by that agent, every agent answers a reply-all, and a reply to another
+ * person's message is between people, answered by no agent unless it is a reply-all (`chat/reply.ts`).
  */
 export const Session = z.object({
   id: SessionId,
@@ -96,8 +116,8 @@ export const Session = z.object({
 });
 export type Session = z.infer<typeof Session>;
 
-/** The parts of a session a list shows. */
-export const SessionSummary = Session.pick({ id: true, title: true, owner: true, agent: true, status: true, createdAt: true, updatedAt: true, archived: true });
+/** The parts of a session a list shows, with its participants: a chat shared with others says so, and stays live. */
+export const SessionSummary = Session.pick({ id: true, title: true, owner: true, agent: true, participants: true, status: true, createdAt: true, updatedAt: true, archived: true });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
 /** What the hub adds to a message by itself. */

@@ -5,7 +5,7 @@
  */
 import { plugin, type AnyPlugin } from '@ayepi/plugin';
 import { reject, type WsConn } from '@ayepi/core';
-import { eventsSlice, ownEvents, type ExtensionView, type AccessClaims, type ActorId, sessionWatch, SessionEventParams, UserEventParams } from '@fnloom/core';
+import { eventsSlice, ownEvents, type ExtensionView, type AccessClaims, type ActorId, type SessionId, sessionWatch, SessionEventParams, UserEventParams } from '@fnloom/core';
 import type { WebSockets } from '../events.ts';
 import { visibleSession } from './access.ts';
 import type { HubServices } from '../../boot/index.ts';
@@ -68,8 +68,8 @@ function subscription(io: { readonly ws?: { readonly data: unknown; readonly con
  * Tell the relay who a socket listens as, then check the sign-in is still on. A sign-out that lands while the guard
  * runs is then caught either way: before the check it is refused here, after it the relay ends the socket.
  */
-async function listenAs(hub: HubServices, conn: WsConn, ctx: { readonly user: { readonly id: ActorId }; readonly jwt: AccessClaims }): Promise<void> {
-  hub.api.relay.listen(conn, { user: ctx.user.id, session: ctx.jwt.session });
+async function listenAs(hub: HubServices, conn: WsConn, ctx: { readonly user: { readonly id: ActorId }; readonly jwt: AccessClaims }, watches?: SessionId): Promise<void> {
+  hub.api.relay.listen(conn, { user: ctx.user.id, session: ctx.jwt.session, watches });
   if ((await hub.api.auth.user(ctx.jwt)) === undefined) { throw reject(401, 'SIGNED_OUT', 'sign in again'); }
 }
 
@@ -88,8 +88,10 @@ export function eventsPlugin(hub: HubServices, auth: ReturnType<typeof authPlugi
     })
     .middleware(sessionWatch, () => async (io) => {
       const { data, conn } = subscription(io);
-      await visibleSession(hub, SessionEventParams.parse(data).session, io.ctx.user);
-      await listenAs(hub, conn, io.ctx);
+      const { session } = SessionEventParams.parse(data);
+      await visibleSession(hub, session, io.ctx.user);
+      // the relay knows which chat it watches, so stopping sharing it with them ends it (`WebAudience.leave`)
+      await listenAs(hub, conn, io.ctx, session);
       return io.next();
     })
     .lifecycle((ctx) => {
