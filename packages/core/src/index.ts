@@ -49,6 +49,8 @@
  *   search tied to a mention request).
  * - `vault`: the Vault: named, typed values (secrets or not) any fn can need, their scopes, rules, placeholders and audit.
  * - `capabilities`: what this hub may do, one set every part reads; `license`: signed licenses an extension turns more on with.
+ * - `updates`: release manifests and their flags, combining a path of versions, data step headers, version ranges and the
+ *   version handshake between the web app and the hub.
  */
 export * from './primitives.ts';
 export * from './model-names.ts';
@@ -142,3 +144,4 @@ export * from './llm-fns.ts';
 export * from './vault.ts';
 export * from './capabilities.ts';
 export * from './license.ts';
+export * from './updates.ts';

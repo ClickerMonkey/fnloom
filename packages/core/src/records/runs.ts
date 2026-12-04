@@ -55,6 +55,12 @@ export const Run = z.object({
   test: z.boolean().optional(),
   status: RunStatus,
   /**
+   * The boot id of the hub process running it (or that last did), when several hubs run on the same data (an update
+   * starting the new version beside the old, replicas): restart recovery only takes runs whose hub is gone. Absent on
+   * runs from before hosts.
+   */
+  host: z.string().optional(),
+  /**
    * It was made while its system wasn't connected (the hub restarting, the system coming back): it waits queued, and its
    * approval is asked only once the system connects (`FNLOOM_RUN_SYSTEM_WAIT`). False once it went ahead.
    */

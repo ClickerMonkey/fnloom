@@ -51,6 +51,12 @@ export const SystemPackageManifest = z.object({
   description: z.string(),
   /** The link protocol it speaks (`LINK_PROTOCOL`); the hub refuses a package it can't talk to. */
   protocol: z.number().int().min(1),
+  /**
+   * The hub versions it is built for, a range (`>=0.8 <1`); `harness system build` fills it from the SDK it was built
+   * with. Absent for a package built before it was written. A hub outside the range still runs it (the update check
+   * and the marketplace read it), so a hand-written range never locks a system out.
+   */
+  hub: z.string().optional(),
   server: z.object({
     /** `server/main.ts` in source, `server/main.js` once built. */
     entry: PackagePath,
@@ -105,6 +111,9 @@ export const InstanceRecord = z.object({
   publicKey: z.string(),
   version: z.string(),
   manifestHash: z.string(),
+  /** The `@fnloom/sdk` version it was built with and the link protocol it last connected with (absent before it said). */
+  sdk: z.string().optional(),
+  protocol: z.number().int().min(1).optional(),
   /** Its config. Absent until a valid value is set. */
   config: InstanceConfig.optional(),
   /** Set for an instance the hub installed and runs: its process. */

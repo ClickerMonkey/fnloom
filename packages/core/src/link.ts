@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { LlmForward, LlmForwardChunk } from './llm.ts';
 import { ImageEstimate, ImageForwardEvent, ImageForwardRequest, ModelForward, ModelForwardResult } from './model-calls.ts';
 import { FleetInstance, PairingInfo } from './package.ts';
+import { ProtocolRange } from './updates.ts';
 import { AutoPairGrant, AutoPairProof } from './auto-pair.ts';
 import { FnShare, FnUsable } from './access.ts';
 import { ConnectFinish, ConnectResult, ConnectStart, ConnectionUpdate, InstanceConnect, RunConnection } from './connections.ts';
@@ -42,12 +43,42 @@ import {
 
 // ─── Handshake ────────────────────────────────────────────────────────────────
 
-/** The version of this protocol. */
+/** The version of this protocol: the newest this code speaks. */
 export const LINK_PROTOCOL = 1;
+
+/**
+ * The oldest link protocol this code still speaks. A change to the protocol keeps the previous one accepted for at
+ * least one release, so systems built with an older SDK keep connecting while they are rebuilt.
+ */
+export const LINK_PROTOCOL_MIN = 1;
+
+/** The link protocols this code speaks. */
+export const LINK_PROTOCOLS: ProtocolRange = { min: LINK_PROTOCOL_MIN, max: LINK_PROTOCOL };
+
+/** A protocol range as people read it: `1`, or `1–2`. */
+export function protocolText(range: ProtocolRange): string {
+  return range.min === range.max ? String(range.max) : `${String(range.min)}–${String(range.max)}`;
+}
+
+/**
+ * The protocol a hub speaking `hub` and a system saying `hello` will both speak: the newest in both ranges, or undefined
+ * when there is none (the hub refuses the hello, saying which it speaks). A system that gives no range speaks only its
+ * `protocol`.
+ */
+export function agreedProtocol(hello: { readonly protocol: number; readonly protocols?: ProtocolRange | undefined }, hub: ProtocolRange = LINK_PROTOCOLS): number | undefined {
+  const theirs = hello.protocols ?? { min: hello.protocol, max: hello.protocol };
+  const top = Math.min(theirs.max, hub.max);
+  return top >= Math.max(theirs.min, hub.min) ? top : undefined;
+}
 
 /** The first call from a system. A new name starts pairing; a known name gets a challenge. */
 export const Hello = z.object({
-  protocol: z.literal(LINK_PROTOCOL),
+  /** The newest link protocol the system speaks (an older hub reads only this). */
+  protocol: z.number().int().min(1),
+  /** Every link protocol the system speaks; absent for a system built before ranges (it speaks `protocol` alone). */
+  protocols: ProtocolRange.optional(),
+  /** The version of `@fnloom/sdk` the system was built with; absent for a system built before it was sent. */
+  sdk: z.string().optional(),
   name: SystemName,
   version: z.string(),
   /** Which copy of the system this is (`FNLOOM_INSTANCE`); a system that runs one copy is `main`. */
@@ -125,6 +156,8 @@ export const Welcome = z.object({
    * contract declares no store ignores it. An external database's connection comes revealed.
    */
   store: StoreOpen.optional(),
+  /** The link protocol the hub and the system agreed on (absent from a hub that speaks one protocol). */
+  protocol: z.number().int().min(1).optional(),
 });
 export type Welcome = z.infer<typeof Welcome>;
 
