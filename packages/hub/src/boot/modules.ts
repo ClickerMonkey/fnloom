@@ -34,6 +34,7 @@ import { AdminArgSecrets } from './admin-secrets.ts';
 import { registerReadFns } from './read-fns.ts';
 import { registerHubFns } from './hub-fns.ts';
 import { registerChatFns } from './chat-fns.ts';
+import { registerSubagentFns } from './subagent-fns.ts';
 import { ChatMessageIndex } from '../chat/message-index.ts';
 import { registerLlmFns } from './llm-fns.ts';
 import { llmFnDepsOf } from '../api/web/llm-fns.ts';
@@ -230,7 +231,10 @@ const chatModule: ModuleFactory<'chat'> = ({ hub, hubActor }) => {
  * services are read when a fn runs, never while registering.
  */
 export function registerHubContract(
-  module: { readonly hubFns: ExecutionModule['hubFns']; readonly handlers: Pick<ExecutionModule['handlers'], 'askPerson'>; readonly runs?: Pick<ExecutionModule['runs'], 'sealArgsWith'> },
+  module: {
+    readonly hubFns: ExecutionModule['hubFns']; readonly handlers: Pick<ExecutionModule['handlers'], 'askPerson'>;
+    readonly runs?: Pick<ExecutionModule['runs'], 'sealArgsWith' | 'get' | 'wait' | 'cancel' | 'progress' | 'stream'>;
+  },
   hub: HubServices,
   extensionFns?: ModuleContext['extensionFns'],
 ): void {
@@ -247,6 +251,15 @@ export function registerHubContract(
   registerChatFns(module.hubFns, { store: () => hub.store, search: () => hub.index.search });
   // saved llm fns: making, checking and removing them, and the agent that writes one (`hub/make_llm`)
   registerLlmFns(module.hubFns, llmFnDepsOf(hub));
+  // subagents: a run hands a piece of work to a fresh chat agent of its own (`hub/subagent`)
+  registerSubagentFns(module.hubFns, {
+    store: () => hub.store, catalog: () => hub.catalog, access: (actor) => hub.access.scope(actor), subagents: () => hub.chat.subagents, models: () => hub.execution.llm.models(),
+    bus: () => hub.bus, maxDepth: () => hub.settings.executionEnv.FNLOOM_SUBAGENT_MAX_DEPTH, mcpScope,
+    runs: () => {
+      if (module.runs === undefined) throw new Error('hub/subagent needs the run service');
+      return module.runs;
+    },
+  });
   let ops: AdminOperations | undefined;
   registerAdminFns(module.hubFns, () => (ops ??= adminOperations(hub)));
   // the secrets the admin fns' args carry (a system's config, a provider's keys) are stored sealed on their runs

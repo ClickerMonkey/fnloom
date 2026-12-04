@@ -20,6 +20,7 @@ import { monotonic } from './support.ts';
 import { StoreTurnService } from './turns.ts';
 import { RunUndoService } from './undo.ts';
 import { StoreCompareService } from './compare.ts';
+import { StoreSubagentService } from './subagents.ts';
 
 /** The chat module's services. The first seven are `HubServices['chat']`; the rest are what the web API and execution also use. */
 export interface ChatModule {
@@ -39,6 +40,8 @@ export interface ChatModule {
   readonly presence: PresenceTracker;
   /** A/B compare: a message answered by several variants of the chat's settings, one chosen. */
   readonly compare: StoreCompareService;
+  /** Subagents (`hub/subagent`): a run hands a piece of work to a fresh chat agent in a hidden chat of its own. */
+  readonly subagents: StoreSubagentService;
   /** Start listening: deliveries flush as systems connect, and hub events become notifications. Returns the stop. */
   start(): () => void;
 }
@@ -62,8 +65,9 @@ export function createChat(given: ChatDeps): ChatModule {
   const compare = new StoreCompareService(deps, { sessions, people, streams });
   const turns = new StoreTurnService(deps, { sessions, people, mentions, enricher: enrich, reply, notifications, presence, streams, compare });
   const undo = new RunUndoService(deps, sessions, state, compare);
+  const subagents = new StoreSubagentService(deps, people, turns);
   return {
-    sessions, turns, reply, enrich, suggestions, state, deliveries, undo, mentions, mentionRequests, notifications, presence, compare, approvers: new StoreApprovers(deps),
+    sessions, turns, reply, enrich, suggestions, state, deliveries, undo, mentions, mentionRequests, notifications, presence, compare, subagents, approvers: new StoreApprovers(deps),
     start: () => {
       const stops = [deliveries.start(), notifications.start(), sessions.follow()];
       return () => { for (const stop of stops) { stop(); } };

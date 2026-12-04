@@ -41,7 +41,7 @@ import type { ModelResolver } from './models.ts';
 import type { ControlAnswer, Conversation, ExecutionDeps, ExecutionJob, LlmEngine, RunExecutor } from './ports.ts';
 import { transientDelay, type ExecutionQueues } from './queues.ts';
 import { runTags } from './queue-tags.ts';
-import { DECLINED_CODE, PROPOSED_KEY, selfCallsOf, settledOf, type HubRunService } from './runs.ts';
+import { DECLINED_CODE, isSubagentAgent, PROPOSED_KEY, selfCallsOf, settledOf, type HubRunService } from './runs.ts';
 import { LlmCallScope, type HubCallContext, type HubCallMetadata } from './scope.ts';
 import { stepWaits } from './claims.ts';
 import { agentTools, PendingCalls, type AgentTool } from './tools.ts';
@@ -476,8 +476,11 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
     const { catalog, store, clock } = this.#deps;
     const fn = await catalog.fn(run.fn);
     if (fn === undefined) throw new Error(`${run.fn} no longer exists`);
-    const payload = parseValue(LlmPayloadType, fn.decl.payload);
     const session = await this.#session(run);
+    // a subagent's step limit, when its caller set one lower than its agent's
+    const declared = parseValue(LlmPayloadType, fn.decl.payload);
+    const steps = session?.subagent?.maxSteps;
+    const payload = steps === undefined || steps >= declared.maxIterations ? declared : { ...declared, maxIterations: steps };
     const conversation = this.#conversation(session, state);
     const turn = await store.table('turns').get(run.turn);
     if (turn === undefined) throw new Error(`run ${run.id} names no turn ${run.turn}`);
@@ -794,9 +797,13 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
     }
   }
 
-  /** The session whose conversation an agent run continues: only a session's own agent (a turn's root run) has one. */
+  /**
+   * The session whose conversation an agent run continues: only a session's own agent has one, a turn's root run or a
+   * subagent's agent (which runs under its `hub/subagent` run, answering in a chat of its own).
+   */
   async #session(run: Run): Promise<Session | undefined> {
-    return run.session === undefined || run.parent !== undefined ? undefined : this.#deps.store.table('sessions').get(run.session);
+    if (run.session === undefined || (run.parent !== undefined && !isSubagentAgent(run))) return undefined;
+    return this.#deps.store.table('sessions').get(run.session);
   }
 
   /** The conversation an agent run continues. */

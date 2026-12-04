@@ -180,7 +180,7 @@ process and imports it into its catalog at boot like any system's (`packages/hub
 context files (`packages/hub/context/`) and its fns sorted into API groups (`boot/hub-groups.ts`). Everything below is
 read from that manifest.
 
-175 fns: 62 for admins only, 83 tagged `read`, 4 never shown to the model.
+176 fns: 62 for admins only, 83 tagged `read`, 4 never shown to the model.
 
 Many of the hub's fns stand for a web endpoint: their args are the endpoint's body and their result its response, so a
 read fn and its web endpoint are one operation with one shape (the SDK's `HUB_READ_ENDPOINTS`, `ADMIN_ENDPOINTS` and
@@ -205,7 +205,7 @@ it, the contextor picks it, or a result exposes it. Hub fns are indexed and sugg
 
 | Agent | Mode | Starts with | What it is |
 |---|---|---|---|
-| `hub/chat` | `tools` | `hub/fns_search`, `hub/fns_load`, `hub/fns_drop`, `hub/ctx_search`, `hub/ctx_load`, `hub/ctx_drop` | The chat agent: answers people in a session with every tool the session allows. |
+| `hub/chat` | `tools` | `hub/fns_search`, `hub/fns_load`, `hub/fns_drop`, `hub/ctx_search`, `hub/ctx_load`, `hub/ctx_drop`, `hub/subagent` | The chat agent: answers people in a session with every tool the session allows. |
 | `hub/chat_small` | `static` | `hub/fns_search`, `hub/fns_load`, `hub/fns_drop`, `hub/ctx_search`, `hub/ctx_load`, `hub/ctx_drop` | The chat agent for small local models: the static toolset and the graph contextor, so each prompt fits a small window. |
 
 The hub's own context items are injected into the chat agents, and each brings the fns it explains:
@@ -243,9 +243,9 @@ load and drop fns whose jobs the fixed calls do are never shown in it:
 "Asks first" is whether a run waits for the person's approval when no policy matches; "Shown to" is the fn's
 visibility. Args are the fn's gin type, shortened to its field names when long.
 
-### Chat (`chat`, 10)
+### Chat (`chat`, 11)
 
-Chat agents, sessions and their messages, searching and reading a compacted chat's earlier messages, and asking the person.
+Chat agents and subagents, sessions and their messages, searching and reading a compacted chat's earlier messages, and asking the person.
 
 | Fn | What it does | Who may run it | Asks first | Shown to | Args |
 |---|---|---|---|---|---|
@@ -265,6 +265,7 @@ Chat agents, sessions and their messages, searching and reading a compacted chat
 | `hub/session_delete` | Delete a session and its messages. | anyone who sees it | yes, unless a policy allows | the model and people | `obj{/* session id */ session: text}` |
 | `hub/chat_search` | Search this chat's own earlier messages (what the person asked and what was answered), including those a compaction summary stands for: by exact text, a regular expression, words or meaning. Gives each hit's message id, turn, author, time and the text around the match. | anyone who sees it | no (`read`) | the model and people | `obj{ query, mode?, role?, offset?, limit? … }` |
 | `hub/chat_read` | Read this chat's own messages around one of them, oldest first: the message, and as many before and after it as asked (each with its author, time and text). | anyone who sees it | no (`read`) | the model and people | `obj{ message, before?, after? … }` |
+| `hub/subagent` | Hand a self-contained piece of work to a subagent: a fresh chat agent that works on your command alone, with the same fns, context, suggestions and permissions as you (or only the fns you name), within limits you set, and answers back. Gives its answer, whether it finished, what it called, its steps, tokens, cost and run. | anyone who sees it | yes, unless a policy allows | the model and people | `obj{ command, limits?, fns? … }` |
 | `hub/chat` | The chat agent: answers people in a session with every tool the session allows. | anyone who sees it | yes, unless a policy allows | the model and people | `obj` |
 | `hub/chat_small` | The chat agent for small local models: the static toolset and the graph contextor, so each prompt fits a small window. | anyone who sees it | yes, unless a policy allows | the model and people | `obj` |
 

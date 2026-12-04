@@ -322,7 +322,9 @@ export class HubPolicyEngine implements PolicyEngine {
     const status = !input.approve ? 'denied' : approvals >= quorum ? 'approved' : 'pending';
     const updated = await store.table('approvals').update(id, { decisions, status });
     if (status !== 'pending' && input.remember === 'always') await this.#remember(updated, run.actor, input.by, input.approve);
-    await this.#publish(updated, turnUser, run.session);
+    // a subagent's approval was asked in the chat it was started from, and is answered there
+    const chat = run.session === undefined ? undefined : (await store.table('sessions').get(run.session))?.subagent?.chat;
+    await this.#publish(updated, turnUser, chat ?? run.session);
     this.#deps.log.info('approval.answered', { approval: id, run: run.id, fn: approval.fn, status, by: input.by });
     return updated;
   }
@@ -337,7 +339,10 @@ export class HubPolicyEngine implements PolicyEngine {
       const last = approval.decisions.at(-1);
       if (last?.remember !== 'session') continue;
       const run = await store.table('runs').get(approval.run);
-      if (run?.session !== session || run.actor !== actor) continue;
+      if (run === undefined || run.actor !== actor) continue;
+      // an answer given for a subagent's call counts for the chat it was started from (`session` is that chat)
+      const chat = run.session === undefined || run.session === session ? run.session : (await store.table('sessions').get(run.session))?.subagent?.chat;
+      if (chat !== session) continue;
       return last.approve ? { effect: 'allow' } : { effect: 'deny', reason: 'refused earlier in this session' };
     }
     return undefined;

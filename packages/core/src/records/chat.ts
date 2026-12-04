@@ -17,6 +17,7 @@ import { AnnouncedSystems, SystemChange } from './announced.ts';
 import { CompareFork, KeptVariant, SessionSettings } from './compare.ts';
 import { Citation, CitationsTold } from './citations.ts';
 import { CompactionSettings, SessionCompacted } from './compaction.ts';
+import { SubagentScope } from '../subagent.ts';
 
 export * from './announced.ts';
 export * from './citations.ts';
@@ -64,6 +65,12 @@ export const Session = z.object({
    */
   forkOf: SessionId.optional(),
   fork: CompareFork.optional(),
+  /**
+   * A subagent's own chat (`hub/subagent`): the run it answers for (`subagentOf`, a column so lists can leave it out),
+   * and how deep it is and what it may use (`subagent`). It is never listed; its approvals show in `subagent.chat`.
+   */
+  subagentOf: RunId.optional(),
+  subagent: SubagentScope.optional(),
   /** The agent's loaded fns and context so far. */
   tools: z.array(QualifiedName),
   context: z.array(QualifiedName),

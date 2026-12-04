@@ -24,9 +24,10 @@ export type Availability = z.infer<typeof Availability>;
  * Why the model can't have a fn it named: the fn's own availability code (`FnUnavailable`) when it exists but can't be
  * used now, else why it isn't offered at all — `no-such-fn` (or one the person can't see), `not-a-name` (not
  * `system/name`), `other-system` (the session doesn't use its system), `not-for-model` (its visibility leaves the model
- * out), `connect-account` (the person must connect an account first).
+ * out), `connect-account` (the person must connect an account first), `outside-subagent` (a subagent's fn list
+ * leaves it out).
  */
-export const FnBlockCode = z.enum([...FnUnavailable.options, 'no-such-fn', 'not-a-name', 'other-system', 'not-for-model', 'connect-account']);
+export const FnBlockCode = z.enum([...FnUnavailable.options, 'no-such-fn', 'not-a-name', 'other-system', 'not-for-model', 'connect-account', 'outside-subagent']);
 export type FnBlockCode = z.infer<typeof FnBlockCode>;
 
 /**

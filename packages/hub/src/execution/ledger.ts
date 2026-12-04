@@ -14,7 +14,7 @@
  * no run. On an `ask` its features fall back while the admins are asked (once per budget per window).
  */
 import {
-  BudgetId, mintId, type ActorId, type BudgetRule, type LedgerEntry, type LimitScope, type ReservationId, type ResolvedLimits, type RunId, type TurnId, type Usd,
+  BudgetId, mintId, type ActorId, type BudgetRule, type LedgerEntry, type LimitScope, type ReservationId, type ResolvedLimits, type RunId, type Turn, type TurnId, type Usd,
 } from '@fnloom/core';
 import type { CallSite, Ledger } from './index.ts';
 import { allRows, rows } from '../store/rows.ts';
@@ -23,6 +23,9 @@ import { budgetLabel, NO_USE, TURN_LABEL, type SpendReader, type SpendUse } from
 
 /** The id that stands for a turn's own cap (the lowest per-turn budget, or the hub default) in refusals. */
 export const TURN_CAP = BudgetId.parse('bgt_turn');
+
+/** How many turns up a cost is added (a subagent's turn, the turn that started it, …): a guard against a broken chain. */
+const MAX_TURN_CHAIN = 16;
 
 /** Whether a system, fn or model budget covers a call made at a site. The levels of a turn are resolved with its limits. */
 export function coversSite(target: LimitScope, site: CallSite): boolean {
@@ -75,8 +78,8 @@ export type LedgerDeps = Pick<ExecutionBase, 'store' | 'clock' | 'random' | 'set
 /** An estimate held until its call settles: its cost and tokens, and one call. */
 interface Hold {
   readonly budgets: readonly BudgetId[];
-  /** The turn it is for; absent for the hub's own work. */
-  readonly turn: TurnId | undefined;
+  /** The turns it is for: its own and, for a subagent's, every turn above it; empty for the hub's own work. */
+  readonly turns: readonly TurnId[];
   readonly estimate: Usd;
   readonly tokens: number;
 }
@@ -122,11 +125,18 @@ export class HubLedger implements Ledger {
     const want: Want = { estimate: input.estimate, tokens: input.tokens ?? 0 };
     const cap = await this.#turnCap(run.turn, input.limits.turn, want);
     if (cap !== undefined) return cap;
+    // a subagent's call also holds against every turn above it (the turn that started it, and so on), so subagents
+    // working side by side never spend more together than their caller's turn may
+    const above = await this.#turnsAbove(run.turn);
+    for (const turn of above) {
+      const over = await this.#turnCap(turn.id, turn.limits.turn, want);
+      if (over !== undefined) return over;
+    }
     const rules = await this.#rules(input.limits, input.site);
     const refused = await this.#check(rules, run.actor, want, now, (rule, reason) => {
       this.#deps.bus.publish('budget.reached', { budget: rule, run: run.id, reason, session: run.session });
     });
-    return refused ?? this.#hold(rules, run.turn, want, now);
+    return refused ?? this.#hold(rules, [run.turn, ...above.map((turn) => turn.id)], want, now);
   }
 
   reserveWork(input: Parameters<Ledger['reserveWork']>[0]): ReturnType<Ledger['reserveWork']> {
@@ -145,7 +155,7 @@ export class HubLedger implements Ledger {
     const refused = await this.#check(rules, input.work.actor, want, now, (rule, reason) => {
       this.#deps.bus.publish('budget.reached', { budget: rule, purpose: input.work.purpose, reason });
     });
-    return refused ?? this.#hold(rules, undefined, want, now);
+    return refused ?? this.#hold(rules, [], want, now);
   }
 
   /** The turn's own cap: refused when the call's cost, tokens or the turn's calls would go over it. */
@@ -183,10 +193,10 @@ export class HubLedger implements Ledger {
   }
 
   /** Hold a call's estimate against its budgets. */
-  async #hold(rules: readonly BudgetRule[], turn: TurnId | undefined, want: Want, now: number): Promise<{ ok: true; reservation: ReservationId }> {
+  async #hold(rules: readonly BudgetRule[], turns: readonly TurnId[], want: Want, now: number): Promise<{ ok: true; reservation: ReservationId }> {
     const id = mintId('reservation', this.#deps.random);
     const budgets = rules.map((r) => r.id);
-    this.#holds.set(id, { budgets, turn, estimate: want.estimate, tokens: want.tokens });
+    this.#holds.set(id, { budgets, turns, estimate: want.estimate, tokens: want.tokens });
     await this.#deps.store.table('reservations').insert({ id, budgets, estimate: want.estimate, ...(want.tokens > 0 ? { tokens: want.tokens } : {}), createdAt: now });
     return { ok: true, reservation: id };
   }
@@ -212,8 +222,14 @@ export class HubLedger implements Ledger {
     const run = await store.table('runs').get(entry.run);
     if (run === undefined) return;
     await store.tx(async (tx) => {
-      const turn = await tx.table('turns').get(run.turn);
-      if (turn !== undefined) await tx.table('turns').update(turn.id, { cost: turn.cost + entry.cost });
+      // a subagent's turn adds to the turn that started it too (and so on up), so that turn's cap counts its spend
+      let id: TurnId | undefined = run.turn;
+      for (let depth = 0; id !== undefined && depth < MAX_TURN_CHAIN; depth++) {
+        const turn = await tx.table('turns').get(id);
+        if (turn === undefined) break;
+        await tx.table('turns').update(turn.id, { cost: turn.cost + entry.cost });
+        id = turn.parentTurn;
+      }
     });
   }
 
@@ -231,6 +247,19 @@ export class HubLedger implements Ledger {
     return { cost: Math.max(0, cost), limitedBy };
   }
 
+  /** The turns above a subagent's turn, nearest first (`Turn.parentTurn`); none for any other turn. */
+  async #turnsAbove(id: TurnId): Promise<Turn[]> {
+    const turns: Turn[] = [];
+    let next = (await this.#deps.store.table('turns').get(id))?.parentTurn;
+    for (let depth = 0; next !== undefined && depth < MAX_TURN_CHAIN; depth++) {
+      const turn = await this.#deps.store.table('turns').get(next);
+      if (turn === undefined) break;
+      turns.push(turn);
+      next = turn.parentTurn;
+    }
+    return turns;
+  }
+
   /** What a turn has spent and holds. */
   async #turnSpent(turn: TurnId): Promise<Usd> {
     return (await this.#turnUsed(turn, false)).cost;
@@ -242,7 +271,7 @@ export class HubLedger implements Ledger {
    */
   async #turnUsed(turn: TurnId, counts: boolean): Promise<SpendUse> {
     const row = await this.#deps.store.table('turns').get(turn);
-    const held = this.#heldUse((hold) => hold.turn === turn);
+    const held = this.#heldUse((hold) => hold.turns.includes(turn));
     let tokens = 0;
     let calls = 0;
     if (counts) {

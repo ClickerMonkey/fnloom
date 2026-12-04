@@ -213,6 +213,8 @@ export const Turn = z.object({
   start: TurnStart.optional(),
   /** A/B compare: the variants answering this turn's message, each in a fork of the session, and which was chosen. */
   compare: TurnCompare.optional(),
+  /** A subagent's turn (`hub/subagent`): the turn of the run that started it, which its spend adds to as well. */
+  parentTurn: TurnId.optional(),
   createdAt: Timestamp,
   /** When a person last continued the turn after it stopped: its time budget counts from here. */
   continuedAt: Timestamp.optional(),

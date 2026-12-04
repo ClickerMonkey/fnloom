@@ -1,0 +1,339 @@
+/**
+ * `hub/subagent` on a hub with every real module (an in-memory database) and a scripted model: the chat hands work to
+ * a subagent, which answers in a hidden chat of its own (its command read like any message, with the hub's
+ * suggestions and the agent's injected context), keeps to the fns it was given, nests only as far as it may, stops at
+ * its spend, time and step limits, is cancelled with its caller, asks the person for approval in the chat it came
+ * from, and adds what it spends to its caller's turn and run. Its run hangs under the `hub/subagent` run in the tree.
+ */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Chunk } from '@aeye/core';
+import { ActorId, mintId, PolicyId, QualifiedName, SubagentResult, SUBAGENT_KEY, type Run, type Session, type SessionId, type Turn, type TurnId } from '@fnloom/core';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { recordingPush, TEST_KEYS, testSettings } from '../api/testing/rig.ts';
+import { treeRuns, buildTree } from '../api/web/runs.ts';
+import { memoryLog } from '../testing.ts';
+import { SCRIPTED_AS, ScriptedProvider, TEST_MODEL, calls, says } from '../execution/testing.ts';
+import type { RunningHub } from './index.ts';
+import { hubModules } from './modules.ts';
+import { startHub } from './start.ts';
+
+const dir = mkdtempSync(join(tmpdir(), 'harness-subagent-'));
+let running: RunningHub;
+const provider = new ScriptedProvider();
+const ADA = ActorId.parse(mintId('actor'));
+const CLIENT = { timeZone: 'UTC', locale: 'en', now: 0 };
+
+beforeAll(async () => {
+  const base = testSettings();
+  running = await startHub({
+    port: 0, log: memoryLog().log, pushSender: recordingPush(), signals: false,
+    keyMaker: { secret: () => TEST_KEYS.jwtSecret, vapid: () => ({ publicKey: 'pub', privateKey: 'priv' }) },
+    settings: {
+      ...base,
+      hubEnv: { ...base.hubEnv, FNLOOM_DB_FILE: ':memory:', FNLOOM_KEYS_FILE: join(dir, 'keys.json'), FNLOOM_FILES_DIR: join(dir, 'files'), FNLOOM_SYSTEMS_DIR: join(dir, 'systems') },
+      logEnv: { ...base.logEnv, FNLOOM_LOG_FILES: false },
+    },
+    modules: hubModules({ llm: () => ({ providers: { [SCRIPTED_AS]: provider }, models: [TEST_MODEL] }) }),
+  });
+  await running.services.store.table('actors').insert({ id: ADA, kind: 'user', name: 'Ada', about: '', email: 'ada@example.com', role: 'admin', createdAt: 1, disabled: false });
+}, 60_000);
+
+afterAll(async () => {
+  await running.stop();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** Wait until `done` says so (polling the store), or fail after a few seconds. */
+async function until(what: string, done: () => Promise<boolean>): Promise<void> {
+  for (let i = 0; i < 600; i += 1) {
+    if (await done()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+/** Send a message in a new chat of Ada's; resolves once its turn has settled. */
+async function chat(text: string): Promise<{ session: SessionId; turn: TurnId }> {
+  const { chat: service, store } = running.services;
+  const session = (await service.sessions.create({ owner: ADA })).id;
+  const sent = await service.turns.send({ session, author: ADA, parts: [{ type: 'text', text }], client: CLIENT });
+  await until('the turn to settle', async () => (await store.table('turns').get(sent.turn))?.status !== 'running');
+  return { session, turn: sent.turn };
+}
+
+/** The `hub/subagent` runs of a turn. */
+async function subagentRuns(turn: TurnId): Promise<Run[]> {
+  return (await running.services.store.table('runs').find({ where: { turn, fn: QualifiedName.parse('hub/subagent') }, limit: 10 })).items;
+}
+
+/** A subagent run's own agent run, its chat and its turn. */
+async function childOf(run: Run): Promise<{ agent: Run; session: Session; turn: Turn }> {
+  const { store } = running.services;
+  const agent = (await store.table('runs').find({ where: { parent: run.id, key: SUBAGENT_KEY }, limit: 1 })).items[0];
+  const session = agent?.session === undefined ? undefined : await store.table('sessions').get(agent.session);
+  const turn = agent === undefined ? undefined : await store.table('turns').get(agent.turn);
+  if (agent === undefined || session === undefined || turn === undefined) throw new Error(`run ${run.id} started no subagent`);
+  return { agent, session, turn };
+}
+
+/** The tool names a request offered. */
+function toolNames(index: number): string[] {
+  return (provider.requests.at(index)?.tools ?? []).map((tool) => tool.name);
+}
+
+/** A reply that waits until `release` is called (to hold a model call open). */
+function held(chunks: Chunk[]): { reply: () => Promise<Chunk[]>; release: () => void } {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  return { reply: async () => { await gate; return chunks; }, release };
+}
+
+describe('handing work to a subagent', () => {
+  it('answers in a hidden chat of its own, reads its command like a message, keeps to its fns, and reports back with its cost', async () => {
+    const { store, index, chat: service } = running.services;
+    // the index suggests two fns for each message: one the subagent may use, one its list leaves out
+    const consider = vi.spyOn(index.suggest, 'consider').mockResolvedValue({
+      offered: [
+        { kind: 'fn', name: QualifiedName.parse('hub/run_status'), description: 'How a run is going.', score: 0.9 },
+        { kind: 'fn', name: QualifiedName.parse('hub/sessions_list'), description: 'Your chats.', score: 0.8 },
+      ],
+      hidden: [],
+    });
+    const first = provider.requests.length;
+    provider.script(
+      calls([['hub__subagent', { command: 'Check how run run_x is going and say so in one line.', fns: ['hub__run_status', 'hub__runs_list'], limits: { maxSteps: 4 } }]]),
+      // it loads the fn the hub suggested, then calls it
+      calls([['hub__fns_load', { fns: ['hub/run_status'] }]]),
+      calls([['hub__run_status', { run: 'run_x' }]]),
+      says('Run run_x does not exist.'),
+      says('The subagent found no such run.'),
+    );
+    try {
+      const { session, turn } = await chat('Find out how run run_x is going.');
+      expect((await store.table('turns').get(turn))?.status).toBe('done');
+      // the chat agent has hub/subagent in its tools from the start
+      expect(toolNames(first)).toContain('hub__subagent');
+      const [call] = await subagentRuns(turn);
+      if (call === undefined) throw new Error('no hub/subagent run');
+      const result = SubagentResult.parse(call.outcome?.status === 'done' ? call.outcome.result : undefined);
+      const { agent, session: own, turn: ownTurn } = await childOf(call);
+      expect(result).toMatchObject({ status: 'done', answer: 'Run run_x does not exist.', run: agent.id, session: own.id, steps: 3, modelCalls: 3 });
+      expect(result.calls.map((one) => one.fn)).toEqual(['hub/fns_load', 'hub/run_status']);
+      expect(result.limits).toMatchObject({ maxSteps: 4, depth: 0, fns: ['hub/run_status', 'hub/runs_list'] });
+      // its chat: hidden, the same person's, under the calling run and turn, with its own settings and fn list
+      expect(own).toMatchObject({ owner: ADA, subagentOf: call.id, forkOf: session, subagent: { level: 1, depthLeft: 0, chat: session, fns: [['hub/run_status', 'hub/runs_list']] } });
+      expect((await service.sessions.list(ADA, {})).items.map((s) => s.id)).not.toContain(own.id);
+      expect(ownTurn).toMatchObject({ parentTurn: turn, status: 'done', root: agent.id });
+      expect(agent).toMatchObject({ parent: call.id, status: 'done', kind: 'hub/llm' });
+      // its first message: the command, and the suggestions the hub found for it, leaving out the fn it may not use
+      const message = (await store.table('messages').find({ where: { turn: ownTurn.id, role: 'user' }, limit: 1 })).items[0];
+      const parts = JSON.stringify(message?.parts);
+      expect(parts).toContain('Check how run run_x is going');
+      expect(parts).toContain('hub/run_status');
+      expect(parts).not.toContain('hub/sessions_list');
+      // the subagent's prompt: its command (never the chat's message), its tools within its list, no hub/subagent
+      const childRequest = JSON.stringify(provider.requests.at(first + 1)?.messages);
+      expect(childRequest).toContain('Check how run run_x is going');
+      expect(childRequest).not.toContain('Find out how run run_x is going');
+      // the chat agent's own instructions and injected context
+      expect(JSON.stringify(provider.requests.at(first + 1)?.messages[0])).toContain('connect accounts or set up services');
+      const tools = toolNames(first + 1);
+      expect(tools).toContain('hub__fns_search');
+      expect(tools).not.toContain('hub__subagent');
+      expect(tools).not.toContain('hub__sessions_list');
+      // its spend adds to the calling run and turn
+      const parentTurn = await store.table('turns').get(turn);
+      const ownCost = (await store.table('turns').get(ownTurn.id))?.cost ?? 0;
+      expect(ownCost).toBeCloseTo(0.002 + 0.002 + 0.001, 6);
+      expect(parentTurn?.cost ?? 0).toBeCloseTo(0.002 + 0.001 + ownCost, 6);
+      expect((await store.table('runs').get(call.id))?.totalCost).toBeCloseTo(agent.totalCost, 6);
+      expect(result.cost).toBeCloseTo(agent.totalCost, 6);
+      // the calling turn's tree holds the subagent's runs under the hub/subagent run
+      const parts2 = await treeRuns(store, turn);
+      if (parentTurn === undefined) throw new Error('no turn');
+      const tree = buildTree(parentTurn, parts2.runs, parts2.calls);
+      const node = tree?.children.find((child) => child.run.fn === 'hub/subagent');
+      expect(node?.children.map((child) => child.run.id)).toEqual([agent.id]);
+      expect(node?.children[0]?.children.map((child) => child.run.fn)).toEqual(['hub/fns_load', 'hub/run_status']);
+      // a call its list leaves out is refused, even when the model names it anyway
+      await expect(running.services.execution.runs.start({
+        fn: QualifiedName.parse('hub/sessions_list'), args: {}, turn: ownTurn.id, session: own.id, parent: agent.id, key: 'outside', actor: ADA, caller: ADA,
+        priority: ownTurn.limits.priority, background: false, handlers: [],
+      })).rejects.toThrow(/may use only hub\/run_status, hub\/runs_list/);
+      await expect(running.services.execution.runs.start({
+        fn: QualifiedName.parse('hub/subagent'), args: { command: 'go deeper' }, turn: ownTurn.id, session: own.id, parent: agent.id, key: 'deeper', actor: ADA, caller: ADA,
+        priority: ownTurn.limits.priority, background: false, handlers: [],
+      })).rejects.toThrow(/may not start subagents of its own/);
+      // undoing the chat's turn undoes what its subagent did too, and its turn with it
+      await service.undo.undoTurn(turn, ADA);
+      expect((await store.table('turns').get(ownTurn.id))?.status).toBe('undone');
+    } finally {
+      consider.mockRestore();
+    }
+  });
+
+  it('nests only as deep as its caller lets it, and the hub caps the chain', async () => {
+    const { store } = running.services;
+    const first = provider.requests.length;
+    provider.script(
+      calls([['hub__subagent', { command: 'Ask a helper to say hi, then report what it said.', limits: { depth: 1 } }]]),
+      calls([['hub__subagent', { command: 'Say hi.', limits: { depth: 3 } }]]),
+      says('hi'),
+      says('The helper said hi.'),
+      says('Done: the helper said hi.'),
+    );
+    const { turn } = await chat('Get a helper of a helper to say hi.');
+    expect((await store.table('turns').get(turn))?.status).toBe('done');
+    const [outer] = await subagentRuns(turn);
+    if (outer === undefined) throw new Error('no hub/subagent run');
+    const middle = await childOf(outer);
+    expect(middle.session.subagent).toMatchObject({ level: 1, depthLeft: 1 });
+    // the first subagent may hand work on once
+    expect(toolNames(first + 1)).toContain('hub__subagent');
+    const [inner] = await subagentRuns(middle.turn.id);
+    if (inner === undefined) throw new Error('no nested hub/subagent run');
+    const deepest = await childOf(inner);
+    // it asked for 3 more levels; its caller had 1 left and the hub's limit is 2: none left
+    expect(deepest.session.subagent).toMatchObject({ level: 2, depthLeft: 0, chat: middle.session.subagent?.chat });
+    expect(toolNames(first + 2)).not.toContain('hub__subagent');
+    expect(SubagentResult.parse(inner.outcome?.status === 'done' ? inner.outcome.result : undefined)).toMatchObject({ status: 'done', answer: 'hi' });
+    expect(SubagentResult.parse(outer.outcome?.status === 'done' ? outer.outcome.result : undefined)).toMatchObject({ status: 'done', answer: 'The helper said hi.' });
+    // the whole chain's spend reached the chat's turn
+    const deepestTurn = await store.table('turns').get(deepest.turn.id);
+    expect((await store.table('turns').get(middle.turn.id))?.cost ?? 0).toBeGreaterThan(deepestTurn?.cost ?? 0);
+  });
+
+  it('stops at its spend limit, its step limit and its time limit, and says what it had', async () => {
+    const { store } = running.services;
+    // spend: a cap far under one call's estimate refuses its first model call
+    provider.script(
+      calls([['hub__subagent', { command: 'Summarize everything.', limits: { maxSpend: 0.000_000_1 } }]]),
+      says('It ran out of budget.'),
+    );
+    const spent = await chat('Summarize everything with a helper.');
+    const [poor] = await subagentRuns(spent.turn);
+    const poorResult = SubagentResult.parse(poor?.outcome?.status === 'done' ? poor.outcome.result : undefined);
+    expect(poorResult).toMatchObject({ status: 'stopped', modelCalls: 0 });
+    expect(poorResult.reason).toMatch(/budget/);
+    // steps: one step allowed, and its first step only calls a fn
+    provider.script(
+      calls([['hub__subagent', { command: 'Check run run_y.', limits: { maxSteps: 1 } }]]),
+      calls([['hub__run_status', { run: 'run_y' }]]),
+      says('It stopped after one step.'),
+    );
+    const stepped = await chat('Check run run_y with a helper.');
+    const [short] = await subagentRuns(stepped.turn);
+    const shortResult = SubagentResult.parse(short?.outcome?.status === 'done' ? short.outcome.result : undefined);
+    expect(shortResult).toMatchObject({ status: 'stopped', steps: 1 });
+    expect(shortResult.reason).toMatch(/1 iterations/);
+    // time: its model call takes longer than its one second
+    const slow = held(says('Too late.'));
+    provider.script(
+      calls([['hub__subagent', { command: 'Think hard.', limits: { timeout: 1_000 } }]]),
+      slow.reply,
+      says('It ran out of time.'),
+    );
+    const timed = chat('Think hard with a helper.');
+    await until('the subagent to time out', async () => {
+      const turns = (await store.table('turns').find({ where: { status: 'failed' }, limit: 100 })).items;
+      return turns.some((one) => one.parentTurn !== undefined && one.limits.turn.time === 1_000);
+    });
+    slow.release();
+    const { turn } = await timed;
+    const [late] = await subagentRuns(turn);
+    const lateResult = SubagentResult.parse(late?.outcome?.status === 'done' ? late.outcome.result : undefined);
+    expect(lateResult).toMatchObject({ status: 'stopped', limits: { timeout: 1_000 } });
+    expect(lateResult.reason).toMatch(/time/);
+  });
+
+  it('is cancelled with its caller: its agent and its turn stop too', async () => {
+    const { store, chat: service, execution } = running.services;
+    const slow = held(says('Never read.'));
+    const asked = provider.requests.length;
+    provider.script(calls([['hub__subagent', { command: 'Wait for a long time.' }]]), slow.reply);
+    const session = (await service.sessions.create({ owner: ADA })).id;
+    const sent = await service.turns.send({ session, author: ADA, parts: [{ type: 'text', text: 'Start a slow helper.' }], client: CLIENT });
+    await until('the subagent to start', async () => (await subagentRuns(sent.turn)).some((run) => run.status === 'running'));
+    const [call] = await subagentRuns(sent.turn);
+    if (call === undefined) throw new Error('no hub/subagent run');
+    // its model call is under way (held open) when the chat is cancelled
+    await until('the subagent to ask its model', () => Promise.resolve(provider.requests.length >= asked + 2));
+    const { agent } = await childOf(call);
+    const root = (await store.table('turns').get(sent.turn))?.root;
+    if (root === undefined) throw new Error('no root run');
+    expect((await execution.runs.cancel(root, ADA)).accepted).toBe(true);
+    await until('the subagent to be cancelled', async () => (await store.table('runs').get(agent.id))?.status === 'cancelled');
+    slow.release();
+    expect((await store.table('runs').get(call.id))?.status).toBe('cancelled');
+    expect((await store.table('turns').get(agent.turn))?.status).toBe('cancelled');
+  });
+
+  it('asks the person in the chat it came from when one of its calls needs approval', async () => {
+    const { store, execution, bus } = running.services;
+    const policy = PolicyId.parse(mintId('policy'));
+    await store.table('policies').insert({
+      id: policy, description: 'ask before run_status', subject: { everyone: true }, target: { fn: QualifiedName.parse('hub/run_status') },
+      decision: { effect: 'ask', approver: { by: 'turn-user' } }, priority: 5, createdBy: ADA, createdAt: 1,
+    });
+    const published: Array<{ session?: SessionId | undefined; fn: string }> = [];
+    const off = bus.subscribe('approval', ({ approval, session }) => { published.push({ session, fn: approval.fn }); });
+    try {
+      provider.script(
+        calls([['hub__subagent', { command: 'Check run run_z.', fns: ['hub__run_status'] }]]),
+        calls([['hub__fns_load', { fns: ['hub/run_status'] }]]),
+        calls([['hub__run_status', { run: 'run_z' }]]),
+        says('Checked run_z.'),
+        says('The helper checked it.'),
+      );
+      const session = (await running.services.chat.sessions.create({ owner: ADA })).id;
+      const sent = await running.services.chat.turns.send({ session, author: ADA, parts: [{ type: 'text', text: 'Check run_z with a helper.' }], client: CLIENT });
+      await until('the approval', async () => (await store.table('approvals').find({ where: { status: 'pending', fn: QualifiedName.parse('hub/run_status') }, limit: 1 })).items.length > 0);
+      const approval = (await store.table('approvals').find({ where: { status: 'pending', fn: QualifiedName.parse('hub/run_status') }, limit: 1 })).items[0];
+      if (approval === undefined) throw new Error('no approval');
+      // it waits for the chat's person, and is shown in the chat (not the subagent's hidden one)
+      expect(approval.approver).toEqual({ by: 'turn-user' });
+      expect(published).toContainEqual({ session, fn: 'hub/run_status' });
+      const asking = await store.table('runs').get(approval.run);
+      expect(asking?.session).not.toBe(session);
+      await execution.policies.answer(approval.id, { by: ADA, approve: true, remember: 'once' });
+      await until('the turn to settle', async () => (await store.table('turns').get(sent.turn))?.status !== 'running');
+      const [call] = await subagentRuns(sent.turn);
+      expect(SubagentResult.parse(call?.outcome?.status === 'done' ? call.outcome.result : undefined)).toMatchObject({ status: 'done', answer: 'Checked run_z.' });
+    } finally {
+      off();
+      await store.table('policies').remove(policy);
+    }
+  });
+
+  it('is a hub fn like any other: in the catalog with its signature, and a policy can refuse it', async () => {
+    const { store, catalog } = running.services;
+    const fn = await catalog.fn(QualifiedName.parse('hub/subagent'));
+    expect(fn).toMatchObject({ decl: { kind: 'native', effects: { mode: 'read' }, operations: { cancel: true } } });
+    expect(fn?.decl.examples?.length).toBeGreaterThan(0);
+    const policy = PolicyId.parse(mintId('policy'));
+    await store.table('policies').insert({
+      id: policy, description: 'no subagents', subject: { everyone: true }, target: { fn: QualifiedName.parse('hub/subagent') },
+      decision: { effect: 'deny', reason: 'subagents are off here' }, priority: 5, createdBy: ADA, createdAt: 1,
+    });
+    try {
+      provider.script(calls([['hub__subagent', { command: 'Do it.' }]]), says('Not allowed, so I did it myself.'));
+      const { turn } = await chat('Use a helper.');
+      const [call] = await subagentRuns(turn);
+      expect(call?.status).toBe('failed');
+      expect(JSON.stringify(call?.outcome)).toContain('subagents are off here');
+      expect(await store.table('runs').count({ parent: call?.id ?? 'none', key: SUBAGENT_KEY })).toBe(0);
+    } finally {
+      await store.table('policies').remove(policy);
+    }
+  });
+
+  it('refuses an exact fn name that names no fn, as input the model can fix', async () => {
+    provider.script(calls([['hub__subagent', { command: 'Read it.', fns: ['nowhere__read'] }]]), says('I could not.'));
+    const { turn } = await chat('Read it with a helper.');
+    const [call] = await subagentRuns(turn);
+    expect(call?.status).toBe('invalid-input');
+    expect(JSON.stringify(call?.outcome)).toContain('no fn nowhere/read');
+  });
+});

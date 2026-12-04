@@ -13,6 +13,11 @@ Chats stay quick when there is a lot of background work, and deleting a chat cle
 - **Deleting a chat clears its waiting work.** Anything the chat had queued is taken off the queue at once, on every
   hub sharing the data, and each of its runs shows as cancelled. Cancelling or stopping a run does the same for what it
   had queued.
+- **Subagents.** The chat can hand a self-contained piece of work to a subagent (`hub/subagent`): a fresh chat agent
+  that sees only the brief it is given, finds and loads fns and context itself, and answers back. It acts for you with
+  the chat's permissions (or only the fns the chat names), within limits taken from the message's budget and time;
+  its approvals come to you in the chat, its spend counts as the chat's, its runs show under the call in the run
+  tree, and stopping the chat stops it. Nesting is capped (`FNLOOM_SUBAGENT_MAX_DEPTH`).
 - **Groundwork for the update panel.** The hub now knows what kind of work is waiting, and for which run and chat, so a
   coming update panel can show what is still running before you update. Nothing to see yet.
 - A data folder from 0.9.0 is brought up to date on the first start; nothing to do. Built on `@ayepi` 0.8.

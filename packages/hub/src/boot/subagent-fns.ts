@@ -1,0 +1,321 @@
+/**
+ * `hub/subagent`: hand a piece of work to a fresh chat agent (`core/subagent.ts`, `chat/subagents.ts`).
+ *
+ * The run works out what the subagent may do before anything starts:
+ * - **How deep.** Its level is one more than the chat it is called from (a subagent's chat is level 1, and so on); past
+ *   `FNLOOM_SUBAGENT_MAX_DEPTH`, or from a subagent its caller gave no `limits.depth`, it is refused (`subagent-depth`)
+ *   with its caller told to do the work itself. `FNLOOM_AGENT_MAX_DEPTH` holds as for any agent.
+ * - **Which fns.** Every list its caller's chat was held to, the fns of an agent outside a chat that called it (a saved
+ *   llm fn's own list), the deps of a system's fn that called it, what a hub MCP that called it exposes, and its own
+ *   `fns`: a fn it uses must match each.
+ *   An exact name that names no fn the person may use is refused as invalid input, so the model fixes it.
+ * - **Its limits.** Spend and time are what was asked, never more than the calling run has left (`budget` in its
+ *   request: the turn's cap lowered to every budget's remainder, and the turn's time); tokens and model calls never
+ *   more than the turn's own caps. Nothing left to spend refuses it.
+ * - **Its model**, a category the hub has or a model it offers (one ZDR rules out is refused).
+ *
+ * Then it starts the subagent (its chat, its turn, its agent run as this run's child) and waits for it. While it works,
+ * the subagent's steps show as this run's progress, and the text it writes as this run's stream, so the caller's card
+ * shows it working. Cancelling this run cancels the subagent (its calls and queued model calls go with it). When the
+ * hub restarts meanwhile, this run is sent again and picks up the same subagent (`existing`).
+ *
+ * Its result: the subagent's answer (what it wrote so far when it stopped), how it ended and why, the fns it called,
+ * its steps, model calls, tokens, cost and time, its run and chat, and the limits it ran under.
+ */
+import {
+  isSettled, namesModel, QualifiedName, SUBAGENT_DEPTH, SubagentResult, fnPattern, subagentModelChoice,
+  type InputProblem, type ModelChoice, type ResolvedLimits, type Run, type RunId, type RunSettled, type Session, type SessionId, type SubagentArgs, type SubagentCall, type SubagentResolvedLimits,
+  type SubagentScope, type SubagentStatus, type Turn,
+} from '@fnloom/core';
+import { hub, LlmPayloadType, parseValue } from '@fnloom/sdk';
+import type { AccessScope } from '../access/index.ts';
+import type { Catalog } from '../catalog/index.ts';
+import type { EventBus } from '../bus.ts';
+import type { StoreSubagentService } from '../chat/subagents.ts';
+import { AGENT_KIND } from '../execution/index.ts';
+import { fnError, RunRefused } from '../execution/errors.ts';
+import { InvalidArgs, type HubFnCtx, type HubFns } from '../execution/executors.ts';
+import type { EngineModel } from '../execution/ports.ts';
+import { isSubagentAgent, type HubRunService } from '../execution/runs.ts';
+import type { HubStore } from '../store/index.ts';
+import { allRows } from '../store/rows.ts';
+import { HUB_SYSTEM } from '../catalog/availability.ts';
+
+/** What `hub/subagent` reads, each looked up when it runs. */
+export interface SubagentFnDeps {
+  readonly store: () => HubStore;
+  readonly catalog: () => Pick<Catalog, 'fn'>;
+  readonly access: (actor: Run['actor']) => Promise<AccessScope>;
+  readonly runs: () => Pick<HubRunService, 'get' | 'wait' | 'cancel' | 'progress' | 'stream'>;
+  readonly subagents: () => Pick<StoreSubagentService, 'start' | 'existing'>;
+  /** The chat models the hub offers now, with their ZDR marks. */
+  readonly models: () => Promise<readonly EngineModel[]>;
+  readonly bus: () => EventBus;
+  /** `FNLOOM_SUBAGENT_MAX_DEPTH`. */
+  readonly maxDepth: () => number;
+  /** What the hub MCP a run's caller acts as exposes (undefined for any other caller): a subagent it starts keeps to it. */
+  readonly mcpScope?: (caller: Run['caller']) => Promise<{ readonly fns: ReadonlySet<string> } | undefined>;
+}
+
+/** A refusal the calling model reads, with what to do instead. */
+function refuse(message: string, code: string): never {
+  throw new RunRefused(fnError('caller', message, code));
+}
+
+/** The answer a run settled with, as text. */
+function answerOf(result: unknown): string {
+  return typeof result === 'string' ? result : JSON.stringify(result);
+}
+
+/** The words a stopped agent's message ends with (`agent.ts`), left out of what it had written. */
+function closingLine(text: string): boolean {
+  return text === 'Cancelled.' || text.startsWith('I couldn\'t finish: ');
+}
+
+/** Register `hub/subagent`. */
+export function registerSubagentFns(fns: HubFns, deps: SubagentFnDeps): void {
+  fns.register(hub.fns.subagent, async (args, ctx) => subagent(deps, args, ctx));
+}
+
+/** `hub/subagent`: start the subagent (or pick up the one this run started before a restart), wait, report. */
+async function subagent(deps: SubagentFnDeps, args: SubagentArgs, ctx: HubFnCtx): Promise<SubagentResult> {
+  const store = deps.store();
+  const runs = deps.runs();
+  const info = ctx.request.run;
+  const self = await runs.get(info.id);
+  const turn = await store.table('turns').get(info.turn);
+  if (self === undefined || turn === undefined) throw new Error(`run ${info.id} has no turn ${info.turn}`);
+  const session = info.session === undefined ? undefined : await store.table('sessions').get(info.session);
+  const again = await deps.subagents().existing(info.id);
+  let agent: RunId;
+  let chat: SessionId;
+  let settled: Promise<RunSettled>;
+  let scope: SubagentScope;
+  if (again?.session?.subagent !== undefined) {
+    agent = again.run.id;
+    chat = again.session.id;
+    scope = again.session.subagent;
+    settled = runs.wait(agent);
+  } else {
+    scope = await scopeOf(deps, args, { self, turn, session, budget: ctx.request.budget });
+    const started = await deps.subagents().start({
+      run: self, turn, session, scope, limits: turnLimits(turn.limits, scope.limits),
+      ...(scope.limits.model === undefined ? {} : { model: await modelChoice(store, scope.limits.model) }), command: args.command,
+    });
+    agent = started.run;
+    chat = started.session;
+    settled = started.settled;
+  }
+  // cancelling this run cancels the subagent (its calls and its queued model calls go with it)
+  const cancel = (): void => { void runs.cancel(agent, info.user.id).catch(() => undefined); };
+  if (ctx.signal.aborted) cancel();
+  else ctx.signal.addEventListener('abort', cancel, { once: true });
+  const stopFollowing = follow(deps, self, { agent, chat, steps: scope.maxSteps ?? await stepLimit(deps, session) });
+  try {
+    const outcome = await settled;
+    return await resultOf(deps, { agent, chat, scope, outcome });
+  } finally {
+    stopFollowing();
+    ctx.signal.removeEventListener('abort', cancel);
+  }
+}
+
+/** What the subagent may do: its level and how deep it may go on, its fn lists and its limits. Refused when it can't start. */
+async function scopeOf(
+  deps: SubagentFnDeps, args: SubagentArgs,
+  at: { self: Run; turn: Turn; session: Session | undefined; budget: { cost: number; time: number; limitedBy: string } },
+): Promise<SubagentScope> {
+  const { self, turn, session } = at;
+  const above = session?.subagent;
+  const max = deps.maxDepth();
+  const level = (above?.level ?? 0) + 1;
+  if (above !== undefined && above.depthLeft < 1) {
+    refuse('hub/subagent was not started: you are a subagent, and your caller did not let you start subagents of your own. Do the work yourself, or finish with what you have.', SUBAGENT_DEPTH);
+  }
+  if (level > max) {
+    refuse(`hub/subagent was not started: ${String(max)} subagents are already working one inside another here, which is the hub's limit. Do the work yourself, or finish with what you have.`, SUBAGENT_DEPTH);
+  }
+  const depthLeft = Math.max(0, Math.min(args.limits?.depth ?? 0, max - level, above === undefined ? Number.POSITIVE_INFINITY : above.depthLeft - 1));
+  const lists = [...(above?.fns ?? [])];
+  const callers = await callerList(deps, self);
+  if (callers !== undefined) lists.push(callers);
+  // started through a hub MCP: never more than it exposes
+  const mcp = above === undefined ? await deps.mcpScope?.(self.caller) : undefined;
+  if (mcp !== undefined) lists.push([...mcp.fns]);
+  if (args.fns !== undefined) {
+    const own = args.fns.map(fnPattern);
+    await checkNames(deps, own, turn.user.id);
+    lists.push(own);
+  }
+  const left = Math.max(0, at.budget.cost);
+  if (left <= 0) refuse(`hub/subagent was not started: nothing is left to spend (${at.budget.limitedBy}). Finish with what you have.`, 'budget');
+  const time = Math.max(0, at.budget.time);
+  if (time < 1_000) refuse('hub/subagent was not started: this turn has no time left for it. Finish with what you have.', 'timeout');
+  const asked = args.limits;
+  const model = asked?.model;
+  if (model !== undefined) await checkModel(deps, model);
+  const limits: SubagentResolvedLimits = {
+    maxSpend: Math.min(asked?.maxSpend ?? left, left),
+    timeout: Math.min(asked?.timeout ?? time, time),
+    ...optional('maxTokens', lower(asked?.maxTokens, turn.limits.turn.tokens)),
+    ...optional('maxCalls', lower(asked?.maxCalls, turn.limits.turn.calls)),
+    ...(asked?.maxSteps === undefined ? {} : { maxSteps: asked.maxSteps }),
+    depth: depthLeft,
+    ...(model === undefined ? {} : { model }),
+    ...(args.fns === undefined ? {} : { fns: args.fns.map(fnPattern) }),
+  };
+  const chat = above === undefined ? session?.id : above.chat;
+  return {
+    run: self.id, turn: turn.id, ...(chat === undefined ? {} : { chat }), level, depthLeft, ...(lists.length === 0 ? {} : { fns: lists }),
+    ...(asked?.maxSteps === undefined ? {} : { maxSteps: asked.maxSteps }), limits,
+  };
+}
+
+/** The lower of what was asked and the turn's own cap; undefined when neither says. */
+function lower(asked: number | undefined, cap: number | undefined): number | undefined {
+  return asked === undefined ? cap : cap === undefined ? asked : Math.min(asked, cap);
+}
+
+/** A field only when it has a value. */
+function optional<K extends string>(key: K, value: number | undefined): { [P in K]?: number } {
+  const out: { [P in K]?: number } = {};
+  if (value !== undefined) out[key] = value;
+  return out;
+}
+
+/** The subagent's turn limits: the calling turn's (its priority and budgets), with its own cap, time, tokens and calls. */
+function turnLimits(limits: ResolvedLimits, own: SubagentResolvedLimits): ResolvedLimits {
+  return {
+    ...limits,
+    turn: { cost: own.maxSpend, time: own.timeout, ...(own.maxTokens === undefined ? {} : { tokens: own.maxTokens }), ...(own.maxCalls === undefined ? {} : { calls: own.maxCalls }) },
+  };
+}
+
+/**
+ * The fns the run that called `hub/subagent` was held to, which its subagent may not go past: a saved llm fn's (an
+ * agent outside a chat calls only its own list), a system fn's deps. A chat's agent and the hub's own fns hold it to
+ * nothing more than the chat (its lists are the session's).
+ */
+async function callerList(deps: SubagentFnDeps, self: Run): Promise<string[] | undefined> {
+  if (self.parent === undefined) return undefined;
+  const parent = await deps.runs().get(self.parent);
+  if (parent === undefined) return undefined;
+  if (parent.kind === AGENT_KIND) {
+    // a chat's own agent: a turn's root, or a subagent's
+    if (parent.parent === undefined || isSubagentAgent(parent)) return undefined;
+    const fn = await deps.catalog().fn(parent.fn);
+    return fn === undefined ? [] : [...parseValue(LlmPayloadType, fn.decl.payload).tools];
+  }
+  if (parent.system === HUB_SYSTEM) return undefined;
+  const fn = await deps.catalog().fn(parent.fn);
+  return fn === undefined ? [] : [...fn.decl.deps];
+}
+
+/** Every exact name in `fns` must name a fn the person may use; a pattern may match none yet. */
+async function checkNames(deps: SubagentFnDeps, names: readonly string[], actor: Run['actor']): Promise<void> {
+  const access = await deps.access(actor);
+  const problems: InputProblem[] = [];
+  for (const [index, name] of names.entries()) {
+    if (name.includes('*')) continue;
+    const parsed = QualifiedName.safeParse(name);
+    const fn = parsed.success ? await deps.catalog().fn(parsed.data) : undefined;
+    if (fn === undefined || !access.seesFn(fn)) problems.push({ path: `fns.${String(index)}`, message: `no fn ${name}: name fns as your tools spell them (fs__read), or use a pattern (fs__*)` });
+  }
+  const [first, ...rest] = problems;
+  if (first !== undefined) throw new InvalidArgs([first, ...rest]);
+}
+
+/** A model limit must be a category the hub has or a model it offers (and, under ZDR, one that keeps nothing). */
+async function checkModel(deps: SubagentFnDeps, model: string): Promise<void> {
+  if ((await categories(deps.store())).has(model)) return;
+  const offered = (await deps.models()).filter((one) => namesModel(model, one));
+  if (offered.length === 0) throw new InvalidArgs([{ path: 'limits.model', message: `the hub has no model or model category ${model}: leave it out to use the chat's model` }]);
+  if (offered.every((one) => one.blocked !== undefined)) throw new InvalidArgs([{ path: 'limits.model', message: `${model} can't keep zero data retention, which this hub requires: pick another model or leave it out` }]);
+}
+
+/** The names of the hub's model categories. */
+async function categories(store: HubStore): Promise<Set<string>> {
+  return new Set((await allRows(store.table('modelCategories'))).map((category) => category.name));
+}
+
+/** A model limit as the subagent's chat's model choice. */
+async function modelChoice(store: HubStore, model: string): Promise<ModelChoice> {
+  return subagentModelChoice(model, await categories(store));
+}
+
+/** The step limit of the agent a subagent runs (the calling chat's agent), for its progress. */
+async function stepLimit(deps: SubagentFnDeps, session: Session | undefined): Promise<number> {
+  const fn = await deps.catalog().fn(session?.agent ?? hub.fns.chat.name);
+  try {
+    return fn === undefined ? 16 : parseValue(LlmPayloadType, fn.decl.payload).maxIterations;
+  } catch {
+    return 16;
+  }
+}
+
+/**
+ * Show the subagent working on the `hub/subagent` run: each fn it calls (or waits on approval for) as the run's
+ * progress, with its steps of its limit, and the text it writes as the run's stream. Returns the stop.
+ */
+function follow(deps: SubagentFnDeps, self: Run, at: { agent: RunId; chat: SessionId; steps: number }): () => void {
+  const runs = deps.runs();
+  const bus = deps.bus();
+  let step = 0;
+  const report = async (message: string): Promise<void> => {
+    const agent = await runs.get(at.agent);
+    if (agent === undefined || isSettled(agent.status)) return;
+    step = Math.max(step, new Set((await allRows(deps.store().table('llmInteractions'), { where: { run: at.agent } })).map((call) => call.iteration)).size);
+    await runs.progress(self.id, { fraction: Math.min(1, step / Math.max(1, at.steps)), message });
+  };
+  const offRuns = bus.subscribe('run.update', ({ run, fn, session, update }) => {
+    if (session !== at.chat || run === at.agent || update.type !== 'status') return;
+    if (update.status === 'running') void report(`Step ${String(step + 1)}: ${fn}…`).catch(() => undefined);
+    else if (update.status === 'awaiting-approval') void report(`Waiting for your approval of ${fn}…`).catch(() => undefined);
+  });
+  const offText = bus.subscribe('message.token', ({ session, text }) => {
+    if (session === at.chat) runs.stream(self, { text });
+  });
+  return () => { offRuns(); offText(); };
+}
+
+/** The `hub/subagent` result once its agent has settled. */
+async function resultOf(
+  deps: SubagentFnDeps, at: { agent: RunId; chat: SessionId; scope: SubagentScope; outcome: RunSettled },
+): Promise<SubagentResult> {
+  const store = deps.store();
+  const agent = await deps.runs().get(at.agent);
+  if (agent === undefined) throw new Error(`the subagent's run ${at.agent} is gone`);
+  const [children, made] = await Promise.all([
+    allRows(store.table('runs'), { where: { parent: agent.id }, order: [['createdAt', 'asc']] }),
+    allRows(store.table('llmInteractions'), { where: { run: agent.id } }),
+  ]);
+  const byFn = new Map<string, SubagentCall>();
+  for (const child of children) {
+    const failed = child.status === 'failed' || child.status === 'invalid-input' || child.status === 'cancelled' ? 1 : 0;
+    const was = byFn.get(child.fn);
+    byFn.set(child.fn, { fn: child.fn, count: (was?.count ?? 0) + 1, failed: (was?.failed ?? 0) + failed });
+  }
+  const { status, reason } = endOf(at.outcome);
+  const answer = status === 'done' && at.outcome.status === 'done' ? answerOf(at.outcome.result) : await writtenSoFar(store, agent);
+  return SubagentResult.parse({
+    answer, status, ...(reason === undefined ? {} : { reason }), calls: [...byFn.values()], steps: new Set(made.map((call) => call.iteration)).size, modelCalls: made.length, tokens: agent.tokens ?? 0,
+    cost: agent.totalCost, time: Math.max(0, (agent.endedAt ?? agent.createdAt) - agent.createdAt), run: agent.id, session: at.chat, limits: at.scope.limits,
+  });
+}
+
+/** How the subagent ended, in the result's words. */
+function endOf(outcome: RunSettled): { status: SubagentStatus; reason?: string } {
+  switch (outcome.status) {
+    case 'done': return { status: 'done' };
+    case 'background': return { status: 'stopped', reason: 'it went on in the background' };
+    case 'failed': return { status: 'stopped', reason: outcome.error.message };
+    case 'cancelled': return { status: 'cancelled', reason: outcome.error?.message ?? 'it was cancelled before it finished' };
+  }
+}
+
+/** What a subagent that stopped had written in its chat so far (its closing "couldn't finish" line left out). */
+async function writtenSoFar(store: HubStore, agent: Run): Promise<string> {
+  const messages = await allRows(store.table('messages'), { where: { turn: agent.turn, role: 'assistant' }, order: [['createdAt', 'asc']] });
+  return messages.flatMap((message) => message.parts.flatMap((part) => (part.type === 'text' && !closingLine(part.text.trim()) ? [part.text] : [])))
+    .join('\n').trim();
+}

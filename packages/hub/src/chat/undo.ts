@@ -15,6 +15,7 @@ import { AGENT_KIND } from '../execution/index.ts';
 import type { CompareService, StateService, UndoService } from './index.ts';
 import { isActiveRun, type StoreSessionService } from './sessions.ts';
 import { someRows } from '../store/rows.ts';
+import { subagentTurns } from './subagents.ts';
 
 /** The tag of fns that only read, so a turn that ran them has nothing to undo there. */
 export { READ_TAG };
@@ -83,7 +84,9 @@ export class RunUndoService implements UndoService {
     if (turn.session !== undefined && await this.#deps.store.table('turns').count({ session: turn.session, createdAt: { gt: turn.createdAt }, status: { in: STANDING } }) > 0) {
       throw new ChatError('conflict', 'A later turn was built on this one. Undo the later turns first.');
     }
-    const runs = await someRows(this.#deps.store.table('runs'), { where: { turn: id }, order: [['createdAt', 'desc']] }, this.#deps.settings.chat.FNLOOM_UNDO_RUNS);
+    // a subagent's runs are this turn's too: what it changed is undone with the turn that started it
+    const subagents = await subagentTurns(this.#deps.store, id);
+    const runs = await someRows(this.#deps.store.table('runs'), { where: { turn: subagents.length === 0 ? id : { in: [id, ...subagents] } }, order: [['createdAt', 'desc']] }, this.#deps.settings.chat.FNLOOM_UNDO_RUNS);
     // A run still going in the background could change things after its undo, so the turn waits until all have ended.
     if (runs.some(isActiveRun)) { throw new ChatError('conflict', 'Some runs of this turn are still going. Undo it once they finish.'); }
     const report: UndoReport = { turn: id, undone: [], failed: [], notUndoable: [] };
@@ -93,6 +96,7 @@ export class RunUndoService implements UndoService {
     const rewound = await this.#rewind(turn, by);
     if (rewound !== undefined) { report.session = rewound; } else if (turn.session !== undefined) { await this.#sessions.save(turn.session, {}); }
     await this.#deps.store.table('turns').update(id, { status: 'undone' });
+    for (const turn of subagents) { await this.#deps.store.table('turns').update(turn, { status: 'undone' }); }
     this.#deps.log.info('chat.turn.undone', {
       turn: id, by, undone: report.undone.length, failed: report.failed.length, notUndoable: report.notUndoable.length, kept: kept.reduce((n, k) => n + k.effects.length, 0), messages: report.session?.messages ?? null,
     });

@@ -6,6 +6,7 @@
  *
  * Owner: the api lane (with api). `startHub` is in `boot/start.ts`, the process entry in `main.ts`.
  */
+import type { StoreSubagentService } from '../chat/subagents.ts';
 import type { Peers } from '@ayepi/core';
 import type { Logger } from '@ayepi/log';
 import type { AnyPlugin } from '@ayepi/plugin';
@@ -109,6 +110,8 @@ export interface HubServices {
     readonly suggestions: SuggestionDecider;
     /** A/B compare: a message answered by several variants of the chat's settings, one chosen. */
     readonly compare: CompareService;
+    /** Subagents (`hub/subagent`): a run hands a piece of work to a fresh chat agent in a hidden chat of its own. */
+    readonly subagents: Pick<StoreSubagentService, 'start' | 'existing'>;
   };
   readonly index: {
     readonly embedders: Embedders; readonly indexer: Indexer; readonly search: Search; readonly suggest: Suggester;
