@@ -111,6 +111,11 @@ export const SubagentScope = z.object({
   turn: TurnId,
   /** The chat it was started from, through any subagents between; absent when the caller was in no chat. */
   chat: SessionId.optional(),
+  /**
+   * The session whose state it shares (the calling chat's, through any subagents between): its fns read and write that
+   * state, so its changes show in the calling chat. Absent when the caller had no session: it keeps a state of its own.
+   */
+  state: SessionId.optional(),
   /** Its level: 1 for one a chat started, 2 for one that one started, and so on. */
   level: z.number().int().min(1),
   /** How many levels of subagents it may still start (0: `hub/subagent` isn't offered to it). */

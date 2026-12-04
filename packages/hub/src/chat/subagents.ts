@@ -1,15 +1,16 @@
 /**
  * Subagents (`hub/subagent`, `core/subagent.ts`): a run hands a piece of work to a fresh chat agent. The agent answers
  * in a chat of its own, made here: hidden (never listed, deleted with the chat it came from), for the same person,
- * with the calling chat's settings (agent, model, chat mode, contextor, fn mode, systems, system prompt) and a copy of
- * its session state, but none of its transcript, loaded fns or context: what the subagent knows is its command and what
+ * with the calling chat's settings (agent, model, chat mode, contextor, fn mode, systems, system prompt) and its live
+ * session state (shared, not copied), but none of its transcript, loaded fns or context: what the subagent knows is its command and what
  * the context layer brings for it. The command is its first message, read as any message is (`TurnService
  * .subagentTurn`): the hub's extras, suggestions, loads, recalled memories and hooks. Its turn sits under the calling
  * run's turn (`Turn.parentTurn`, so its spend adds to that turn too), and its agent run is a child of the `hub/subagent`
  * run (`SUBAGENT_KEY`), so the run tree, cost roll-up, cancel and the agent nesting limit all reach it.
  *
  * What it inherits, and why: the person (its permissions, budgets, memories and connections are theirs), the chat's
- * systems and fn mode (never more than the chat may), the chat's state (the working folder a fn left there), and the
+ * systems and fn mode (never more than the chat may), the chat's state itself (the working folder a fn left there: what
+ * the subagent's fns change there shows in the chat, under the state service's per-field rule), and the
  * chat's ledger (`forkOf`: its spend counts in the chat's budgets). Not the conversation: a subagent is handed one job,
  * and a long transcript would cost each of its steps.
  */
@@ -124,11 +125,8 @@ export class StoreSubagentService {
       updatedAt: now,
       archived: false,
     };
-    const fields = from === undefined ? [] : await allRows(store.table('stateFields'), { where: { session: from.id } });
-    await store.tx(async (tx) => {
-      await tx.table('sessions').insert(session);
-      if (fields.length > 0) await tx.table('stateFields').putAll(fields.map((field) => ({ ...field, session: session.id })));
-    });
+    // no state of its own: its fns read and write the calling chat's (`SubagentScope.state`, `TableStateService`)
+    await store.table('sessions').insert(session);
     const turn = await this.#turns.subagentTurn({
       session, author: input.run.caller, text: input.command, user: input.turn.user, actor: input.turn.actor, client: input.turn.client, limits: input.limits, parentTurn: input.turn.id,
     });

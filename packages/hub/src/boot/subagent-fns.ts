@@ -165,8 +165,10 @@ async function scopeOf(
     ...(args.fns === undefined ? {} : { fns: args.fns.map(fnPattern) }),
   };
   const chat = above === undefined ? session?.id : above.chat;
+  // the calling chat's session state, shared (a subagent of a subagent shares the same one)
+  const state = session === undefined ? undefined : above?.state ?? session.id;
   return {
-    run: self.id, turn: turn.id, ...(chat === undefined ? {} : { chat }), level, depthLeft, ...(lists.length === 0 ? {} : { fns: lists }),
+    run: self.id, turn: turn.id, ...(chat === undefined ? {} : { chat }), ...(state === undefined ? {} : { state }), level, depthLeft, ...(lists.length === 0 ? {} : { fns: lists }),
     ...(asked?.maxSteps === undefined ? {} : { maxSteps: asked.maxSteps }), limits,
   };
 }
