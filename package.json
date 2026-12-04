@@ -94,6 +94,7 @@
     "charts:shots": "tsx scripts/chart-shots.ts",
     "gallery": "tsx scripts/gallery.ts",
     "app:images": "tsx scripts/app-images.ts",
+    "brand:mark": "tsx scripts/brand-mark.ts",
     "mock:serve": "tsx scripts/mock-serve.ts",
     "test:stack": "tsx scripts/test-stack.ts",
     "release:pack": "npm run build && tsx scripts/release/pack.ts --skip-build",
