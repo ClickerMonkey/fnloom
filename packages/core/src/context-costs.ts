@@ -16,8 +16,6 @@
  * rewrites history: a cost stays with the group its item was in when the money was spent.
  */
 import { z } from 'zod';
-// functions and types only: context-owners reaches this module through model-calls, so nothing of it is read at load
-import { contextHomeGroup, type PlacedItem } from './context-owners.ts';
 import { ActorId, IDS, ModelCallId, QualifiedName, Timestamp, Usd } from './primitives.ts';
 
 /**
@@ -173,31 +171,6 @@ export const ContextReceipt = z.object({
   note: z.string().max(500).optional(),
 });
 export type ContextReceipt = z.infer<typeof ContextReceipt>;
-
-/** An item as attribution reads it: its name and where it lives. */
-export type AttributedItem = PlacedItem & { readonly name: QualifiedName };
-
-/** Who owns an item, when it says (its owner, a memory's author, whoever made it); never the hub's stand-in. */
-function ownerOf(item: AttributedItem): ActorId | undefined {
-  return item.owner ?? (item.origin?.type === 'memory' ? item.origin.author : item.createdBy);
-}
-
-/** The attribution of work on one item: its home group and owner, with `extra` (the person, the receipt) on top. */
-export function itemAttribution(item: AttributedItem, op: ContextCostOp, extra: Omit<Partial<ContextAttribution>, 'op'> = {}): ContextAttribution {
-  const owner = ownerOf(item);
-  return { op, group: contextHomeGroup(item), ...(owner === undefined ? {} : { owner }), item: item.name, ...dropUndefined(extra) };
-}
-
-/** One item's share of a call that spans many: its group, owner and weight (the characters of its question). */
-export function itemShare(item: AttributedItem, weight: number, question?: string): AttributionShare {
-  const owner = ownerOf(item);
-  return { item: item.name, group: contextHomeGroup(item), ...(owner === undefined ? {} : { owner }), weight: Math.max(0, weight), ...(question === undefined ? {} : { question }) };
-}
-
-function dropUndefined<T extends object>(value: T): T {
-  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- the same object without its undefined fields
-  return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T;
-}
 
 /** Split a line's cost into shares by weight; one whole share when there are none (or they weigh nothing). */
 export function splitShares(shares: readonly AttributionShare[] | undefined): Array<{ readonly share: AttributionShare | undefined; readonly part: number }> {

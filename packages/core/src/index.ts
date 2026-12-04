@@ -61,6 +61,7 @@ export * from './context-graph.ts';
 export * from './context-questions.ts';
 export * from './context-owners.ts';
 export * from './context-costs.ts';
+export * from './context-costs-items.ts';
 export * from './context-fit.ts';
 export * from './context-plan.ts';
 export * from './people-only.ts';
