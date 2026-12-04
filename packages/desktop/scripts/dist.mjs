@@ -10,7 +10,10 @@
  *    by whatever secrets the environment has (`signing.cjs`). Nothing is published from here: the release workflow
  *    attaches the files to the GitHub release.
  *
- * `--dir` makes the unpacked app only (`release/<platform>-unpacked/`), for a quick try or the smoke test.
+ * On macOS it builds two apps, one for Apple silicon (arm64) and one for Intel (x64), each a dmg and a zip.
+ *
+ * `--dir` makes the unpacked app only, for a quick try or the smoke test: `release/<platform>-unpacked/`, or on macOS
+ * `release/mac-arm64/` or `release/mac/` (Intel), for this computer's architecture only.
  * `FNLOOM_DESKTOP_RELEASES=<owner/repo>` changes where installed apps look for updates (fnloom/fnloom).
  */
 import { execFileSync } from 'node:child_process';
@@ -39,7 +42,8 @@ console.info('desktop.dist', { platform, version, signing: signing.method, relea
 execFileSync(process.execPath, [join(root, 'scripts', 'build-code.mjs')], { stdio: 'inherit' });
 writeFileSync(join(root, 'dist', 'build-info.json'), `${JSON.stringify({ signed: signing.signed, releases, version, method: signing.method }, null, 2)}\n`);
 
-const arches = platform === 'darwin' ? ['x64', 'arm64'] : ['x64'];
+const hostArch = process.arch === 'arm64' ? 'arm64' : 'x64';
+const arches = platform !== 'darwin' ? ['x64'] : values.dir ? [hostArch] : ['arm64', 'x64'];
 if (!values['skip-runtime']) {
   for (const arch of arches) {
     execFileSync(process.execPath, [join(root, 'scripts', 'prepare-runtime.mjs'), '--platform', platform, '--arch', arch, ...(values.tarball === undefined ? [] : ['--tarball', values.tarball])], { stdio: 'inherit' });
@@ -58,7 +62,7 @@ const config = {
 };
 const targets = { win32: builder.Platform.WINDOWS, darwin: builder.Platform.MAC, linux: builder.Platform.LINUX }[platform];
 const made = await builder.build({
-  targets: values.dir ? targets.createTarget('dir', ...(platform === 'darwin' ? [builder.Arch.universal] : [builder.Arch.x64])) : targets.createTarget(),
+  targets: values.dir ? targets.createTarget('dir', ...(platform === 'darwin' ? [builder.Arch[hostArch]] : [builder.Arch.x64])) : targets.createTarget(),
   config,
   publish: 'never',
   projectDir: root,

@@ -19,7 +19,8 @@
  * The hub gets a free port of the smoke's own (`FNLOOM_DESKTOP_PORT`), never 4300 to 4351 or 4420 (where a real app's
  * search starts). The throwaway folder is deleted at the end (`--keep` keeps it).
  *
- * It tests the packaged app in `release/<platform>-unpacked/` (`npm run desktop:dist -- --dir`), or the one `--executable` names
+ * It tests the packaged app in `release/<platform>-unpacked/` (on macOS `release/mac-arm64/`, or `release/mac/` on an Intel
+ * Mac) (`npm run desktop:dist -- --dir`), or the one `--executable` names
  * (an extracted AppImage, in the Linux check), or with `--dev` the
  * app from source on the repository's hub. Playwright isn't a dependency: set NODE_PATH to a node_modules that has it.
  * Screenshots go to `--shots` (default: a `-shots` folder beside the throwaway one) and their paths are printed.
@@ -74,7 +75,8 @@ delete env.ELECTRON_RUN_AS_NODE;
 // never one of the hub's own settings from this shell
 for (const name of ['FNLOOM_DESKTOP_ROOT', 'FNLOOM_PORT', 'FNLOOM_ADMIN_EMAIL', 'FNLOOM_ADMIN_PASSWORD', 'FNLOOM_DEV_ONLY', 'FNLOOM_DEV_ROOT', 'FNLOOM_HOST']) { delete env[name]; }
 
-const unpacked = { win32: 'win-unpacked', darwin: 'mac-universal', linux: 'linux-unpacked' }[process.platform];
+// on macOS, the app built for this computer's architecture (electron-builder puts the Intel one in `mac/`)
+const unpacked = { win32: 'win-unpacked', darwin: process.arch === 'arm64' ? 'mac-arm64' : 'mac', linux: 'linux-unpacked' }[process.platform];
 const executable = { win32: 'fnloom.exe', darwin: 'fnloom.app/Contents/MacOS/fnloom', linux: 'fnloom' }[process.platform];
 const launchOptions = values.dev
   ? { executablePath: require('electron'), args: [root], env }

@@ -28,7 +28,7 @@ and runs your hub for you. Download it from the [fnloom releases](https://github
 | Computer | File | Install |
 |---|---|---|
 | Windows 10 or 11 | `fnloom-Setup-<version>.exe` | Run it. It installs for you only (no administrator needed) and opens fnloom. |
-| macOS 12 or later (Apple silicon or Intel) | `fnloom-<version>-mac.dmg` | Open it and drag fnloom to Applications. |
+| macOS 12 or later | `fnloom-<version>-mac-arm64.dmg` (Apple silicon: M1 and later) or `fnloom-<version>-mac-x64.dmg` (Intel) | Open it and drag fnloom to Applications. |
 | Linux (x64) | `fnloom-<version>-linux-x64.AppImage` or `fnloom-<version>-linux-x64.deb` | Make the AppImage executable (`chmod +x`) and run it, or `sudo apt install ./fnloom-<version>-linux-x64.deb`. |
 
 When an installer isn't signed yet, your computer warns you once: on Windows choose **More info › Run anyway**; on
