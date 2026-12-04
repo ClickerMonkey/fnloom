@@ -162,7 +162,7 @@ export class StoreFnSearch implements FnSearch {
     const store = this.#deps.store();
     const filters = contextFilters(query);
     for (let offset = 0; out.length < most; offset += CONTEXT_PAGE) {
-      const page = await store.lists.find({ table: 'context', fields: CONTEXT_COLUMNS, filters, keys: query.names, sort: [{ field: 'name', dir: 'asc' }], offset, limit: CONTEXT_PAGE });
+      const page = await store.lists.find({ table: 'context', fields: CONTEXT_COLUMNS, filters, keys: query.names, sort: [{ field: 'name', dir: 'asc' }], offset, limit: CONTEXT_PAGE, count: false });
       for (const row of page.items) if (contextWanted(query, row, false)) out.push(row.name);
       if (page.items.length < CONTEXT_PAGE) return out.length < most ? out : undefined;
     }
@@ -173,7 +173,7 @@ export class StoreFnSearch implements FnSearch {
   async #contextPasses(query: FnSearchQuery, name: QualifiedName): Promise<boolean> {
     const filters = contextFilters(query);
     if (filters.length === 0) return true;
-    const found = await this.#deps.store().lists.find({ table: 'context', fields: CONTEXT_COLUMNS, filters, keys: [name], sort: [], offset: 0, limit: 1 });
+    const found = await this.#deps.store().lists.find({ table: 'context', fields: CONTEXT_COLUMNS, filters, keys: [name], sort: [], offset: 0, limit: 1, count: false });
     return found.items.length > 0;
   }
 

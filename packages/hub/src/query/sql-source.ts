@@ -11,6 +11,9 @@ import type { HubStore, ListColumn } from '../store/index.ts';
 import { valuesOf } from './evaluate.ts';
 import type { FieldAccessors, ListSource, QueryViewer } from './index.ts';
 
+/** The most rows one read of a checked list takes while it fills a page. */
+const MAX_CHUNK = 1_000;
+
 /** How a list reads from its table. */
 export interface SqlSourceOptions<L extends ListName, K extends TableName> {
   readonly list: L;
@@ -57,9 +60,12 @@ export class SqlSource<L extends ListName, K extends TableName> implements ListS
     const filters = [...(this.#o.own?.(viewer) ?? []), ...(query.filters ?? [])];
     const items: Array<RowOf<K>> = [];
     let offset = offsetOf(query.cursor);
+    // one past the page first; when the viewer's check left rows out, each next chunk is twice as large (to a bound), so
+    // a viewer who sees few rows of a large table takes a few reads, not one per page's worth of rows
+    let chunkSize = limit + 1;
     for (;;) {
       const chunk = await store.lists.find({
-        table, fields: columns, filters, sort: sortOf(this.list, query), offset, limit: limit + 1, ...(words === '' ? {} : { words: { text: words, columns: text } }),
+        table, fields: columns, filters, sort: sortOf(this.list, query), offset, limit: chunkSize, count: false, ...(words === '' ? {} : { words: { text: words, columns: text } }),
       });
       for (const [index, row] of chunk.items.entries()) {
         if (!sees(row)) continue;
@@ -67,7 +73,8 @@ export class SqlSource<L extends ListName, K extends TableName> implements ListS
         items.push(row);
       }
       offset += chunk.items.length;
-      if (chunk.items.length <= limit) return { items };
+      if (chunk.items.length < chunkSize) return { items };
+      chunkSize = Math.max(chunkSize, Math.min(MAX_CHUNK, chunkSize * 2));
     }
   }
 
@@ -76,7 +83,7 @@ export class SqlSource<L extends ListName, K extends TableName> implements ListS
     this.#o.allow?.(viewer);
     const { store, table, columns, scan } = this.#o;
     const sees = await this.#seer(viewer);
-    const read = await store.lists.find({ table, fields: columns, filters: this.#o.own?.(viewer) ?? [], sort: sortOf(this.list, {}), offset: 0, limit: scan });
+    const read = await store.lists.find({ table, fields: columns, filters: this.#o.own?.(viewer) ?? [], sort: sortOf(this.list, {}), offset: 0, limit: scan, count: false });
     return valuesOf(read.items.filter(sees), { list: this.list, fields: this.fields }, field, prefix, limit);
   }
 

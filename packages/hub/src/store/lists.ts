@@ -42,12 +42,17 @@ export interface ListFind<K extends TableName> {
   readonly words?: { readonly text: string; readonly columns: readonly ListColumn[] } | undefined;
   readonly offset: number;
   readonly limit: number;
+  /**
+   * `false`: don't count every row that matches (`total` is then absent). A read that pages through a list a chunk at a
+   * time never shows the total, and counting the whole match again for every chunk is a second scan each time.
+   */
+  readonly count?: false;
 }
 
-/** A page of rows and how many match in all. */
+/** A page of rows and how many match in all (absent when the read said `count: false`). */
 export interface ListFound<Row> {
   readonly items: Row[];
-  readonly total: number;
+  readonly total?: number;
 }
 
 /** List queries over the hub's tables. */
@@ -177,12 +182,11 @@ export class SqlListQueries implements ListQueries {
     const table = sql.table(query.table);
     const { db } = this.#scope;
     const rows = await sql<StoredRow>`select * from ${table} where ${condition} order by ${sql.join(order)} limit ${query.limit} offset ${query.offset}`.execute(db);
-    const total = await sql`select count(*) as n from ${table} where ${condition}`.execute(db);
     const codec = new RowCodec(query.table, TABLE_DEFS[query.table], tableLayout(query.table), derivedOf(query.table));
-    return {
-      items: rows.rows.map((row) => codec.decode(z.record(z.string(), CellSchema).parse(row))),
-      total: Number(Count.parse(total.rows[0] ?? { n: 0 }).n),
-    };
+    const items = rows.rows.map((row) => codec.decode(z.record(z.string(), CellSchema).parse(row)));
+    if (query.count === false) return { items };
+    const total = await sql`select count(*) as n from ${table} where ${condition}`.execute(db);
+    return { items, total: Number(Count.parse(total.rows[0] ?? { n: 0 }).n) };
   }
 }
 
