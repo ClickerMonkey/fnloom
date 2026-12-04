@@ -4,7 +4,7 @@
  */
 import type { ModelInfo as AeyeModelInfo } from '@aeye/ai';
 import { models as knownModels } from '@aeye/models';
-import { ProviderId, type ModelInfo } from '@fnloom/core';
+import type { ModelInfo, ProviderId } from '@fnloom/core';
 import { limiter } from '@ayepi/rate';
 import { describe, expect, it } from 'vitest';
 import { StoreModelCallLog } from '../metrics/calls.ts';
