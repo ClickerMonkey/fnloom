@@ -18,6 +18,7 @@ import { createPluginHost } from '@ayepi/plugin';
 import { updown, type Component } from '@ayepi/updown';
 import { mintId, readOnlyCapabilities, systemLinkSpec, type ActorId, type CapabilityName, type SystemActor } from '@fnloom/core';
 import { ModelCallHooks } from '../execution/model-hooks.ts';
+import { ModelDefaults } from '../execution/model-defaults.ts';
 import { contextOf, extensionParts, extensionViews, ExtensionBundleRoute, LICENSE_CHECK, noExtensions, openJobQueue, replacedModules, storeFactory } from '../extensions/host.ts';
 import type { HubExtension } from '../extensions/index.ts';
 import { ExtensionHubFns, NO_EXTENSION_HUB_FNS } from '../extensions/hub-fns.ts';
@@ -183,6 +184,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     const relay = new BusRelay({ bus, pubsub: store.ports.bus, boot: hubHost.boot, events: crossHubEvents(), log, active: () => otherHubs > 0 });
     const telemetry = createTelemetry();
     const modelHooks = new ModelCallHooks();
+    const modelDefaults = new ModelDefaults(log);
     const files = new NamedContentFiles(contentFiles.files);
     const mounted = mountFiles(web, files, { secret: keys.filesSecret, basePath: FILES_PATH, expiresIn: Math.round(settings.httpEnv.FNLOOM_PRESIGN_TTL / 1000), now: clock });
 
@@ -199,12 +201,13 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     for (const off of extensionFns.off()) log.info('extension.hub-fn.off', off);
     const { hub, builds, context } = assemble(base, api, modules, {
       peers: systems, hubActor, systemTokens: new JwtSystemTokens({ secret: keys.jwtSecret, ttl: settings.authEnv.FNLOOM_ACCESS_TTL }), vaultGuard,
-      modelHooks, ...(jobQueue.ports === store.ports ? {} : { jobQueue: jobQueue.ports }), extensionFns,
+      modelHooks, modelDefaults, ...(jobQueue.ports === store.ports ? {} : { jobQueue: jobQueue.ports }), extensionFns,
       ...(options.preHost === true ? {} : { hubHost }), ...(relay.on ? { remoteBus: relay.remote } : {}),
     });
     // what each extension adds once the hub's services exist (their factories read services lazily)
     const added = extensionParts(extensions.loaded, hub);
     for (const hook of added.modelCallHooks) modelHooks.add(hook);
+    for (const one of added.modelDefaults) modelDefaults.add(one);
     const built = [...builds(), ...extensions.loaded.flatMap((one) => Object.entries(one.extension.modules ?? {}).map(([name, make]) => {
       log.info('extension.module.built', { extension: one.extension.name, module: name });
       return make({ ...context, ...contextOf(one, hub) });
@@ -387,7 +390,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     }
     const running: RunningHub = {
       services: hub,
-      extensions: { loaded: extensions.loaded, jobs, marketplace, modelHooks },
+      extensions: { loaded: extensions.loaded, jobs, marketplace, modelHooks, modelDefaults },
       boot: hubHost.boot,
       intake,
       get port() { return port; },

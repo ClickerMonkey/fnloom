@@ -38,6 +38,7 @@ import { messageOf } from './errors.ts';
 import { HUB_SYSTEM } from '../catalog/availability.ts';
 import { ConversationMedia } from '../chat/shown.ts';
 import type { ModelCallHooks } from './model-hooks.ts';
+import type { ModelDefaults } from './model-defaults.ts';
 
 /**
  * How the module reaches models: the stored provider records (the hub), fixed providers for the hub AI (tests and
@@ -93,6 +94,8 @@ export interface ExecutionInput extends ExecutionDeps, Pick<AgentLoopDeps, 'enri
   readonly standby?: boolean | undefined;
   /** Events other hubs on the same data published (`bus/relay.ts`): their runs settling wake this hub's waits. */
   readonly remoteBus?: Pick<EventBus, 'subscribe'> | undefined;
+  /** Extensions' default models per person (`model-defaults.ts`); none when absent. */
+  readonly modelDefaults?: Pick<ModelDefaults, 'choose'> | undefined;
 }
 
 /** The execution services every other module sees. */
@@ -346,12 +349,13 @@ export function executionModule(options: {
    */
   readonly hubFns?: (module: ExecutionModule, hub: HubServices, extensionFns: ModuleContext['extensionFns']) => void;
 } = {}): ModuleFactory<'execution'> {
-  return ({ hub, hubActor, modelHooks, jobQueue, extensionFns, hubHost, remoteBus }) => {
+  return ({ hub, hubActor, modelHooks, modelDefaults, jobQueue, extensionFns, hubHost, remoteBus }) => {
     const settings = { queue: hub.settings.queueEnv, model: hub.settings.modelEnv, execution: hub.settings.executionEnv };
     const module = createExecution({
       settings,
       hubActor,
       modelHooks,
+      modelDefaults,
       log: hub.log,
       clock: () => hub.clock(),
       store: hub.store,

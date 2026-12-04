@@ -6,6 +6,7 @@
 import { reject } from '@ayepi/core';
 import { plugin } from '@ayepi/plugin';
 import { adminRead } from './admin-actions.ts';
+import { clientAddress } from '../client-address.ts';
 import { systemsSlice, adminOnly, SystemView, type InstanceName, type InstanceRecord, type StoreView, type SystemCounts, type SystemName, type SystemRecord } from '@fnloom/core';
 import type { HubServices } from '../../boot/index.ts';
 import { type AdminOperations } from '../admin-ops.ts';
@@ -65,8 +66,9 @@ export function systemsPlugin(hub: HubServices, auth: ReturnType<typeof authPlug
     .middleware(adminOnly, () => async (io) => {
       if (io.ctx.user.role !== 'admin') { throw reject(403, 'ADMIN_ONLY', 'only an admin can do this'); }
       const answer = await io.next();
-      // an auditable event (`AUDIT_EVENTS`): every admin-only call that succeeded, by its endpoint
-      hub.bus.publish('admin.action', { by: io.ctx.user.id, endpoint: io.route.name, read: adminRead(io.route.name) });
+      // an auditable event (`AUDIT_EVENTS`): every admin-only call that succeeded, by its endpoint, with the caller's address
+      const from = await clientAddress(io.req, store).catch(() => undefined);
+      hub.bus.publish('admin.action', { by: io.ctx.user.id, endpoint: io.route.name, read: adminRead(io.route.name), ...(from === undefined ? {} : { from }) });
       return answer;
     })
     .handlers((): FullHandlers<typeof systemsSlice> => ({

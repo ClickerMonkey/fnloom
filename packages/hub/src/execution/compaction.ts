@@ -259,10 +259,10 @@ export class HubCompactor {
   }
 
   /** The model a chat answers with: its own choice, else its agent fn's, else the chat role's. */
-  async chatModel(session: Pick<Session, 'model' | 'agent'>): Promise<{ model: string; metadata: HubCallMetadata }> {
+  async chatModel(session: Pick<Session, 'model' | 'agent'> & Partial<Pick<Session, 'owner'>>): Promise<{ model: string; metadata: HubCallMetadata }> {
     const fn = await this.#deps.catalog.fn(session.agent);
     const payload = fn === undefined ? undefined : parseValue(LlmPayloadType, fn.decl.payload);
-    const metadata = await this.#deps.models.resolve(session.model ?? ModelChoice.optional().parse(payload?.model));
+    const metadata = await this.#deps.models.resolve(session.model ?? ModelChoice.optional().parse(payload?.model), session.owner);
     return { model: metadata.model ?? AUTO_MODEL, metadata };
   }
 

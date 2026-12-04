@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { client } from '@ayepi/core';
-import { exportLicenseKey, HubMcpId, hubWebSpec, PERSONAL_CAPABILITIES, signLicense, VaultName, VaultUseId, type HubWebSpec } from '@fnloom/core';
+import { ActorId, exportLicenseKey, HubMcpId, hubWebSpec, PERSONAL_CAPABILITIES, signLicense, VaultName, VaultUseId, type HubWebSpec } from '@fnloom/core';
 import { AUDIT_EVENTS, type AuditEventName } from '../bus.ts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SETUP_FILE } from '../api/auth.ts';
@@ -141,6 +141,8 @@ describe('extension points', () => {
     await running().extensions.jobs.runNow('test.job');
     expect(record.jobs).toHaveLength(1);
     expect(running().extensions.modelHooks.names()).toEqual(['vault.mask', 'test-policy', 'budget', 'records']);
+    expect(running().extensions.modelDefaults.names()).toEqual(['test-default']);
+    expect(await running().extensions.modelDefaults.choose({ actor: ActorId.parse('act_defaulted') })).toEqual({ model: 'defaulted-model' });
     const found = await running().extensions.marketplace.search({ text: 'test', limit: 10 });
     expect(found.listings).toEqual([expect.objectContaining({ name: 'test-system', source: 'test-source' })]);
     // the public index isn't reachable in a test: its problem is said, the other source still answers
@@ -164,11 +166,13 @@ describe('extension points', () => {
     await api().call('budgets', {}, as);
     const of = <E extends AuditEventName>(event: E) => record.audit.filter((one) => one.event === event).map((one) => one.data);
     // making the first admin signs them in, then the password sign-in
-    expect(of('auth.signed-in')).toMatchObject([{ method: 'password', user: tokens.user.id }, { method: 'password', user: tokens.user.id }]);
-    expect(of('auth.sign-in-refused')).toMatchObject([{ method: 'password', reason: 'wrong password' }]);
+    // the password sign-in and its refusal carry the address they came from, as admin calls do
+    expect(of('auth.signed-in')).toMatchObject([{ method: 'password', user: tokens.user.id }, { method: 'password', user: tokens.user.id, from: '127.0.0.1' }]);
+    expect(of('auth.sign-in-refused')).toMatchObject([{ method: 'password', reason: 'wrong password', from: '127.0.0.1' }]);
+    const from = '127.0.0.1';
     expect(of('admin.action')).toEqual(expect.arrayContaining([
-      { by: tokens.user.id, endpoint: 'setHubName', read: false }, { by: tokens.user.id, endpoint: 'setProxyTrust', read: false },
-      { by: tokens.user.id, endpoint: 'modelRoles', read: true }, { by: tokens.user.id, endpoint: 'budgets', read: true },
+      { by: tokens.user.id, endpoint: 'setHubName', read: false, from }, { by: tokens.user.id, endpoint: 'setProxyTrust', read: false, from },
+      { by: tokens.user.id, endpoint: 'modelRoles', read: true, from }, { by: tokens.user.id, endpoint: 'budgets', read: true, from },
     ]));
     // the rest are emitted by modules this test fakes, or by an extension (a role change by a People admin page): the
     // subscribe point reaches them

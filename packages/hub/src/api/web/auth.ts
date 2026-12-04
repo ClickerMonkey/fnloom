@@ -70,7 +70,7 @@ export function authPlugin(hub: HubServices, options: AuthPluginOptions) {
           hub.log.warn('auth.sign-in.limited', { from });
           throw reject(429, 'TOO_MANY_SIGN_INS', `Too many tries. Try again in ${Math.ceil(refused.retryAfter / 1000)} s.`);
         }
-        const tokens = await hub.api.auth.signIn({ ...data, device: deviceOf(req) });
+        const tokens = await hub.api.auth.signIn({ ...data, device: deviceOf(req), from });
         if (tokens === undefined) {
           hub.log.warn('auth.sign-in.refused', { from, remaining: Math.min(...checks.map((check) => check.remaining)) });
           return fail(401, { reason: 'That email and password don’t match.' });

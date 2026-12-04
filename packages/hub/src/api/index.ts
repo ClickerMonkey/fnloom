@@ -55,7 +55,8 @@ export interface Authenticator {
   /** Make the admin account with the setup code; refused (`undefined`) once one exists or for a wrong code. */
   createAdmin(input: { email: string; name: string; password: string; setup: string; device: string }): Promise<Tokens | undefined>;
   /** Tokens for a good email and password, `undefined` otherwise (the same answer for an unknown email and a bad password). */
-  signIn(input: { email: string; password: string; device: string }): Promise<PasswordSignIn>;
+  /** A password sign-in; `from`, the client's address, goes into the auditable events. */
+  signIn(input: { email: string; password: string; device: string; from?: string | undefined }): Promise<PasswordSignIn>;
   /** New tokens for a refresh token. A refresh token used twice revokes its session (it was stolen or replayed). */
   refresh(refresh: string): Promise<Tokens | undefined>;
   signOut(claims: AccessClaims): Promise<void>;
@@ -67,7 +68,7 @@ export interface Authenticator {
    * Sign in through an identity provider: `link` names the person in one store transaction, then a session opens as a
    * password sign-in's does; refused for a person turned off, or anyone but the owner on a one-person hub.
    */
-  signInWith(link: ExternalLink, device: string): Promise<ExternalSignIn>;
+  signInWith(link: ExternalLink, device: string, from?: string): Promise<ExternalSignIn>;
 }
 
 /** Content refs: bytes stored once by hash, read in chunks, uploaded by presigned URL. */

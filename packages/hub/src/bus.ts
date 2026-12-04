@@ -78,11 +78,11 @@ export interface HubEvents {
   'budget.reached': { budget: BudgetRule; run?: RunId | undefined; purpose?: string | undefined; reason: string; session?: SessionId | undefined };
   // ─── Auditable events (`AUDIT_EVENTS`): a stable contract an extension subscribes to ───
   /** A person signed in: with a password, or through a sign-in provider (`external`). */
-  'auth.signed-in': { user: ActorId; method: 'password' | 'external'; device: string };
+  'auth.signed-in': { user: ActorId; method: 'password' | 'external'; device: string; /** The address the sign-in came from, when known. */ from?: string | undefined };
   /** A sign-in was refused (wrong password, unknown or turned-off person, a provider's claims refused). */
-  'auth.sign-in-refused': { method: 'password' | 'external'; reason: string };
+  'auth.sign-in-refused': { method: 'password' | 'external'; reason: string; /** The address the try came from, when known. */ from?: string | undefined };
   /** An admin-only web API call succeeded: who, the endpoint's name, and whether it only read (`api/web/admin-actions.ts`). */
-  'admin.action': { by: ActorId; endpoint: string; read: boolean };
+  'admin.action': { by: ActorId; endpoint: string; read: boolean; /** The address the call came from. */ from?: string | undefined };
   /** Who sees and may use something changed. */
   'permission.changed': { by: ActorId; change: PermissionChange };
   /** A Vault entry was used, refused, revealed or changed: its audit row, without even a value's last characters. */

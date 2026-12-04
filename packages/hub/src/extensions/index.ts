@@ -6,7 +6,7 @@
  * - names the capabilities it can turn on (`capabilities`), and carries the public key its licenses are checked with
  *   (`license`): only capabilities a valid, unexpired license grants are turned on (`capabilities.ts`);
  * - adds or replaces modules (`modules`, `replaceModules`), store drivers, files stores, job queue backends, identity
- *   providers, model-call hooks, audit event subscribers, metrics exporters and log transports, scheduled jobs, web API
+ *   providers, model-call hooks, default models per person, audit event subscribers, metrics exporters and log transports, scheduled jobs, web API
  *   slices, HTTP routes, marketplace sources, hub fns chat calls (`hubFns`), its own settings (`env`), and a web bundle
  *   the app loads.
  *
@@ -24,6 +24,7 @@ import type { FilesBackend } from '../resources/storage.ts';
 import type { QueueBackend } from '../execution/queue-backends.ts';
 import type { IdentityProviderFactory } from '../api/identity-providers.ts';
 import type { ModelCallHook } from '../execution/model-hooks.ts';
+import type { ModelDefault } from '../execution/model-defaults.ts';
 import type { LogTransportFactory, MetricsExporter } from '../telemetry/index.ts';
 import type { ScheduledJob } from '../jobs/index.ts';
 import type { FileRoute } from '../api/serve.ts';
@@ -87,6 +88,11 @@ export interface HubExtension {
   readonly identityProviders?: readonly IdentityProviderFactory[];
   /** Hooks around every model call, made once the hub is built. */
   readonly modelCallHooks?: ReadonlyArray<(context: ExtensionContext) => ModelCallHook>;
+  /**
+   * Default models per person (`execution/model-defaults.ts`): asked, in order, when a person's chat or run has no
+   * model chosen (none on the chat, none on its agent fn), before the `chat` role. The first that answers wins.
+   */
+  readonly modelDefaults?: ReadonlyArray<(context: ExtensionContext) => ModelDefault>;
   /** Listeners for auditable events. */
   readonly events?: (context: ExtensionContext) => AuditListeners;
   /** Metrics exporters and log transports. */

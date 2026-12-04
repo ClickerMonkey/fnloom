@@ -120,6 +120,8 @@ export function testExtension(publicKey: string, record: Recorded, options: { re
       },
       after: (call, end) => { record.modelCalls.push(`after:${call.model.id}:${end.status}`); },
     })],
+    // a default model for one person
+    modelDefaults: [() => ({ name: 'test-default', choose: ({ actor }) => (actor === 'act_defaulted' ? { model: 'defaulted-model' } : undefined) })],
     // a listener for every auditable event
     events: () => ({
       'auth.signed-in': (data) => { record.audit.push({ event: 'auth.signed-in', data }); },

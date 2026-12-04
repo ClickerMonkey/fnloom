@@ -40,6 +40,7 @@ import type { StoreBackups } from '../stores/backups.ts';
 import type { SystemLifecycle } from '../link/lifecycle.ts';
 import type { AyepiPorts, HubStore, StoreFactory } from '../store/index.ts';
 import type { ModelCallHooks } from '../execution/model-hooks.ts';
+import type { ModelDefaults } from '../execution/model-defaults.ts';
 import type { Telemetry } from '../telemetry/index.ts';
 import type { HubExtensions, LoadedExtension } from '../extensions/index.ts';
 import type { ExtensionHubFns } from '../extensions/hub-fns.ts';
@@ -194,6 +195,8 @@ export interface ModuleContext {
   readonly vaultGuard?: VaultGuard;
   /** The model-call hooks extensions added (`execution/model-hooks.ts`); only the built-ins when absent. */
   readonly modelHooks?: ModelCallHooks;
+  /** Extensions' default models per person (`execution/model-defaults.ts`); none when absent. */
+  readonly modelDefaults?: ModelDefaults;
   /** The job queue backend's ports (`FNLOOM_QUEUE`, `execution/queue-backends.ts`); the store's own when absent. */
   readonly jobQueue?: AyepiPorts;
   /**
@@ -220,12 +223,13 @@ export interface RunningHub {
   readonly port: number;
   /** The base URL it answers on, on this machine. */
   readonly url: string;
-  /** What the extensions added: who loaded, the scheduled jobs, the marketplace sources and the model-call hooks. */
+  /** What the extensions added: who loaded, the scheduled jobs, the marketplace sources, the model-call hooks and default models. */
   readonly extensions: {
     readonly loaded: readonly LoadedExtension[];
     readonly jobs: JobScheduler;
     readonly marketplace: Marketplace;
     readonly modelHooks: ModelCallHooks;
+    readonly modelDefaults: ModelDefaults;
   };
   /** This hub process's boot id (its runs carry it, `updates/ownership.ts`). */
   readonly boot: string;

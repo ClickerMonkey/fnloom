@@ -380,7 +380,7 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
     const fn = await catalog.fn(session.agent);
     if (fn === undefined) throw new Error(`${session.agent} no longer exists`);
     const payload = parseValue(LlmPayloadType, fn.decl.payload);
-    const metadata = await this.#deps.models.resolve(input.model === undefined ? session.model ?? ModelChoice.optional().parse(payload.model) : { model: input.model });
+    const metadata = await this.#deps.models.resolve(input.model === undefined ? session.model ?? ModelChoice.optional().parse(payload.model) : { model: input.model }, input.user);
     const model = metadata.model ?? AUTO_MODEL;
     const instructions = session.instructions ?? payload.instructions;
     const cites = citationsNotice(session.citationsTold, session.citations === true);
@@ -481,7 +481,7 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
     const turn = await store.table('turns').get(run.turn);
     if (turn === undefined) throw new Error(`run ${run.id} names no turn ${run.turn}`);
     // a chat's own model choice wins over the one its agent fn makes
-    const metadata = await this.#deps.models.resolve(session?.model ?? ModelChoice.optional().parse(payload.model));
+    const metadata = await this.#deps.models.resolve(session?.model ?? ModelChoice.optional().parse(payload.model), turn.user.id);
     const model = metadata.model ?? AUTO_MODEL;
     // a chat over its compaction threshold is compacted when the next message is sent, before that message goes in
     if (session !== undefined && state.seeded !== true) await this.compaction.auto({ session: session.id, run, turn, model, metadata, trigger: 'threshold', signal });
@@ -1365,7 +1365,7 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
       const turn = await this.#deps.store.table('turns').get(run.turn);
       if (fn === undefined || turn === undefined) return undefined;
       const payload = parseValue(LlmPayloadType, fn.decl.payload);
-      const metadata = await this.#deps.models.resolve(session.model ?? ModelChoice.optional().parse(payload.model));
+      const metadata = await this.#deps.models.resolve(session.model ?? ModelChoice.optional().parse(payload.model), turn.user.id);
       return { session, agent: fn, model: metadata.model ?? AUTO_MODEL, access: await this.#deps.access.scope(turn.user.id) };
     } catch {
       return undefined;

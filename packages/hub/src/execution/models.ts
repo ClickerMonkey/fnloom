@@ -1,17 +1,22 @@
 /**
  * Which model a call uses, from a `ModelChoice`: a model id as it is, a category as its first model, and automatic
- * selection as aeye's selection weights. Without a choice (or with a category that has no models) the `chat` model
- * role decides (`ModelRoles.resolve('chat')`, served as `provider/model`), and without a role the hub's default model.
+ * selection as aeye's selection weights. Without a choice, a call made for a person takes the first default model an
+ * extension gives for them (`model-defaults.ts`: a group's default model, say). Without either (or with a category
+ * that has no models) the `chat` model role decides (`ModelRoles.resolve('chat')`, served as `provider/model`), and
+ * without a role the hub's default model.
  */
-import type { ModelChoice } from '@fnloom/core';
+import type { ActorId, ModelChoice } from '@fnloom/core';
 import type { ModelRoles } from '../models/index.ts';
+import type { ModelDefaults } from './model-defaults.ts';
 import type { ExecutionBase, ExecutionSettings } from './ports.ts';
 import type { HubCallMetadata } from './scope.ts';
 
-/** What the resolver reads: model categories, the `chat` role, and the default model. */
+/** What the resolver reads: model categories, the `chat` role, the default model, and extensions' defaults per person. */
 export interface ModelResolverDeps extends Pick<ExecutionBase, 'store'> {
   readonly settings: { readonly model: Pick<ExecutionSettings['model'], 'FNLOOM_DEFAULT_MODEL'> };
   readonly roles: Pick<ModelRoles, 'resolve'>;
+  /** Extensions' default models per person, asked when nothing chose a model and the call is for a person. */
+  readonly modelDefaults?: Pick<ModelDefaults, 'choose'> | undefined;
 }
 
 /** Turns model choices into aeye metadata. */
@@ -22,8 +27,12 @@ export class ModelResolver {
     this.#deps = deps;
   }
 
-  async resolve(choice: ModelChoice | undefined): Promise<HubCallMetadata> {
-    if (choice === undefined) return this.#fallback();
+  /** The metadata of a choice. `actor`, the person the call is for, lets an extension's default answer when there is none. */
+  async resolve(choice: ModelChoice | undefined, actor?: ActorId): Promise<HubCallMetadata> {
+    if (choice === undefined) {
+      const chosen = actor === undefined ? undefined : await this.#deps.modelDefaults?.choose({ actor });
+      return chosen === undefined ? this.#fallback() : this.resolve(chosen);
+    }
     if ('model' in choice) return { model: choice.model };
     if ('auto' in choice) {
       const { cost, speed, accuracy } = choice.auto;

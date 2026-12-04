@@ -131,25 +131,26 @@ export class HubAuthenticator implements Authenticator {
     return (await this.#makeAdmin({ ...input, name, device: 'bootstrap' })) !== undefined;
   }
 
-  async signIn(input: { email: string; password: string; device: string }): Promise<PasswordSignIn> {
+  async signIn(input: { email: string; password: string; device: string; from?: string | undefined }): Promise<PasswordSignIn> {
+    const from = input.from === undefined ? {} : { from: input.from };
     const user = await findUserByEmail(this.#o.store, input.email);
     const credential = user === undefined ? undefined : await this.#o.store.table('credentials').get({ user: user.id, kind: 'password' });
     if (user === undefined || credential === undefined || user.disabled || !(await this.passwordAllowed(user))) {
       await this.#o.hasher.verify(input.password, await this.#decoyHash());
-      this.#o.bus?.publish('auth.sign-in-refused', { method: 'password', reason: user === undefined ? 'no such person' : 'no password sign-in for this person' });
+      this.#o.bus?.publish('auth.sign-in-refused', { method: 'password', reason: user === undefined ? 'no such person' : 'no password sign-in for this person', ...from });
       return undefined;
     }
     if (!(await this.#o.hasher.verify(input.password, credential.secretHash))) {
-      this.#o.bus?.publish('auth.sign-in-refused', { method: 'password', reason: 'wrong password' });
+      this.#o.bus?.publish('auth.sign-in-refused', { method: 'password', reason: 'wrong password', ...from });
       return undefined;
     }
     // the password is right: only now may the answer say this person can't sign in here
     if (!(await this.#people.maySignIn(user.id))) {
-      this.#o.bus?.publish('auth.sign-in-refused', { method: 'password', reason: 'one person: not the owner' });
+      this.#o.bus?.publish('auth.sign-in-refused', { method: 'password', reason: 'one person: not the owner', ...from });
       return { refused: ONE_PERSON_SIGN_IN };
     }
     const tokens = await this.#openSession(this.#o.store, user, input.device);
-    this.#o.bus?.publish('auth.signed-in', { user: user.id, method: 'password', device: input.device });
+    this.#o.bus?.publish('auth.signed-in', { user: user.id, method: 'password', device: input.device, ...from });
     return tokens;
   }
 
@@ -163,7 +164,8 @@ export class HubAuthenticator implements Authenticator {
    * them, as the provider decides) or refuses, then a session opens like a password sign-in's. Refused too for a
    * person turned off, or anyone but the owner on a one-person hub.
    */
-  async signInWith(link: ExternalLink, device: string): Promise<ExternalSignIn> {
+  async signInWith(link: ExternalLink, device: string, address?: string): Promise<ExternalSignIn> {
+    const from = address === undefined ? {} : { from: address };
     let signedIn: ExternalSignIn & { user?: UserActor };
     try {
       signedIn = await this.#o.store.tx(async (store): Promise<ExternalSignIn & { user?: UserActor }> => {
@@ -182,11 +184,11 @@ export class HubAuthenticator implements Authenticator {
     }
     // told once the transaction committed
     if ('refused' in signedIn) {
-      this.#o.bus?.publish('auth.sign-in-refused', { method: 'external', reason: signedIn.refused });
+      this.#o.bus?.publish('auth.sign-in-refused', { method: 'external', reason: signedIn.refused, ...from });
       return signedIn;
     }
     const { user, ...answer } = signedIn;
-    if (user !== undefined) this.#o.bus?.publish('auth.signed-in', { user: user.id, method: 'external', device });
+    if (user !== undefined) this.#o.bus?.publish('auth.signed-in', { user: user.id, method: 'external', device, ...from });
     return answer;
   }
 
