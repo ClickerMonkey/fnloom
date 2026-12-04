@@ -1,0 +1,188 @@
+/**
+ * What fnloom Pro and fnloom Enterprise add, in one list: each feature's name, a line on what it does, its edition,
+ * whether it is out yet, where the app shows it while it is missing (`place`), and what makes it real (`real`). Edit
+ * this file to change the words, the links or where a feature shows.
+ *
+ * A feature is missing until an extension brings it: a People tab, an admin page or a Settings section with the id
+ * `real` names (the same ids the fnloom Enterprise extension registers, so the placeholder and the real page share
+ * the slot), or a capability that is on. An extension's page that needs a capability that is off isn't registered, so
+ * its placeholder still shows.
+ */
+import type { AdminGroupId } from '../admin/logic/nav.ts';
+import type { IconName } from '../ui/index.ts';
+
+export type Edition = 'pro' | 'enterprise';
+export type FeatureStatus = 'available' | 'coming';
+
+/** An edition: its name, where to buy it, the link's words, and a line about who it is for. */
+export interface EditionInfo {
+  readonly name: string;
+  readonly link: string;
+  readonly action: string;
+  readonly line: string;
+}
+
+export const EDITIONS: Readonly<Record<Edition, EditionInfo>> = {
+  pro: {
+    name: 'fnloom Pro',
+    link: 'https://fnloom.com/pro',
+    action: 'Get fnloom Pro',
+    line: 'For small teams on one hub: up to 10 people, $99 once with a year of updates.',
+  },
+  enterprise: {
+    name: 'fnloom Enterprise',
+    link: 'https://fnloom.com/enterprise',
+    action: 'See fnloom Enterprise',
+    line: 'For companies: single sign-on, your own database and cluster, and more than 10 people.',
+  },
+};
+
+/** The existing pages a feature can leave a note on. */
+export type NotePage = 'budgets' | 'model-calls' | 'mcps' | 'chat-people';
+
+/**
+ * Where a missing feature shows:
+ * - `people-tab`: a tab on Admin › People, where the real tab would be;
+ * - `admin-page`: an entry in an admin nav group, opening its own page (`/admin/pro/<id>`);
+ * - `context-tab`: a tab on the Context page (admins);
+ * - `note`: a note on an existing page, which can be dismissed;
+ * - `list`: only in the list of what Pro and Enterprise add (Settings › Hub).
+ */
+export type FeaturePlace =
+  | { readonly kind: 'people-tab'; readonly label: string; readonly icon: IconName }
+  | { readonly kind: 'admin-page'; readonly label: string; readonly icon: IconName; readonly group: AdminGroupId }
+  | { readonly kind: 'context-tab'; readonly label: string; readonly icon: IconName }
+  | { readonly kind: 'note'; readonly page: NotePage }
+  | { readonly kind: 'list' };
+
+/** What makes a feature real: any one of these. */
+export interface FeatureReal {
+  /** An extension's People tab with this id. */
+  readonly peopleTab?: string;
+  /** An extension's admin page with this id. */
+  readonly adminPage?: string;
+  /** An extension's Settings section with this id. */
+  readonly settingsSection?: string;
+  /** A capability that is on (any one of these). */
+  readonly capabilities?: readonly string[];
+  /** A hub for more than this many people. */
+  readonly seatsOver?: number;
+}
+
+export interface ProFeature {
+  /** Unique; part of a placeholder page's address and of a dismissed note's key. */
+  readonly id: string;
+  readonly name: string;
+  /** Its locked page's heading, when it says more than the name. */
+  readonly headline?: string;
+  /** What it does, in one plain line. */
+  readonly does: string;
+  readonly edition: Edition;
+  readonly status: FeatureStatus;
+  readonly icon: IconName;
+  readonly place: FeaturePlace;
+  readonly real: FeatureReal;
+  /** More features its locked page lists with it (by id), those still missing. */
+  readonly with?: readonly string[];
+}
+
+/** Every feature, Pro first, in the order the list shows them. */
+export const FEATURES: readonly ProFeature[] = [
+  {
+    id: 'people', name: 'People & groups', headline: 'Invite your team', icon: 'users', edition: 'pro', status: 'available',
+    does: 'Each person signs in with their own account and keeps their own chats, and groups let you name several people at once.',
+    place: { kind: 'people-tab', label: 'People', icon: 'user' },
+    real: { peopleTab: 'users', capabilities: ['people.manage'] },
+    with: ['sharing', 'budgets', 'usage-reports'],
+  },
+  {
+    id: 'sharing', name: 'Shared chats', headline: 'Share this chat', icon: 'link', edition: 'pro', status: 'available',
+    does: 'Share a chat with people on your hub, who can send in it or only read it, and everyone sees it live.',
+    place: { kind: 'note', page: 'chat-people' },
+    real: { capabilities: ['sharing.people'] },
+  },
+  {
+    id: 'service-accounts', name: 'Service accounts', icon: 'cpu', edition: 'pro', status: 'available',
+    does: 'Accounts for scripts and integrations, with their own keys, rules and budgets, that never take a person’s place.',
+    place: { kind: 'people-tab', label: 'Service accounts', icon: 'cpu' },
+    real: { peopleTab: 'service-accounts', capabilities: ['people.service-accounts'] },
+  },
+  {
+    id: 'model-policy', name: 'Model policy', icon: 'shield', edition: 'pro', status: 'available',
+    does: 'Choose which models each person and group may use, and require providers that keep no data.',
+    place: { kind: 'admin-page', label: 'Model policy', icon: 'shield', group: 'models' },
+    real: { adminPage: 'model-policy', capabilities: ['model.policy'] },
+  },
+  {
+    id: 'audit', name: 'Audit log', icon: 'book-open', edition: 'pro', status: 'available',
+    does: 'A record of every sign-in, admin change, Vault use and model call, which you can search and export.',
+    place: { kind: 'admin-page', label: 'Audit log', icon: 'book-open', group: 'activity' },
+    real: { adminPage: 'audit' },
+  },
+  {
+    id: 'budgets', name: 'Budgets per person and group', icon: 'coins', edition: 'pro', status: 'available',
+    does: 'Give each person or group their own spending limit, on top of the hub’s budgets.',
+    place: { kind: 'note', page: 'budgets' },
+    real: { capabilities: ['people.manage'] },
+  },
+  {
+    id: 'usage-reports', name: 'Usage reports per person and group', icon: 'chart', edition: 'pro', status: 'coming',
+    does: 'See who used which models and what it cost, by person and by group.',
+    place: { kind: 'note', page: 'model-calls' },
+    real: { adminPage: 'usage', capabilities: ['usage.metering'] },
+  },
+  {
+    id: 'mcp-sign-in', name: 'Per-person sign-in for MCP', icon: 'key', edition: 'pro', status: 'coming',
+    does: 'Outside AI apps connect to your MCP endpoints as the person using them, with that person’s rules, instead of one shared secret.',
+    place: { kind: 'note', page: 'mcps' },
+    real: { capabilities: ['mcp.oauth'] },
+  },
+  {
+    id: 'context-sources', name: 'Context sources', icon: 'folder', edition: 'pro', status: 'coming',
+    does: 'Bring in context from the places your team already keeps it, kept up to date for you.',
+    place: { kind: 'context-tab', label: 'Sources', icon: 'folder' },
+    real: { capabilities: ['context.sources'] },
+  },
+  {
+    id: 'sso', name: 'Single sign-on', icon: 'key', edition: 'enterprise', status: 'available',
+    does: 'People sign in with your company’s identity provider.',
+    place: { kind: 'list' },
+    real: { capabilities: ['sso.oidc', 'sso.saml'] },
+  },
+  {
+    id: 'directory-sync', name: 'Directory sync', icon: 'users', edition: 'enterprise', status: 'coming',
+    does: 'People and groups kept in step with your company directory (SCIM).',
+    place: { kind: 'list' },
+    real: { capabilities: ['scim.provision'] },
+  },
+  {
+    id: 'audit-forwarding', name: 'Audit log forwarding', icon: 'arrow-up-right', edition: 'enterprise', status: 'available',
+    does: 'Send the audit log to your security system as it happens.',
+    place: { kind: 'list' },
+    real: { capabilities: ['audit.forward'] },
+  },
+  {
+    id: 'postgres', name: 'Postgres database', icon: 'database', edition: 'enterprise', status: 'available',
+    does: 'Keep the hub’s data on your own Postgres database.',
+    place: { kind: 'list' },
+    real: { capabilities: ['store.postgres'] },
+  },
+  {
+    id: 'kubernetes', name: 'Kubernetes', icon: 'server', edition: 'enterprise', status: 'coming',
+    does: 'Container images and a Helm chart to run the hub in your own cluster.',
+    place: { kind: 'list' },
+    real: { capabilities: ['deploy.cluster'] },
+  },
+  {
+    id: 'support-bundle', name: 'Support bundle', icon: 'download', edition: 'enterprise', status: 'available',
+    does: 'One download for fnloom support, with every secret removed.',
+    place: { kind: 'list' },
+    real: { settingsSection: 'enterprise-support', capabilities: ['support.bundle'] },
+  },
+  {
+    id: 'more-people', name: 'More than 10 people', icon: 'users', edition: 'enterprise', status: 'available',
+    does: 'As many people on the hub as your company needs.',
+    place: { kind: 'list' },
+    real: { seatsOver: 10 },
+  },
+];

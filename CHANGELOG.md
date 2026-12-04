@@ -15,6 +15,11 @@ Chats stay quick when there is a lot of background work, and deleting a chat cle
   had queued.
 - **Groundwork for the update panel.** The hub now knows what kind of work is waiting, and for which run and chat, so a
   coming update panel can show what is still running before you update. Nothing to see yet.
+- **What fnloom Pro and Enterprise add, where you'd look for it.** Where a team feature would be, a calm locked page
+  or a note says what it does and links to fnloom.com/pro (or /enterprise): Admin › People (People, Service accounts),
+  Model policy, the Audit log, budgets per person and group, usage reports, per-person sign-in for MCP, Context ›
+  Sources, and sharing in a chat's People panel. Settings › Hub lists all of them. Notes can be closed for good; all of
+  it disappears once the feature is there.
 - A data folder from 0.9.0 is brought up to date on the first start; nothing to do. Built on `@ayepi` 0.8.
 
 ## 0.9.0

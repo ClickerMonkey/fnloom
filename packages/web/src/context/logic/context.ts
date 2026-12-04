@@ -15,9 +15,10 @@ import type { IconName, Outcome, Tone } from '../../ui/index.ts';
 
 /**
  * The Context page's tabs: every item, and Review (admins). Plans (`hub/ctx_plan`) join here as `plans` when they
- * land: add the value, its tab in `ContextPage.vue`'s `tabs`, and its panel in the page's tab slot.
+ * land: add the value, its tab in `ContextPage.vue`'s `tabs`, and its panel in the page's tab slot. Sources is a locked
+ * tab, for admins, about context sources (a feature fnloom Pro adds, `pro/`) while no extension brings them.
  */
-export const ContextTab = z.enum(['items', 'review', 'plans']);
+export const ContextTab = z.enum(['items', 'review', 'plans', 'sources']);
 export type ContextTab = z.infer<typeof ContextTab>;
 
 /** The `/context` page's query: the list's written query (`origin:memory tabs`), its advanced search options, the tab, and the dialogs open over it. */

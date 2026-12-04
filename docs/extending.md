@@ -572,9 +572,15 @@ and:
   `api.hub` doesn't know), over HTTP as the signed-in person; an expired sign-in is renewed once; a refusal throws an
   `ExtensionCallError` with the hub's `status`, `code` and words.
 
-**The People page** (`/admin/people`) shows only the tabs extensions add (`addPeopleTab`), opening the first; with none
-(a hub for one person) it isn't in the admin nav. The password sign-in limits and proxy setting are the hub's own, in
-Settings › Hub.
+**The People page** (`/admin/people`) shows the tabs extensions add (`addPeopleTab`), opening the first. The password
+sign-in limits and proxy setting are the hub's own, in Settings › Hub.
+
+**What fnloom Pro and Enterprise add, while missing** (`packages/web/src/pro/catalog.ts`): each feature names where the
+app shows it while no extension brings it (a locked People tab, a locked admin page at `/admin/pro/<id>` in the nav
+group its real page joins, a note on an existing page, a locked Context tab, or only the list in Settings › Hub) and
+what makes it real: a People tab, admin page or Settings section with the same id, a capability that is on, or a
+bigger hub. Register the real page under that id (`users`, `service-accounts`, `model-policy`, `audit`, …) and the
+placeholder goes away on its own; a page whose capability is off isn't registered, so its placeholder stays.
 
 **Slots** (`<ExtensionSlot name bind>`; nothing registered draws nothing, no wrapper): `admin.top` (under the admin nav),
 `people.page` (under the People page's tab, `tab`), `settings.hub` and `settings.account` (the end of those sections),

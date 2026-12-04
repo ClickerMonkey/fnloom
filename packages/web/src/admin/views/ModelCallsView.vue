@@ -21,6 +21,7 @@ import { useNow } from '../../ui/now.ts';
 import BrowserFrame from '../components/BrowserFrame.vue';
 import BrowserRow from '../components/BrowserRow.vue';
 import ModelCallDetails from '../components/ModelCallDetails.vue';
+import ProNote from '../../pro/ProNote.vue';
 import StatusBadge from '../components/StatusBadge.vue';
 import { BROWSER_REFRESH } from '../logic/browsers.ts';
 import { callPurpose, callTook, MODALITY_WORDS, MODEL_CALL_STATUS_LOOK, unitsText } from '../logic/model-calls.ts';
@@ -54,6 +55,7 @@ useLive(() => { void calls.list.refresh(); }, BROWSER_REFRESH);
 
 <template>
   <AppPage title="Model calls" description="Every call to a model, of every kind: what it used, cost and took, and what it was for.">
+    <ProNote page="model-calls" />
     <BrowserFrame
       v-model:panel="panel" label="Model calls" :loading="calls.list.loading.value" :loaded="calls.list.loaded.value" :problem="calls.list.problem.value"
       :empty="items.length === 0" :has-more="calls.list.hasMore.value" :loading-more="calls.list.loadingMore.value"

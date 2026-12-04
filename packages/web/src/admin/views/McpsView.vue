@@ -14,6 +14,7 @@ import { useStores } from '../../state/stores.ts';
 import { UiBadge, UiButton, UiEmpty, UiIcon } from '../../ui/index.ts';
 import LoadState from '../components/LoadState.vue';
 import McpDialog from '../components/McpDialog.vue';
+import ProNote from '../../pro/ProNote.vue';
 import { selectorSize, TOOL_MODE_WORDS } from '../logic/mcps.ts';
 
 const { admin, session } = useStores();
@@ -42,6 +43,7 @@ async function make(input: HubMcpInput): Promise<void> {
     <template #actions>
       <UiButton variant="primary" icon="plus" data-testid="new-mcp" @click="creating = true">New MCP</UiButton>
     </template>
+    <ProNote page="mcps" />
     <LoadState :loading="mcps.list.loading.value" :problem="mcps.list.problem.value" :ready="mcps.list.value.value !== undefined" :empty="list.length === 0" @retry="mcps.load()">
       <template #empty>
         <UiEmpty icon="link" title="No hub MCP endpoints yet" body="Make one to give an MCP client (a Claude session, say) a way into the hub, exposing only what you choose.">

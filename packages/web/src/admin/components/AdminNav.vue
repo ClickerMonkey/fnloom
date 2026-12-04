@@ -33,6 +33,7 @@ watch(() => props.groups.flatMap((g) => g.entries).find((e) => e.active)?.id, re
           >
             <UiIcon v-if="at === 0" :name="group.icon" :size="16" />
             <span>{{ entry.label }}</span>
+            <span v-if="entry.tag" class="tag">{{ entry.tag }}</span>
             <span v-if="entry.count > 0" class="count" :aria-label="`${entry.count} waiting`">{{ countLabel(entry.count) }}</span>
           </RouterLink>
         </template>
@@ -42,6 +43,7 @@ watch(() => props.groups.flatMap((g) => g.entries).find((e) => e.active)?.id, re
         >
           <UiIcon :name="group.icon" :size="16" />
           <span>{{ group.entries.length === 1 ? group.entries[0]?.label : group.label }}</span>
+          <span v-if="group.entries.length === 1 && group.entries[0]?.tag" class="tag">{{ group.entries[0]?.tag }}</span>
           <span v-if="group.count > 0" class="count" :aria-label="`${group.count} waiting`">{{ countLabel(group.count) }}</span>
         </RouterLink>
       </li>
@@ -70,5 +72,7 @@ watch(() => props.groups.flatMap((g) => g.entries).find((e) => e.active)?.id, re
 .cluster .link :deep(.ui-icon) { color: var(--accent); }
 .link:focus-visible { outline: none; box-shadow: var(--ring); }
 .count { min-width: 18px; padding: 0 5px; border-radius: var(--radius-full); background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: var(--weight-strong); line-height: 18px; text-align: center; }
+/* a locked page fnloom Pro adds: a quiet word, not a call to act */
+.tag { padding: 0 6px; border: 1px solid var(--border-strong); border-radius: var(--radius-full); color: var(--text-dim); font-size: 10px; font-weight: var(--weight-medium); line-height: 16px; }
 @media (max-width: 759.98px) { .strip { padding-inline: var(--space-4); } }
 </style>

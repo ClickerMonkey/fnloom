@@ -178,7 +178,7 @@ function toggle(name: SystemName, on: boolean): void {
     </section>
     <section class="section">
       <h3 class="heading">People</h3>
-      <SessionPeople :participants="session.participants" :name-of="nameOf" />
+      <SessionPeople :participants="session.participants" :name-of="nameOf" :pro-note="false" />
     </section>
   </div>
 </template>

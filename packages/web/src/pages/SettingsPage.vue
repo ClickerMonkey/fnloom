@@ -11,6 +11,7 @@ import { useRoute, useRouter } from 'vue-router';
 import AppPage from '../app/AppPage.vue';
 import { links, SettingsSection } from '../app/routes.ts';
 import ExtensionSlot from '../extensions/ExtensionSlot.vue';
+import ProList from '../pro/ProList.vue';
 import { useCapabilities, useExtensions } from '../extensions/inject.ts';
 import { inlineComponent } from '../extensions/registry.ts';
 import { useSignOut } from '../app/signOut.ts';
@@ -214,6 +215,7 @@ async function rename(name: string | null): Promise<void> {
           </UiCard>
           <SignInLimitsCards />
           <ExtensionSlot name="settings.hub" />
+          <ProList />
         </div>
         <div v-else class="stack">
           <UiCard v-if="user" title="Account">

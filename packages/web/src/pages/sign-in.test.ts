@@ -65,9 +65,9 @@ describe('the sign-in page', () => {
 });
 
 describe('the People page on a hub for one person', () => {
-  it('has no People entry in the admin nav, and says so when opened anyway', async () => {
+  it('keeps People in the admin nav, opening on a locked tab about fnloom Pro', async () => {
     await open('/admin/people');
-    expect(document.body.querySelector('[data-testid="admin-nav-group-people"]')).toBeNull();
-    expect(text('[data-testid="people-none"]')).toContain('This hub is for one person');
+    expect(document.body.querySelector('[data-testid="admin-nav-people"]')).not.toBeNull();
+    expect(text('[data-testid="pro-panel"]')).toContain('Invite your team');
   });
 });

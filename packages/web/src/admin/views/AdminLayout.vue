@@ -13,11 +13,13 @@ import ExtensionSlot from '../../extensions/ExtensionSlot.vue';
 import { useExtensions } from '../../extensions/inject.ts';
 import { UiBanner } from '../../ui/index.ts';
 import { adminNavGroups } from '../logic/nav.ts';
+import { withPlaceholders } from '../../pro/missing.ts';
 
 const { admin, pages } = useStores();
 const route = useRoute();
 const extensions = useExtensions();
-const groups = computed(() => adminNavGroups(route, { systems: admin.systems.pending.value }, pages.list.value.value ?? [], extensions.adminNav(route)));
+// with locked entries for the pages fnloom Pro adds that no extension brings (`pro/`)
+const groups = computed(() => adminNavGroups(route, { systems: admin.systems.pending.value }, pages.list.value.value ?? [], withPlaceholders(extensions.adminNav(route), route, extensions)));
 /** What admins should know: the hub's notices (its own, and the extensions' licenses'), and bundles that failed to load. */
 const notices = computed(() => [
   ...extensions.notices.map((notice) => ({ key: `notice:${notice.extension ?? ''}:${notice.text}`, tone: notice.level === 'error' ? 'danger' as const : notice.level === 'warning' ? 'warn' as const : 'neutral' as const, text: notice.extension === undefined ? notice.text : `${notice.extension}: ${notice.text}` })),

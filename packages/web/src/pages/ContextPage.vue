@@ -49,6 +49,9 @@ import { proposalTotal } from '../context/logic/proposals.ts';
 import StatusFilter from '../context/components/StatusFilter.vue';
 import NewPlanButton from '../context/components/plans/NewPlanButton.vue';
 import PlansPanel from '../context/components/plans/PlansPanel.vue';
+import { useExtensions } from '../extensions/inject.ts';
+import { missingAt } from '../pro/missing.ts';
+import ProPanel from '../pro/ProPanel.vue';
 import ListSearch from '../components/query/ListSearch.vue';
 import FoundScores from '../context/components/FoundScores.vue';
 import LeftOut from '../context/components/LeftOut.vue';
@@ -93,12 +96,17 @@ const groupList = computed(() => groups.tree.value.value?.groups ?? []);
 const managed = computed(() => new Set<string>(groupList.value.filter((group) => group.level === 'manage').map((group) => group.id)));
 const who = computed<Acting>(() => ({ admin: admin.value, me: session.user.value?.id, manages: (group: string) => managed.value.has(group) }));
 /** Review is everyone's: each person sees what they decide. */
+const extensions = useExtensions();
+/** Context sources, while missing (`pro/`). */
+const sourcesLocked = computed(() => missingAt(extensions, 'context-tab').find((feature) => feature.id === 'context-sources'));
 const tab = computed<ContextTab>({ get: () => tabChoice.value, set: (next) => { tabChoice.value = next; } });
 const reviewCount = computed(() => reviewTotal(review.queue.value.value) + proposalTotal(proposals.page.value.value?.counts));
 const tabs = computed<TabItem<ContextTab>[]>(() => [
   { value: 'items', label: 'Items', icon: 'book' },
   { value: 'review', label: 'Review', icon: 'check', count: reviewCount.value },
   { value: 'plans', label: 'Plans', icon: 'tree' },
+  // a locked tab for context sources (fnloom Pro, coming), for admins while no extension brings them (`pro/`)
+  ...(admin.value && sourcesLocked.value !== undefined ? [{ value: 'sources' as const, label: sourcesLocked.value.place.label, icon: sourcesLocked.value.place.icon }] : []),
 ]);
 
 const selected = ref<ReadonlySet<QualifiedName>>(new Set());
@@ -346,6 +354,7 @@ async function fromResource(args: ContextFromResourceArgs): Promise<void> {
           />
         </div>
         <PlansPanel v-else-if="value === 'plans'" :now="now" />
+        <ProPanel v-else-if="value === 'sources' && sourcesLocked" :feature="sourcesLocked" />
       </template>
     </UiTabs>
     <MemoryDialog

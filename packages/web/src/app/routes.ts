@@ -61,6 +61,8 @@ export const ROUTES = {
   actorSettings: 'actor-settings',
   /** People: the tabs extensions add (`/admin/people/<id>`); a hub for one person has none. */
   people: 'people',
+  /** A page fnloom Pro or Enterprise adds, shown locked while no extension brings it (`/admin/pro/<feature>`, `pro/`). */
+  proFeature: 'pro-feature',
   runs: 'runs',
   /** One run for its own person (and admins), `/run/<run>`: where a run outside any chat opens. */
   run: 'run',
@@ -144,6 +146,8 @@ export const QUERIES = {
   [ROUTES.review]: GraphUrl.extend({ part: PartTab.optional() }),
   [ROUTES.models]: z.object({ q: z.string(), role: ModelRole, model: z.string(), decision: z.literal('1'), search: SearchItemKind, classifier: z.literal('1'), images: z.literal('1'), embedder: z.literal('1') }).partial(),
   [ROUTES.limits]: z.object({ user: z.string(), session: SessionId }).partial(),
+  /** The locked tab open, one fnloom Pro adds (`pro/`), while no extension brings its real tab. */
+  [ROUTES.people]: z.object({ feature: z.string() }).partial(),
   [ROUTES.runs]: z.object({ q: z.string(), run: RunId, [TAB_KEYS.run]: RunTab }).partial(),
   /** The details' tab, and the second link of the notification that led here (`NotificationAlso` as JSON, `alsoParam`). */
   [ROUTES.run]: z.object({ [TAB_KEYS.run]: RunTab, also: z.string() }).partial(),
@@ -411,6 +415,7 @@ export const routes: RouteRecordRaw[] = [
       { path: `models/:tab(${tabs(ModelsTab)})?`, name: ROUTES.models, component: () => import('../admin/views/ModelsView.vue'), meta: { title: 'Models' } },
       { path: `limits/:tab(${tabs(LimitsTab)})?`, name: ROUTES.limits, component: () => import('../admin/views/LimitsView.vue'), meta: { title: 'Budgets' } },
       { path: 'policies', name: ROUTES.policies, component: () => import('../admin/views/PoliciesView.vue'), meta: { title: 'Policies' } },
+      { path: 'pro/:feature', name: ROUTES.proFeature, component: () => import('../pro/ProFeatureView.vue'), meta: { title: 'fnloom Pro' } },
       { path: 'people', name: ROUTES.people, component: () => import('../admin/views/PeopleView.vue'), meta: { title: 'People' } },
       { path: 'actor-settings', name: ROUTES.actorSettings, component: () => import('../admin/views/ActorSettingsView.vue'), meta: { title: 'Actor settings' } },
       { path: 'runs', name: ROUTES.runs, component: () => import('../admin/views/RunsView.vue'), meta: { title: 'Runs' } },
