@@ -6,6 +6,7 @@
  *   embedder). They are skipped by `npm test`; run them with `npm run test:live`.
  * - `e2e`: `e2e/*.e2e.test.ts`, the whole stack booted by `e2e/global-setup.ts` with GPT-6 Luna; `npm run e2e`.
  * - `browser`: `e2e/*.browser.test.ts`, a hub of its own and headless Chrome (the installable app); `npm run test:browser`.
+ * - `updates`: `e2e/updates/*.test.ts`, two hub processes side by side on one data folder; `npm run test:updates`.
  */
 import vue from '@vitejs/plugin-vue';
 import { defineConfig } from 'vitest/config';
@@ -69,6 +70,19 @@ export default defineConfig({
           sequence: { concurrent: false },
           testTimeout: 120_000,
           hookTimeout: 400_000,
+        },
+      },
+      {
+        test: {
+          // two real hubs side by side on one data folder (`e2e/updates/`): no model, no shared stack
+          name: 'updates',
+          environment: 'node',
+          server,
+          include: ['e2e/updates/**/*.test.ts'],
+          fileParallelism: false,
+          sequence: { concurrent: false },
+          testTimeout: 300_000,
+          hookTimeout: 300_000,
         },
       },
       {

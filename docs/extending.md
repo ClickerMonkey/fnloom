@@ -190,11 +190,24 @@ interface StoreConnection {
                                                // savepoints, and `exclusive` (work nothing else may interleave with)
   text(scope): TextIndex;                      // FTS5; tsvector + GIN; full-text catalogs
   vectors(scope): VectorIndex;                 // sqlite-vec; pgvector; SQL Server's vector type or another store
-  ports(scope): AyepiPorts;                    // the work queue, key/value, pub/sub and rate store
+  ports(scope): AyepiPorts;                    // the work queue, key/value, pub/sub and rate store; `bus` too, when several
+                                               // hubs can share the database (their live events cross on it)
   migrateIndexes(scope): Promise<{ embedders; rebuiltVectors }>;   // the indexes' own tables (FTS5's virtual table, vec0 tables)
+  backup?(file): Promise<void>;                // optional: copy the whole database to a file while it runs (SQLite: VACUUM INTO)
   close(): Promise<void>;
 }
 ```
+
+**Several hubs on one database.** An update can start the new version beside the old one, and a cluster runs
+replicas, so a driver's ports must work across processes: `setIfNotExists` atomic (scheduled job firings, run
+hand-overs and named leases are claims on it), the queue leased, and `ports(scope).bus` a pub/sub every process sharing
+the database hears (absent when the database has one process: live events then stay in it). SQLite's are, with
+`FNLOOM_PUBSUB_POLL` above 0.
+
+**Backups.** Before a new version's migrations change the database, the hub copies it to `<FNLOOM_DATA>/backups`
+when the driver has `backup`. A driver without one (a database the deployment backs up itself, such as Postgres with
+its own snapshots) is skipped, and the hub logs `store.backup.skipped`; back the database up before you install a new
+version.
 
 Everything else is the store's, written once in Kysely over `StoreSql`: the hub's tables (`store/table.ts`,
 `store/query.ts`: filters, `is distinct from`, cursors), list and record queries (`store/lists.ts`, `store/records.ts`),
@@ -336,9 +349,17 @@ Pairing a system (a phone scanning its code, an admin approving it) signs no per
 
 ### Scheduled jobs (`jobs`)
 
-`ScheduledJob` (`jobs/index.ts`): `{ name, every, runAtStart?, run(signal) }`. Jobs run from when the hub listens
-until it stops taking requests; a run never overlaps the last; one that throws is logged. The hub's own are
-`content.uploads.sweep` and `license.check`. The scheduler is `RunningHub.extensions.jobs`.
+`ScheduledJob` (`jobs/index.ts`): `{ name, every, runAtStart?, onHold?, run(signal, { key, attempt }) }`. Jobs run
+from when the hub listens until it stops taking requests; a run never overlaps the last; one that throws is logged.
+The hub's own are `content.uploads.sweep` and `license.check`. The scheduler is `RunningHub.extensions.jobs`.
+
+Jobs run on the job queue backend's ports, so when several hubs share the data (an update starting the new version
+beside the old, replicas) each occurrence runs on one hub only. Occurrences are aligned to the clock (every `every` ms
+since the epoch), and each carries a `key` (`<name>:<time>`). Make `run` safe to repeat for the same key: a job
+stopped part-way (its hub stopping, or handing the job to another hub) runs again with the same key, `attempt` above
+1. A hub asked to hold (`RunningHub.intake.hold()`, and every stop) starts no new occurrence at once; a job running
+then finishes (`onHold: 'finish'`, the default) or is stopped through its signal and run again on another hub
+(`'handoff'`).
 
 ### Web API slices (`apiSlices`)
 

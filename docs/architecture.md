@@ -288,6 +288,39 @@ are the `instances` table while `systems` keeps the per-system ones (`migrateLeg
 first start), and `FleetRouter` answers which instance runs a call. The CLI (`packages/cli`) drives all of it over the
 web API, and its `hub-client.ts` is what scripts and tests sign in with.
 
+### Several hubs on one data folder (update foundations)
+
+An update will start the new version beside the old one, and a cluster runs replicas, so the hub never assumes it is
+the only process on its data:
+
+- **`_hub`** (`store/hub-meta.ts`, a bookkeeping table beside `_tables`): the data's generation (`HUB_SCHEMA.epoch`,
+  only raised; a hub whose code epoch is below the data's `minReader` refuses to start), every version that ran and
+  when, and every data step that ran. Data steps (`store/data-steps.ts`, headers from core's `DataStepHeader`:
+  `expand`, `data`, `contract`) run once and are recorded, so a start doesn't rescan tables. Add a step to
+  `HUB_DATA_STEPS` with a new id; never reuse one.
+- **Backups** (`updates/backup.ts`): the database is copied to `<data>/backups` before a new version migrates it.
+- **Run hosts** (`updates/ownership.ts`): every hub process has a boot id and says it is alive in the key/value store;
+  runs carry the boot of the hub running them (`Run.host`). Restart recovery (`agents.recover()`, `runs.resend()`, the
+  deadline watch) only touches its own runs, runs from before hosts, and a gone hub's (taken by one hub, `claim`); a
+  sweep every `FNLOOM_HUB_LEASE` takes over a gone hub's runs. A run queued twice runs once (`take`). A wait on a run
+  another hub settles is woken by its relayed event, and checked against the store every 2 s. Anything new that
+  resumes work at start must check the host the same way.
+- **Holds** (`RunningHub.intake`, `updates/intake.ts`): a held hub claims no job firings and leases no runs or model
+  calls (`@ayepi/work`'s `backpressure`), and every stop holds first. A parent process asks over IPC.
+- **Scheduled jobs** (`jobs/index.ts`) are `@ayepi/work` schedules on the job queue's ports: one firing per occurrence
+  across hubs, keyed, with named leases (`NamedLeases`) so one job never runs on two hubs at once.
+- **Live events** (`bus/relay.ts`): the events browsers hear (`crossHubEvents()`) are batched onto the store's bus
+  channel (`AyepiPorts.bus`; on SQLite polled every `FNLOOM_PUBSUB_POLL`) and arrive on the other hubs' remote bus,
+  which only the browser relay and run waits hear: nothing acts twice on another hub's work.
+- **Versions** between the parts: systems say their link protocols and SDK version in `Hello` (`protocols`, `sdk`; the
+  hub speaks `LINK_PROTOCOL_MIN..LINK_PROTOCOL` and answers the one agreed), `system.json` names the hub versions it is
+  for (`hub`), and the web app sends `x-fnloom-ui` (`<version>;<apiEpoch>;<build>`; the socket's `ui` parameter); a
+  window whose API generation the hub doesn't accept gets `409 ui-outdated` (core `uiVerdict`).
+- **Release flags** (`scripts/release/flags.ts`, `manifest.ts`, `sign.ts`): each release's snapshot
+  (`release/snapshots/<version>.json`) is diffed against the last to compute the update manifest's flags, which the
+  release workflow signs and attaches. `npm run release:flags` shows them before tagging; `npm run test:updates` runs
+  two hubs side by side.
+
 ## Lanes and what they own
 
 The lanes, their directories and who owns what:

@@ -399,4 +399,14 @@ To have them back, install fnloom Enterprise with its license: they sign in agai
 ## Updating and removing
 
 - Update: stop it (Ctrl+C), `npm install -g fnloom@latest`, start it again. Your data folder stays as it is.
+- Backups: the first time a new version starts, fnloom copies its database into `backups` in your data folder
+  (`hub-<old version>-to-<new version>-<time>.sqlite`) before it changes anything. It keeps the newest 3 copies, and any
+  from the last 14 days (`FNLOOM_BACKUP_KEEP`, `FNLOOM_BACKUP_DAYS`; `FNLOOM_BACKUPS=false` turns it off). To go back,
+  stop fnloom, install the version you had, and put the copy in place of `hub.sqlite`.
+- An older version won't start on data a newer one has changed in a way it can't read: it says which version changed
+  it, so you can start that one or put a backup back.
+- Two copies of fnloom can share one data folder (as an update will, briefly, when the new version starts beside the old
+  one): each scheduled job runs once between them, each run runs on one of them, and a window open on either sees
+  everything. `FNLOOM_PUBSUB_POLL` (250 ms) is how often each looks for what the other did; set it to 0 only if you are
+  sure one copy ever runs on the folder.
 - Remove: `npm uninstall -g fnloom`, then delete the data folder (`~/.fnloom`, or `~/.harness` from before 0.8.0) if you don't want its data.
