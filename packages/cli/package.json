@@ -13,9 +13,9 @@
     "./hub-client": "./src/hub-client.ts"
   },
   "dependencies": {
-    "@ayepi/core": "^0.7.0",
-    "@ayepi/env": "^0.7.0",
-    "@ayepi/mcp": "^0.7.0",
+    "@ayepi/core": "^0.8.0",
+    "@ayepi/env": "^0.8.0",
+    "@ayepi/mcp": "^0.8.0",
     "@fnloom/build": "*",
     "@fnloom/core": "*",
     "@fnloom/hub": "*",

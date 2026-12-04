@@ -25,6 +25,7 @@
 import type { Logger } from '@ayepi/log';
 import { createWork, defineWork, memoryBackend, WorkDelayError, type PubSub, type Queue, type Store } from '@ayepi/work';
 import type { NamedLeases } from '../updates/ownership.ts';
+import { systemTags, tag } from '../execution/queue-tags.ts';
 
 /** What a job's run is told: the firing's key, and which attempt this is (above 1 after a handoff or a crash). */
 export interface JobRunInfo {
@@ -109,12 +110,18 @@ export class JobScheduler {
     this.#firing = defineWork('hub.job', async (firing: Firing, ctx) => {
       await this.#fire(firing, ctx.attempt);
       return ctx.void();
-    }, { retry: { attempts: 5 }, logContext: (firing) => ({ job: firing.job, key: firing.key }) });
+    }, {
+      retry: { attempts: 5 }, logContext: (firing) => ({ job: firing.job, key: firing.key }),
+      // every firing, scheduled or at start, carries its job's name (`job:<name>`)
+      options: (firing) => ({ tags: [tag.job(firing.job)] }),
+    });
     this.#work = createWork({
       work: [this.#firing] as const,
       queue: this.#ports.queue,
       store: this.#ports.store,
       pubsub: this.#ports.pubsub,
+      // `type:hub.job` on every firing (and `job:<name>`, from its options), to count or hold one job's firings
+      tags: systemTags,
       autoStart: false,
       pollInterval: poll,
       prefix: 'jobs:',

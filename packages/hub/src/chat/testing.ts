@@ -7,7 +7,7 @@ import { StoreAccessService } from '../access/service.ts';
 import { ApiError, type CallReturn, type Peer, type PeerCallArgs, type PeerKeys, type WsConn } from '@ayepi/core';
 import {
   FnNameIndex, GinTypeDef, IDS, MAIN_INSTANCE, noFnStats, SystemName, qualify, splitName, type ActorId, type Availability, type ContextDecl, type ContextRecord, type FnDecl, type FnRecord, type ManifestSection,
-  type Notification, type QualifiedName, type ResolvedLimits, type Run, type RunId, type RunSettled, type SearchHit, type SectionDecl,
+  type Notification, type QualifiedName, type ResolvedLimits, type Run, type RunId, type SessionId, type RunSettled, type SearchHit, type SectionDecl,
   type Suggestion, type SystemLinkSpec, type TypeRecord, type UndoOutcome, type UserActor, type SessionControlAction, type ModelRole, type ModelRoleView, type RoleModel,
   type RoleResolution,
 } from '@fnloom/core';
@@ -256,6 +256,9 @@ export class FakeRuns implements RunService {
 
   async get(run: RunId): Promise<Run | undefined> { return this.#store.table('runs').get(run); }
   async cancel(run: RunId): Promise<{ accepted: boolean }> { this.controlled.push({ action: 'cancel', run }); return Promise.resolve({ accepted: true }); }
+  /** The chats whose queued work was cancelled (`cancelSessionWork`). */
+  readonly sessionWorkCancelled: SessionId[] = [];
+  async cancelSessionWork(session: SessionId): Promise<number> { this.sessionWorkCancelled.push(session); return Promise.resolve(0); }
   async pause(run: RunId): Promise<{ accepted: boolean }> { this.controlled.push({ action: 'pause', run }); return Promise.resolve({ accepted: true }); }
   async resume(run: RunId): Promise<void> { this.controlled.push({ action: 'resume', run }); return Promise.resolve(); }
   async undo(run: RunId): Promise<UndoOutcome> {

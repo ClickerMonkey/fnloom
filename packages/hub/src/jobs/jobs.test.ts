@@ -189,3 +189,20 @@ describe('a stop and holds', () => {
     for (const run of runs) expect(Number(run.split(':').at(-1)) % 1_000).toBe(0);
   }, 15_000);
 });
+
+describe('job firings on the queue', () => {
+  it('carry their type and their job\'s name as queue tags', async () => {
+    const backend = memoryBackend();
+    const scheduler = new JobScheduler(memoryLog().log, { ports: backend, poll: 50 });
+    schedulers.push(scheduler);
+    const seen: Array<readonly string[]> = [];
+    scheduler.add({
+      name: 'test.tagged', every: 1_000, runAtStart: true,
+      run: async () => { seen.push(...(await backend.queue.list?.({ leased: true }) ?? []).map((item) => item.tags)); },
+    });
+    scheduler.start();
+    await wait(1_500);
+    expect(seen.length).toBeGreaterThanOrEqual(1);
+    for (const tags of seen) expect(tags).toEqual(['type:hub.job', 'job:test.tagged']);
+  }, 15_000);
+});

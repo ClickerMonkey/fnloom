@@ -12,10 +12,10 @@
     "@aeye/gin": "^0.13.0",
     "@aeye/schema": "^0.13.0",
     "@aeye/resources": "^0.13.0",
-    "@ayepi/auth": "^0.7.0",
-    "@ayepi/core": "^0.7.0",
-    "@ayepi/log": "^0.7.0",
-    "@ayepi/otel": "^0.7.0",
+    "@ayepi/auth": "^0.8.0",
+    "@ayepi/core": "^0.8.0",
+    "@ayepi/log": "^0.8.0",
+    "@ayepi/otel": "^0.8.0",
     "zod": "^4.6.7"
   }
 }

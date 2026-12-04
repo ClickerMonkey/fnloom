@@ -24,6 +24,7 @@ import { contextOf, extensionParts, extensionViews, ExtensionBundleRoute, LICENS
 import type { HubExtension } from '../extensions/index.ts';
 import { ExtensionHubFns, NO_EXTENSION_HUB_FNS } from '../extensions/hub-fns.ts';
 import { JobScheduler } from '../jobs/index.ts';
+import { classifyEnvelope } from '../execution/queue-tags.ts';
 import { BusRelay } from '../bus/relay.ts';
 import { crossHubEvents } from '../api/events.ts';
 import { HubMeta } from '../store/hub-meta.ts';
@@ -218,8 +219,11 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     const stopInstruments = instrumentHub(telemetry, { bus, queue: () => jobQueue.ports.work.queue, clock, version: HUB_INFO.version, hubFns });
     const marketplace = new Marketplace([publicIndexSource({ url: settings.extensionsEnv.FNLOOM_MARKETPLACE_URL, clock }), ...added.marketplaceSources], has);
     // scheduled jobs on the job queue's ports: each occurrence fires on one hub of those sharing the data
+    const jobsQueue = jobQueue.ports.queue('jobs');
+    // firings queued before tags (a 0.9.0 data folder) get theirs (`type:hub.job`, `job:<name>`)
+    await jobsQueue.adoptUntagged?.(classifyEnvelope).catch((error: unknown) => { log.warn('jobs.upgrade-failed', {}, error); });
     const jobs = new JobScheduler(log, {
-      ports: { queue: jobQueue.ports.queue('jobs'), store: jobQueue.ports.work.store, pubsub: jobQueue.ports.work.pubsub }, leases, clock,
+      ports: { queue: jobsQueue, store: jobQueue.ports.work.store, pubsub: jobQueue.ports.work.pubsub }, leases, clock,
     });
     /** Taking work: a hub asked to hold (a stop, or another hub taking over) claims no firings and leases nothing new. */
     const intake = {

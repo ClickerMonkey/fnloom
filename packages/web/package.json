@@ -18,8 +18,8 @@
   },
   "dependencies": {
     "@aeye/resources": "^0.13.0",
-    "@ayepi/core": "^0.7.0",
-    "@ayepi/env": "^0.7.0",
+    "@ayepi/core": "^0.8.0",
+    "@ayepi/env": "^0.8.0",
     "@fnloom/core": "*",
     "@fnloom/sdk": "*",
     "cytoscape": "3.34.4",

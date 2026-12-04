@@ -151,6 +151,8 @@ export class StoreSessionService implements SessionService {
     const session = await this.require(id, by);
     if (session.owner !== by) { throw new ChatError('forbidden', 'Only the owner can delete this session.'); }
     const { store, runs, bus, log } = this.#deps;
+    // its queued work leaves the queue on every hub first (no hub starts it meanwhile); cancelling each run settles it
+    await runs.cancelSessionWork(id);
     for (const run of await this.#active(id)) {
       if (run.allowed.cancel) { await runs.cancel(run.id, by); }
     }

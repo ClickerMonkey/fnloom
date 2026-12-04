@@ -221,6 +221,8 @@ describe('session controls', () => {
     await expect(w.chat.sessions.delete(w.session.id, bo.id)).rejects.toMatchObject({ code: 'not-found' });
     expect(await w.chat.sessions.delete(w.session.id, w.admin.id)).toBe(true);
     expect(w.runs.controlled.map((c) => [c.action, c.run]).sort()).toEqual([['cancel', 'run_a'], ['cancel', 'run_c']]);
+    // its queued work left the queue on every hub, by its tag
+    expect(w.runs.sessionWorkCancelled).toEqual([w.session.id]);
     expect(await w.store.table('sessions').get(w.session.id)).toBeUndefined();
     expect(await w.store.table('messages').get('msg_1')).toBeUndefined();
     expect(await w.store.table('priorityRules').get(sessionPriorityRule(w.session.id))).toBeUndefined();

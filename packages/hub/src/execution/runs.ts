@@ -26,6 +26,7 @@ import { SystemGone } from './executors.ts';
 import { AGENT_KIND, type Ledger, type LimitResolver, type PolicyEngine, type RunInput, type RunService } from './index.ts';
 import type { ControlAnswer, ExecutionDeps, RunCosts, RunEvents, RunExecutor, RunSettler } from './ports.ts';
 import type { ExecutionQueues } from './queues.ts';
+import { runTags, tag } from './queue-tags.ts';
 import { timeInfo } from './time.ts';
 import { RunWording } from './wording.ts';
 import type { FnModeGate, ModeVerdict } from '../fns/index.ts';
@@ -210,7 +211,7 @@ export interface RunServiceDeps extends ExecutionDeps {
   readonly ledger: Pick<Ledger, 'remaining'>;
   /** The limits of a turn the hub makes for a run a system proposed outside any run. */
   readonly limits: Pick<LimitResolver, 'resolve'>;
-  readonly queues: Pick<ExecutionQueues, 'enqueueRun' | 'cancel' | 'slot'>;
+  readonly queues: Pick<ExecutionQueues, 'enqueueRun' | 'cancelRun' | 'cancelQueued' | 'slot'>;
 }
 
 
@@ -1101,11 +1102,21 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
       await this.settle(id, { status: 'cancelled' });
       return { accepted: true };
     }
-    const job = this.#jobs.get(id);
-    if (job !== undefined) await this.#deps.queues.cancel(job, how);
+    // its job, whichever hub queued it (by its tag), and the one this hub queued by id (in case a worker just took it)
+    await this.#deps.queues.cancelRun(id, how, this.#jobs.get(id));
     this.#jobs.delete(id);
     await this.settle(id, how === 'cancel' ? { status: 'cancelled' } : { status: 'paused', resume: run.resume ?? null });
     return { accepted: true };
+  }
+
+  /**
+   * Take a chat's queued work off the queue on every hub (it is being deleted): the queued jobs and model calls of
+   * its runs that may be cancelled, by their `session:` tag. The runs themselves are cancelled one by one after this
+   * (`cancel`), which settles each and answers its waiters; this only makes sure no hub starts one meanwhile, and
+   * clears work another hub queued. Resolves to how many items it cancelled.
+   */
+  cancelSessionWork(session: SessionId): Promise<number> {
+    return this.#deps.queues.cancelQueued({ tags: [tag.session(session), tag.cancellable] }, 'chat deleted');
   }
 
   /** Stop every run in flight for a shutdown; each stays queued, to be sent again when its system is back. */
@@ -1559,7 +1570,7 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
   }
 
   #enqueue(run: Run, delay?: number): void {
-    this.#jobs.set(run.id, this.#deps.queues.enqueueRun({ run: run.id, priority: run.priority }, delay === undefined ? {} : { delay }));
+    this.#jobs.set(run.id, this.#deps.queues.enqueueRun({ run: run.id, priority: run.priority }, { tags: runTags(run), ...(delay === undefined ? {} : { delay }) }));
   }
 
   #executor(fn: FnRecord): RunExecutor {

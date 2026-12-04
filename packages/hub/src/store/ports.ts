@@ -8,7 +8,9 @@
 import type { RateLimitResult, RateLimitRule } from '@ayepi/rate';
 import { type SqliteDeadLetter, type SqliteOptions, type SqliteQueue, type SqliteStore, sqliteQueue } from '@ayepi/sqlite';
 import type { SqliteRateStore } from '@ayepi/sqlite/rate';
-import type { PulledWork, PushOptions } from '@ayepi/work';
+import type {
+  PulledWork, PushOptions, QueueClassifier, QueueFilter, QueueHold, QueueListOptions, QueueRemoveFilter, QueuedItem,
+} from '@ayepi/work';
 import type BetterSqlite3 from 'better-sqlite3';
 import type { Scope } from './db.ts';
 import type { SharedPubSub } from './pubsub.ts';
@@ -21,10 +23,14 @@ export const PORT_PREFIX = 'ayepi_';
 export class GatedQueue implements HubQueue {
   readonly #queue: SqliteQueue;
   readonly #scope: Scope;
+  readonly #raw: Pick<RawPorts, 'database' | 'options'>;
+  readonly #name: string;
 
-  constructor(queue: SqliteQueue, scope: Scope) {
+  constructor(queue: SqliteQueue, scope: Scope, raw: Pick<RawPorts, 'database' | 'options'>, name = 'default') {
     this.#queue = queue;
     this.#scope = scope;
+    this.#raw = raw;
+    this.#name = name;
   }
 
   push(body: string, opts?: PushOptions): Promise<void> {
@@ -68,6 +74,55 @@ export class GatedQueue implements HubQueue {
   dead(limit?: number): Promise<SqliteDeadLetter[]> {
     return this.#scope.exclusive(() => this.#queue.dead(limit));
   }
+
+  hold(tag: string, info?: unknown): Promise<void> {
+    return this.#scope.exclusive(() => { this.#queue.hold(tag, info); });
+  }
+
+  release(tag: string): Promise<void> {
+    return this.#scope.exclusive(() => { this.#queue.release(tag); });
+  }
+
+  holds(): Promise<QueueHold[]> {
+    return this.#scope.exclusive(() => this.#queue.holds());
+  }
+
+  count(filter?: QueueFilter): Promise<number> {
+    return this.#scope.exclusive(() => this.#queue.count(filter));
+  }
+
+  countBy(prefix: string): Promise<Record<string, number>> {
+    return this.#scope.exclusive(() => this.#queue.countBy(prefix));
+  }
+
+  list(options?: QueueListOptions): Promise<QueuedItem[]> {
+    return this.#scope.exclusive(() => this.#queue.list(options));
+  }
+
+  remove(filter: QueueRemoveFilter): Promise<string[]> {
+    return this.#scope.exclusive(() => this.#queue.remove(filter));
+  }
+
+  adoptUntagged(classify: QueueClassifier): Promise<number> {
+    return this.#scope.exclusive(() => adoptUntagged(this.#raw, this.#name, classify));
+  }
+}
+
+/**
+ * Bring a queue's items from before tags (`@ayepi/sqlite` before 0.8: a 0.9.0 data folder, or a 0.9.0 hub still
+ * pushing beside this one) up to date: their priority from their envelope (the engine wrote it there; the column
+ * defaulted to 0), then their tags from `classify` (`reclassify`, which only takes rows with no tags recorded). Returns
+ * how many items it classified.
+ */
+function adoptUntagged(raw: Pick<RawPorts, 'database' | 'options'>, name: string, classify: QueueClassifier): number {
+  const table = `${raw.options.prefix ?? PORT_PREFIX}queue`;
+  raw.database.prepare(`UPDATE ${table} SET priority = json_extract(body, '$.priority')
+    WHERE name = ? AND tags IS NULL AND priority = 0 AND json_valid(body)
+      AND json_type(body, '$.priority') IN ('integer', 'real')`).run(name);
+  const classifying = sqliteQueue(raw.database, { ...raw.options, name, classify });
+  let total = 0;
+  for (let batch = classifying.reclassify(); batch > 0; batch = classifying.reclassify()) total += batch;
+  return total;
 }
 
 /** A sqlite key/value store behind the gate. */
@@ -179,7 +234,7 @@ export class ScopedPorts implements AyepiPorts {
     this.#raw = raw;
     this.#scope = scope;
     this.#named = named;
-    this.work = { queue: new GatedQueue(raw.queue, scope), store: new GatedStore(raw.store, scope), pubsub: new GatedPubSub(raw.pubsub, scope) };
+    this.work = { queue: new GatedQueue(raw.queue, scope, raw), store: new GatedStore(raw.store, scope), pubsub: new GatedPubSub(raw.pubsub, scope) };
     this.bus = raw.bus === undefined ? undefined : new GatedPubSub(raw.bus, scope);
     if (raw.shareable) {
       this.shareProcesses = (on: boolean): void => { raw.pubsub.shared(on); raw.bus?.shared(on); };
@@ -194,6 +249,6 @@ export class ScopedPorts implements AyepiPorts {
       queue = sqliteQueue(this.#raw.database, { ...this.#raw.options, name });
       this.#named.set(name, queue);
     }
-    return new GatedQueue(queue, this.#scope);
+    return new GatedQueue(queue, this.#scope, this.#raw, name);
   }
 }

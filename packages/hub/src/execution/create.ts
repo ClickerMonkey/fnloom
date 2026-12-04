@@ -39,6 +39,7 @@ import { HUB_SYSTEM } from '../catalog/availability.ts';
 import { ConversationMedia } from '../chat/shown.ts';
 import type { ModelCallHooks } from './model-hooks.ts';
 import type { ModelDefaults } from './model-defaults.ts';
+import { QueueView } from './queue-view.ts';
 
 /**
  * How the module reaches models: the stored provider records (the hub), fixed providers for the hub AI (tests and
@@ -108,6 +109,8 @@ export interface ExecutionModule extends ExecutionServices {
   readonly handlers: HandlerRelay;
   /** The hub's own native fns: other modules register theirs here (`hub/search_fns`, …). */
   readonly hubFns: HubFns;
+  /** What is on the run and model-call queue: counts by type, run and chat, and the items queued or leased (`QueueView`). */
+  readonly queueView: QueueView;
   /** The hub link endpoints execution serves, for the link server. */
   readonly linkHandlers: { [K in ExecutionLinkEndpoints]: LinkHandler<K> };
   /**
@@ -183,6 +186,7 @@ export function createExecution(input: ExecutionInput): ExecutionModule {
 
   return {
     runs, agents, llm, limits, ledger, policies, handlers, hubFns, providers, compaction: agents.compaction,
+    queueView: new QueueView(queues, host === undefined ? undefined : { boot: host.boot, of: async (run) => (await input.store.table('runs').get(run))?.host }),
     linkHandlers: executionLinkHandlers({ ...input, runs, gateway: llm, handlers }),
     async start() {
       // the index's embedders hear that the hub AI now has a system's provider (they wait for it before embedding)
@@ -191,6 +195,8 @@ export function createExecution(input: ExecutionInput): ExecutionModule {
       stops.push(watchProviders(() => {
         void reload().catch((error: unknown) => { input.log.error('providers.reload-failed', { error: messageOf(error) }); });
       }));
+      // rows queued before tags (a 0.9.0 data folder) get theirs, and their priority, before any is leased
+      await queues.upgrade().catch((error: unknown) => { input.log.warn('queues.upgrade-failed', { error: messageOf(error) }); });
       queues.start();
       stops.push(runs.onSettled((run) => {
         void input.metrics.settled(run).catch((error: unknown) => { input.log.error('fn.metrics.failed', { run: run.id, fn: run.fn, error: messageOf(error) }); });

@@ -12,6 +12,7 @@ import { createWork, defineBatchWork, memoryQueue, priorityDoer } from '@ayepi/w
 import type { EmbedInput, EmbedTask, QualifiedName } from '@fnloom/core';
 import { messageOf } from '../catalog/scope.ts';
 import type { Embedders } from './index.ts';
+import { systemTags } from '../execution/queue-tags.ts';
 
 /** Who waits for an embedding: a person or agent now, or the index catching up. */
 export type EmbedLane = 'interactive' | 'background';
@@ -86,6 +87,8 @@ export class EmbedBatcher {
     this.#lanes = { interactive, background } as const;
     this.#work = createWork({
       work: [interactive, background] as const,
+      // in this process only (each lane its own memory queue and doer), tagged like the hub's shared queues
+      tags: systemTags,
       pollInterval: options.poll,
       logWith: (add, inner) => log.logWith(add, inner),
       onError: (error, phase) => { log.warn('index.embed.engine', { phase, error: messageOf(error) }); },

@@ -163,7 +163,7 @@ declare module '*.vue' {
     "./client": "./client/index.ts"
   },
   "dependencies": {
-    "@ayepi/env": "^0.7.0",
+    "@ayepi/env": "^0.8.0",
     "@fnloom/core": "*",
     "@fnloom/sdk": "*",
     "vue": "^3.5.22",

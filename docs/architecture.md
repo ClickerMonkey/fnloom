@@ -316,6 +316,21 @@ the only process on its data:
   listener is attached before the hub starts, so a hold sent during start applies before any work.
 - **Scheduled jobs** (`jobs/index.ts`) are `@ayepi/work` schedules on the job queue's ports: one firing per occurrence
   across hubs, keyed, with named leases (`NamedLeases`) so one job never runs on two hubs at once.
+- **Queue priority and tags** (`execution/queues.ts`, `execution/queue-tags.ts`, `@ayepi/work` 0.8): each queued run and
+  model call is pushed with its run's priority rank (urgent 3, interactive 2, normal 1, background 0), so every hub on
+  the queue leases chat work before background work; the doers order what a hub holds by the same rank. Priority is
+  strict and nothing ages it: chat work is bounded by people (one turn at a time per chat, one queued model call per
+  agent), and runs lease without a cap, so background work waits only while chat work is visible. Every item carries
+  `type:<work>`; a run's work also `run:`, `root:`, `session:`, `actor:` (ids only) and `cancellable` when the run may
+  be cancelled; a job firing `job:<name>`. Cancelling or stopping a run cancels its queued work by its `run:` tag on
+  every hub (and its job by id, which also reaches one just leased); its calls are cancelled one by one as before, each
+  settling its run and answering its waiters. Deleting a chat first cancels its cancellable queued work by
+  `session:` tag (`runs.cancelSessionWork`), then cancels each run. Always `WorkSystem.cancelQueued`, never the queue's
+  raw `remove`, which would leave waiters hanging. `execution.queueView` (`QueueView`) counts the queue by type, run
+  and chat and lists what is queued or leased, marking this hub's leased items (`here`, by `Run.host`); it also has
+  tag holds for a later admin "pause this kind of work" control. Tag holds are cluster-wide: an update's handover
+  holds one hub (above), never a tag. Items queued before tags (a 0.9.0 data folder, or a 0.9.0 hub beside this one
+  until it stops) get their tags and priority from their envelopes at start (`adoptUntagged`, `classifyEnvelope`).
 - **Live events** (`bus/relay.ts`): the events browsers hear (`crossHubEvents()`) are batched onto the store's bus
   channel (`AyepiPorts.bus`) and arrive on the other hubs' remote bus, which only the browser relay and run waits hear:
   nothing acts twice on another hub's work. Streamed text is joined per message in each batch. While a hub is alone

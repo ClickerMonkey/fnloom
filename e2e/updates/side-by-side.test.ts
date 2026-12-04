@@ -7,6 +7,9 @@
  * - each queued run is taken and run once, whichever hub queued it;
  * - live events cross: a window on one hub sees runs the other hub ran;
  * - a hub asked to hold (over IPC, as the launcher will) stops taking work: its runs and job firings go to the other;
+ * - chat work leases first: a chat run queued through one hub after a backlog of background runs starts before the
+ *   backlog on the other hub (queue priority), and every queued item carries its tags;
+ * - deleting a chat on one hub cancels its runs queued through the other: each settles cancelled, none is left queued;
  * - beside a hub from before hosts (0.8.2: its runs carry no boot and it never says it is alive), a new hub started in
  *   standby runs none of the old hub's work, not even at its start, until it is activated once the old one has stopped.
  *
@@ -206,6 +209,81 @@ describe('two hubs on one data folder', { timeout: 180_000 }, () => {
     console.info('side-by-side: hub a holding', { runs: countBy(ran.map((entry) => (entry.pid === a.pid ? 'a' : 'b'))) });
     expect(await intake(a, 'resume')).toBe(false);
     watch.stop();
+  });
+});
+
+describe('queue priority and tags across two hubs', { timeout: 180_000 }, () => {
+  /** The tags of the queued items of the shared data, read from the file. */
+  function queuedTags(): string[][] {
+    const db = new Database(join(data, 'hub.sqlite'), { readonly: true });
+    try {
+      const rows = z.array(z.object({ tags: z.string().nullable() })).parse(db.prepare("select tags from ayepi_queue where name = 'default'").all());
+      return rows.map((row) => z.array(z.string()).parse(JSON.parse(row.tags ?? '[]')));
+    } finally {
+      db.close();
+    }
+  }
+
+  /** The status of each run, read from the file. */
+  function statuses(runs: readonly RunId[]): string[] {
+    const db = new Database(join(data, 'hub.sqlite'), { readonly: true });
+    try {
+      const rows = z.array(z.object({ _key: z.string(), status: z.string() })).parse(db.prepare(`select _key, status from runs where _key in (${runs.map(() => '?').join(', ')})`).all(...runs));
+      return runs.map((run) => rows.find((row) => row._key === run)?.status ?? 'missing');
+    } finally {
+      db.close();
+    }
+  }
+
+  it('start a chat run queued after a backlog of background runs first, on the other hub', async () => {
+    expect(await intake(a, 'hold')).toBe(true);
+    expect(await intake(b, 'hold')).toBe(true);
+    try {
+      // a backlog of background work, queued through hub b, then one chat run after it
+      const background = await onB.hub.call('createSession', { title: 'background backlog' });
+      await onB.hub.call('updateSession', { session: background.id, priority: 'background' });
+      const backlog: RunId[] = [];
+      for (let i = 0; i < 12; i += 1) backlog.push((await onB.hub.call('invoke', { session: background.id, fn: SLOW, args: { ms: 300 }, client: clientInfo() }, { transport: 'http' })).run);
+      const chat = await onB.hub.call('createSession', { title: 'chat' });
+      const run = (await onB.hub.call('invoke', { session: chat.id, fn: SLOW, args: { ms: 300 }, client: clientInfo() }, { transport: 'http' })).run;
+      await waitFor('all thirteen queued', async () => (queuedTags().filter((tags) => tags.includes('type:run')).length >= 13 ? true : undefined), { timeout: 30_000, every: 200 });
+      // every item carries its type, run, root, chat and person
+      const chatTags = queuedTags().find((tags) => tags.includes(`run:${run}`));
+      expect(chatTags).toEqual(expect.arrayContaining(['type:run', `run:${run}`, `session:${chat.id}`, 'cancellable']));
+      expect(chatTags?.some((tag) => tag.startsWith('actor:'))).toBe(true);
+      expect(chatTags?.some((tag) => tag.startsWith('root:'))).toBe(true);
+      // hub a takes the work: the chat run starts before the backlog (in its first wave of 8 slots, not after them)
+      expect(await intake(a, 'resume')).toBe(false);
+      const ours = new Set<string>([...backlog, run]);
+      await waitFor('every slow run ending', async () => (traces('slow.log').filter((entry) => ours.has(entry.run) && entry.phase === 'end').length >= 13 ? true : undefined), { timeout: 90_000, every: 200 });
+      const starts = traces('slow.log').filter((entry) => ours.has(entry.run) && entry.phase === 'start');
+      expect(starts.every((entry) => entry.pid === a.pid)).toBe(true);
+      const at = starts.findIndex((entry) => entry.run === run);
+      console.info('side-by-side: chat run start position among 13', at);
+      expect(at).toBeGreaterThanOrEqual(0);
+      expect(at).toBeLessThan(8);
+    } finally {
+      await intake(a, 'resume');
+      await intake(b, 'resume');
+    }
+  });
+
+  it('delete a chat on one hub, cancelling its runs queued through the other: each settles cancelled', async () => {
+    expect(await intake(a, 'hold')).toBe(true);
+    expect(await intake(b, 'hold')).toBe(true);
+    try {
+      const session = await onA.hub.call('createSession', { title: 'to delete' });
+      const runs: RunId[] = [];
+      for (let i = 0; i < 3; i += 1) runs.push((await onA.hub.call('invoke', { session: session.id, fn: SLOW, args: { ms: 100 }, client: clientInfo() }, { transport: 'http' })).run);
+      await waitFor('the three queued', async () => (queuedTags().filter((tags) => tags.includes(`session:${session.id}`)).length === 3 ? true : undefined), { timeout: 30_000, every: 200 });
+      expect(await onB.hub.call('deleteSession', { session: session.id })).toEqual({ deleted: true });
+      expect(queuedTags().filter((tags) => tags.includes(`session:${session.id}`))).toEqual([]);
+      expect(statuses(runs)).toEqual(['cancelled', 'cancelled', 'cancelled']);
+      expect(traces('slow.log').filter((entry) => runs.some((run) => run === entry.run))).toEqual([]);
+    } finally {
+      await intake(a, 'resume');
+      await intake(b, 'resume');
+    }
   });
 });
 

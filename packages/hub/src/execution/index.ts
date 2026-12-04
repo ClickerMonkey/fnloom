@@ -86,6 +86,11 @@ export interface RunService {
   settle(run: RunId, outcome: OutcomeWire): Promise<void>;
   get(run: RunId): Promise<Run | undefined>;
   cancel(run: RunId, by: ActorId): Promise<{ accepted: boolean; reason?: string }>;
+  /**
+   * Take a chat's queued work that may be cancelled off the queue on every hub (the chat is being deleted); its runs
+   * are still cancelled one by one with `cancel`, which settles each. Resolves to how many queued items it cancelled.
+   */
+  cancelSessionWork(session: SessionId): Promise<number>;
   pause(run: RunId, by: ActorId): Promise<{ accepted: boolean; reason?: string }>;
   resume(run: RunId, by: ActorId): Promise<void>;
   /** Stop the caller waiting: the run goes on and reports back when it finishes. */

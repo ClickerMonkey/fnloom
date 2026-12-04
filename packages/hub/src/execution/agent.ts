@@ -40,6 +40,7 @@ import { AGENT_KIND, type AgentKind, type AgentLoop, type RunInput } from './ind
 import type { ModelResolver } from './models.ts';
 import type { ControlAnswer, Conversation, ExecutionDeps, ExecutionJob, LlmEngine, RunExecutor } from './ports.ts';
 import { transientDelay, type ExecutionQueues } from './queues.ts';
+import { runTags } from './queue-tags.ts';
 import { DECLINED_CODE, PROPOSED_KEY, selfCallsOf, settledOf, type HubRunService } from './runs.ts';
 import { LlmCallScope, type HubCallContext, type HubCallMetadata } from './scope.ts';
 import { stepWaits } from './claims.ts';
@@ -220,7 +221,7 @@ export class RunConversation implements Conversation {
 /** What the agent loop uses. */
 export interface AgentLoopDeps extends ExecutionDeps {
   readonly runs: Pick<HubRunService, 'start' | 'get' | 'wait' | 'settle' | 'background' | 'cancel' | 'info' | 'reopen' | 'onSettled'> & Partial<Pick<HubRunService, 'progress' | 'stream'>>;
-  readonly queues: Pick<ExecutionQueues, 'enqueueLlm' | 'cancel'>;
+  readonly queues: Pick<ExecutionQueues, 'enqueueLlm' | 'cancelRun'>;
   readonly llm: Pick<LlmEngine, 'streamer'> & Partial<Pick<LlmEngine, 'models'>>;
   readonly models: Pick<ModelResolver, 'resolve'>;
   /** How a chat message reads to the LLM (mentions, extras and hooks as tagged blocks). */
@@ -756,8 +757,8 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
     const run = await this.#deps.runs.get(id);
     if (run === undefined || isSettled(run.status)) return;
     this.#iterating.get(id)?.abort('interrupted');
-    const job = this.#jobs.get(id);
-    if (job !== undefined) await this.#deps.queues.cancel(job, 'interrupted');
+    // its next model call, whichever hub queued it
+    await this.#deps.queues.cancelRun(id, 'interrupted', this.#jobs.get(id));
     this.#jobs.delete(id);
     const state = stateOf(run);
     await this.#backgroundCalls(state);
@@ -832,8 +833,8 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
 
   async #control(run: Run, action: RunControlAction): Promise<ControlAnswer> {
     this.#iterating.get(run.id)?.abort(action);
-    const job = this.#jobs.get(run.id);
-    if (job !== undefined) await this.#deps.queues.cancel(job, action);
+    // its next model call, whichever hub queued it (its calls are cancelled one by one below, each clearing its own)
+    await this.#deps.queues.cancelRun(run.id, action, this.#jobs.get(run.id));
     this.#jobs.delete(run.id);
     // Read after stopping: the iteration saves its state as it goes, so the run handed in may be behind.
     const state = stateOf((await this.#deps.runs.get(run.id)) ?? run);
@@ -876,8 +877,7 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
 
   async #stop(run: Run, error: FnError): Promise<void> {
     this.#iterating.get(run.id)?.abort('timeout');
-    const job = this.#jobs.get(run.id);
-    if (job !== undefined) await this.#deps.queues.cancel(job, 'timeout');
+    await this.#deps.queues.cancelRun(run.id, 'timeout', this.#jobs.get(run.id));
     this.#jobs.delete(run.id);
     const state = stateOf((await this.#deps.runs.get(run.id)) ?? run);
     await this.#skipHeld(run.id);
@@ -972,7 +972,7 @@ export class HubAgentLoop implements AgentLoop, RunExecutor {
     if (this.#stopping.has(run.id)) return;
     this.#jobs.set(run.id, this.#deps.queues.enqueueLlm({
       run: run.id, turn: run.turn, iteration, priority: run.priority, ...(run.session === undefined ? {} : { session: run.session }),
-    }));
+    }, { tags: runTags(run) }));
   }
 
   /**

@@ -477,7 +477,7 @@ export async function executionRig(options: {
     });
   };
 
-  return { get module(): ExecutionModule { return module; }, restart, store, bus, log, records, time, catalog, provider, chat, presence, configs, approverSets, connect, session, turn, hub, calls, metrics };
+  return { get module(): ExecutionModule { return module; }, restart, store, bus, log, records, time, catalog, provider, chat, presence, configs, approverSets, connect, session, turn, hub, calls, metrics, work };
 }
 
 export type ExecutionRig = Awaited<ReturnType<typeof executionRig>>;

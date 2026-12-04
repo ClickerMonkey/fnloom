@@ -156,6 +156,11 @@ export interface HubQueue extends Queue {
   size(): Promise<number>;
   /** Items that ran out of retries, oldest first (default 100). */
   dead(limit?: number): Promise<SqliteDeadLetter[]>;
+  /**
+   * Bring items queued before tags up to date (their priority, and tags from `classify`); returns how many it
+   * classified. Absent on a backend that keeps no tags or has no items from before them.
+   */
+  adoptUntagged?(classify: (body: string) => readonly string[]): Promise<number>;
 }
 
 /** The `@ayepi/work` key/value store on the hub's database, every operation a promise, with delete and increment. */
