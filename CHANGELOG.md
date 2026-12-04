@@ -3,6 +3,19 @@
 Every package (`fnloom`, `@fnloom/core`, `@fnloom/sdk`, `@fnloom/hub`, `@fnloom/web`) is released together with the
 same version.
 
+## Unreleased
+
+### Extensions
+
+- **Default models per person** (`HubExtension.modelDefaults`): when a person's chat or run has no model chosen, an
+  extension can name one for them (a group's default model) before the `chat` role decides.
+- **Rows in the hub's database** (`extensionRows`): one table extensions share for their own records, keyed by
+  extension, collection and id, indexed by time, its fields as JSON that list reads filter and search.
+- The auditable events `auth.signed-in`, `auth.sign-in-refused` and `admin.action` carry the client's address
+  (`from`) when it is known.
+- `@fnloom/sdk` compiles from `node_modules` without js-yaml's types (its declaration is referenced from the file
+  that uses it).
+
 ## 0.8.0 (first public release)
 
 The source is public under Apache 2.0, and the SDK and the hub's contracts are on npm as their own packages.

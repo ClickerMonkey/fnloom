@@ -26,6 +26,7 @@ import { UserConnection } from '../connections.ts';
 import { ItemSwitch, RefusalRecord, SystemReviewRecord } from '../lifecycle.ts';
 import { FnExampleRecord, FnFactsRecord, FnLink, FnSignatureType, FnTypeUse, FnUse, FnVersionRecord, TypeVersionRecord } from '../fn-facts.ts';
 import { DataRecord, RecordVersion } from '../data.ts';
+import { ExtensionRow } from '../extension-rows.ts';
 import { ItemVersionRecord } from '../versions.ts';
 import { ResourceUri } from '../resources.ts';
 import { ExternalIdentity } from '../sign-in.ts';
@@ -165,6 +166,8 @@ export const HUB_TABLES = {
   contextChanges: byField(ContextChangeRecord, 'id'),
   // chat compaction: every compaction of a chat, kept whether it worked or not, undone or not
   compactions: byField(Compaction, 'id'),
+  // what extensions keep in the hub's database (`extension-rows.ts`): rows by extension, collection and id
+  extensionRows: byFields(ExtensionRow, 'extension', 'collection', 'id'),
 } as const;
 
 /** The table names. */

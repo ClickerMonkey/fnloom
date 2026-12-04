@@ -145,3 +145,4 @@ export * from './vault.ts';
 export * from './capabilities.ts';
 export * from './license.ts';
 export * from './updates.ts';
+export * from './extension-rows.ts';

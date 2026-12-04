@@ -1,3 +1,5 @@
+// eslint-disable-next-line @typescript-eslint/triple-slash-reference -- js-yaml ships no types: the reference keeps its declaration with this file for packages that compile it from node_modules
+/// <reference path="./js-yaml.d.ts" />
 /**
  * A system's context folder: markdown files under `context/`, each a YAML header (`ContextFileHeader`: any context
  * metadata, with a stable `key` people never see) between `---` lines, then its content. `readContextFolder` reads and

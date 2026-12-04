@@ -298,15 +298,34 @@ recorded; after the records opened, it is recorded as failed with the reason. Af
 settled the call; one that throws is logged. Example: a policy that allows only some models for a group refuses in
 `before`; a redaction hook rewrites `call.request.messages`.
 
+### Default models per person (`modelDefaults`)
+
+`modelDefaults: [(context) => ({ name, choose({ actor }) })]` (`execution/model-defaults.ts`): when a person's chat or
+run has no model chosen (none on the chat, none on its agent fn), the hub asks each default in the order they were
+added, for the person it is for; the first that answers a `ModelChoice` (a model, a category or automatic selection)
+wins, and without one the `chat` role decides as before. A choice made on the chat or the agent fn always wins. A
+default that throws is logged (`model.default.failed`) and skipped. Example: a model policy's default model per
+group. A default only chooses; a model-call hook still decides whether the call may go out.
+
+### Rows in the hub's database (`extensionRows`)
+
+There is no point for an extension's own tables. Instead the hub has one table extensions share, `extensionRows`
+(core's `extension-rows.ts`): `{ extension, collection, id, at, data }`, keyed by extension, collection and id and
+indexed by extension, collection and time, with `data` a JSON object. Read and write it through `context.hub.store`
+like any table (`table('extensionRows')`, inside `store.tx` to commit with other changes), and list it with
+`store.lists.find` naming fields inside `data` by path (`{ column: 'data', path: '$.event' }`) to filter, sort and
+search in the database. Rows live in the hub's store, so they are in its backups and on the database every hub of a
+cluster shares (Postgres); keep to your extension's name in `extension`. Example: an audit log, one row per entry.
+
 ### Auditable events (`events`)
 
 `AUDIT_EVENTS` (`bus.ts`) is a stable list; names and fields only grow:
 
 | Event | When | Fields |
 |---|---|---|
-| `auth.signed-in` | a person signed in (a password, a provider, or making the first admin) | `user`, `method` (`password`, `external`), `device` |
-| `auth.sign-in-refused` | a sign-in was refused | `method`, `reason` |
-| `admin.action` | an admin-only web API call succeeded, in any slice | `by`, `endpoint`, `read` (it only read; `api/web/admin-actions.ts`) |
+| `auth.signed-in` | a person signed in (a password, a provider, or making the first admin) | `user`, `method` (`password`, `external`), `device`, `from` (the client's address, when known) |
+| `auth.sign-in-refused` | a sign-in was refused | `method`, `reason`, `from` |
+| `admin.action` | an admin-only web API call succeeded, in any slice | `by`, `endpoint`, `read` (it only read; `api/web/admin-actions.ts`), `from` |
 | `permission.changed` | who may see or do what changed | `by`, `change`: `sharing` (`target`, `owner`, `visibility`, `with`), `role` (`user`, `role`, `disabled`), `membership` (`group`, `user`, `member`) or `context-group` (`group`, `action`) |
 | `vault.used` | a Vault entry was used, refused, revealed or changed | `use` (its audit row, no value) |
 | `model.call` | a model call ended, or a hook refused it | `call` (absent when refused before its records), `modality`, `provider`, `model`, `status` (`done`, `failed`, `aborted`, `refused`), `cost`, `tokens`, `run`, `purpose`, `refused` |

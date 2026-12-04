@@ -110,6 +110,7 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   contextGroups: [['parent']],
   contextProposals: [['status', 'createdAt'], ['group', 'status']],
   contextChanges: [['name', 'number'], ['run']],
+  extensionRows: [['extension', 'collection', 'at']],
 };
 
 /** The columns of one table: field name → how it is stored. */
