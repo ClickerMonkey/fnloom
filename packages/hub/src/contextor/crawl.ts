@@ -12,7 +12,7 @@
  * outcome is the same as reading everything one after another.
  */
 import {
-  QualifiedName, crawlBatchSize, mapConcurrent, crawlInput, crawlQuestion, rankCrawlAnswers, yesProbability, type ContextChoice, type ContextCrawlArgs, type ContextRecord, type CrawledContext,
+  QualifiedName, crawlBatchSize, itemShare, mapConcurrent, crawlInput, crawlQuestion, rankCrawlAnswers, yesProbability, type ContextChoice, type ContextCrawlArgs, type ContextRecord, type CrawledContext,
   type CrawlSkip, type CrawlStopReason, type DecisionAnswer, type DecisionQuestion, type ModelCallId,
 } from '@fnloom/core';
 import type { Catalog } from '../catalog/index.ts';
@@ -158,7 +158,12 @@ class CrawlRun {
     const questions: Record<string, DecisionQuestion> = Object.fromEntries(links.map((link, index) => [
       questionKey(index), { type: 'predicate', instructions: crawlQuestion({ name: link.target.name, title: link.target.decl.title, description: link.target.decl.description }, link.choice.when) },
     ]));
-    const { model, guidance, site, signal } = this.#plan;
+    const { model, guidance, signal } = this.#plan;
+    // each link's question is its target's share of the call, by its characters, in the target's own group
+    const site: ModelSite = {
+      ...this.#plan.site, attribution: this.#plan.site.attribution ?? { op: 'crawl' },
+      shares: links.map((link, index) => itemShare(link.target, questions[questionKey(index)]?.instructions.length ?? 1, questionKey(index))),
+    };
     this.#decisions += links.length;
     const decided = await this.#deps.decider.ask({ input: crawlInput(guidance), questions, model: { ...model, maxQuestions: crawlBatchSize(model.maxQuestions) }, site, signal });
     this.#calls.push(...decided.calls);

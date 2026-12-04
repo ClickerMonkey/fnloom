@@ -71,6 +71,29 @@ describe('the hub AI hooks', () => {
     }]);
   });
 
+  it('keep a call’s context attribution on its model call and ledger line, and write its shares and day', async () => {
+    const { hooks, store, scope } = await seeded();
+    const h = hooks();
+    const request: EmbeddingRequest = { texts: ['a', 'bcd'] };
+    // the hub's own work, split over two items in two groups
+    const work = { purpose: 'index', media: { modality: 'embed', request }, attribution: { op: 'embed' }, shares: [{ item: 'hub/a', group: 'shared', weight: 1 }, { item: 'hub/b', group: 'documents', weight: 3 }] } as const;
+    await h.before(work, request, { id: 'embed-1', provider: 'openai' }, 1);
+    const embedded: EmbeddingResponse = { embeddings: [{ embedding: [1], index: 0 }, { embedding: [2], index: 1 }], model: 'embed-1' };
+    await h.after(work, embedded, true, false, { text: { input: 4 } }, 0.4);
+    // a run's chat call (a crawl inside a chat), attributed to one group
+    const ctx = { call: scope, receipts: new CallReceipts(), attribution: { op: 'crawl', group: 'shared', actor: ALICE } } as const;
+    await h.before(ctx, hiRequest, { id: 'm1', provider: 'openrouter' }, 0.01);
+    await h.after(ctx, reply('hello', 'm1'), true, false, { text: { input: 3, output: 2 } }, 0.2);
+    const calls = (await store.table('modelCalls').find({ limit: 5, order: [['startedAt', 'asc']] })).items;
+    expect(calls.map((call) => call.attribution?.op).sort()).toEqual(['crawl', 'embed']);
+    const lines = (await store.table('ledger').find({ limit: 5 })).items;
+    expect(lines.map((line) => line.attribution?.op).sort()).toEqual(['crawl', 'embed']);
+    const shares = (await store.table('modelCallShares').find({ limit: 10 })).items;
+    expect(shares.map((share) => [share.op, share.item, share.group, Number(share.cost.toFixed(3))]).sort()).toEqual([['crawl', '', 'shared', 0.2], ['embed', 'hub/a', 'shared', 0.1], ['embed', 'hub/b', 'documents', 0.3]]);
+    const days = (await store.table('contextSpendDaily').find({ limit: 10 })).items;
+    expect(days.map((day) => [day.op, day.group, day.calls]).sort()).toEqual([['crawl', 'shared', 1], ['embed', 'documents', 1], ['embed', 'shared', 1]]);
+  });
+
   it('name a call no one gave a purpose the hub’s', async () => {
     const { hooks, store } = await seeded();
     await hooks().before({}, emptyRequest, { id: 'm', provider: 'p' }, 1);

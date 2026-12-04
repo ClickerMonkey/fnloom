@@ -13,7 +13,7 @@
 import type {
   ConvertedVersion, EmbedderAbilities, EmbedImage, EmbedInput, EmbedTask, IndexSpace, FormKind, IndexedKind, IndexStatus, QualifiedName, ResourceLink, ResourceRoot, ResourceStat, ResourceUri, SearchHit, SectionDiff, SessionId, SystemName,
 } from '@fnloom/core';
-import type { SemanticOver, Suggestion } from '@fnloom/core';
+import type { AttributionShare, SemanticOver, Suggestion } from '@fnloom/core';
 import type { EmbedLane } from './batch.ts';
 
 /** An embed function: one vector per input (a text, or an image for one that embeds images), in order. */
@@ -27,7 +27,7 @@ export interface Embedder {
    * One vector per input, in order; `lane` says who waits (a search is interactive, indexing background), `task` what
    * the text is (a stored `document`, the default, or a search `query`: the model's prefix for it is put first).
    */
-  embed(inputs: readonly EmbedInput[], lane?: EmbedLane, task?: EmbedTask): Promise<number[][]>;
+  embed(inputs: readonly EmbedInput[], lane?: EmbedLane, task?: EmbedTask, shares?: ReadonlyArray<AttributionShare | undefined>): Promise<number[][]>;
   /** How many calls it runs at once (a pool's slots); one when absent. A caller may keep that many chunks going. */
   parallel?(): number;
 }

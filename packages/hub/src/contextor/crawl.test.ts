@@ -101,7 +101,12 @@ describe('crawling context by decision', () => {
       ['Load fs/kinds (kinds) when: the task declares a kind?', 'Load fs/tables (tables) when: the task makes tables?'],
       ['Load fs/kinds.examples (kinds.examples) when: the kind needs examples?'],
     ]);
-    expect(decide.calls.every((call) => call.input === 'Guidance: Declare a new kind.' && call.site === SITE)).toBe(true);
+    expect(decide.calls.every((call) => call.input === 'Guidance: Declare a new kind.')).toBe(true);
+    // each call on the crawl's site, its cost split over the links it asked about (`core/context-costs.ts`)
+    expect(decide.calls.map((call) => ({ ...call.site, shares: call.site.shares?.map((share) => [share.item, share.question]) }))).toEqual([
+      { ...SITE, attribution: { op: 'crawl' }, shares: [['fs/kinds', 'link0'], ['fs/tables', 'link1']] },
+      { ...SITE, attribution: { op: 'crawl' }, shares: [['fs/kinds.examples', 'link0']] },
+    ]);
   });
 
   it('asks a level\'s questions in calls of at most the model\'s maxQuestions, and never more than 256 in one call', async () => {

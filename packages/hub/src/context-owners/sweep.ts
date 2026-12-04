@@ -34,6 +34,7 @@ import {
   contextFit, crawlBatchSize, DEFAULT_CONTEXT_MIN_CHARS, defaultGroup, joinThinPieces, groupLineage, lastModifiedOf, levelReaches, liveStatus, QualifiedName, SWEEP_DEFAULT_COMPARISONS, SWEEP_FINDINGS, yesProbability,
   type ContextGroupId, type ContextGroupRecord, type ContextProposalRecord, type ContextRecord, type ContextSweepArgs, type DecisionQuestion, type LlmMessage, type ResolvedRole,
   type RoleModel, type SweepComparison, type SweepFinding, type SweepOptions, type SweepSummary,
+  itemAttribution, itemShare,
 } from '@fnloom/core';
 import type { LlmGateway } from '../execution/index.ts';
 import type { Search } from '../index/index.ts';
@@ -240,7 +241,7 @@ export class ContextSweeper {
       if (Object.keys(questions).length === 0) continue;
       summary.compared += pairs.length;
       const decided = await this.#deps.decider().ask({
-        input: sweepInput(record), questions, model: { ...model, maxQuestions: crawlBatchSize(model.maxQuestions) }, site: { purpose: SWEEP_PURPOSE }, signal,
+        input: sweepInput(record), questions, model: { ...model, maxQuestions: crawlBatchSize(model.maxQuestions) }, site: { purpose: SWEEP_PURPOSE, attribution: itemAttribution(record, 'sweep-check', { actor: asker.actor }) }, signal,
       });
       summary.cost += decided.cost;
       const yes = (key: string): number => yesProbability(decided.answers[key]);
@@ -416,7 +417,8 @@ export class ContextSweeper {
     if (model === undefined) return undefined;
     const messages: LlmMessage[] = [{ role: 'system', content: MERGE_INSTRUCTIONS }, { role: 'user', content: mergePrompt(older, newer) }];
     try {
-      const answer = await this.#deps.llm().chat({ request: { messages }, model: { model: model.model }, provider: model.provider }, { purpose: SWEEP_PURPOSE }, signal);
+      const site = { purpose: SWEEP_PURPOSE, attribution: itemAttribution(newer, 'sweep-write'), shares: [itemShare(older, older.decl.content?.length ?? 1), itemShare(newer, newer.decl.content?.length ?? 1)] };
+      const answer = await this.#deps.llm().chat({ request: { messages }, model: { model: model.model }, provider: model.provider }, site, signal);
       summary.cost += answer.cost;
       const text = answer.value.trim();
       return text === '' ? undefined : text;

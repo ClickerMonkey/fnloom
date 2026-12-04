@@ -12,7 +12,14 @@ import { DecisionLimitError, type DecisionAnswer, type DecisionQuestion, type De
 import { DEFAULT_DECIDE_THRESHOLD, mapConcurrent, type ModelCallId, type RoleModel } from '@fnloom/core';
 import { decisionInputFromWire } from '@fnloom/sdk/server';
 import type { LlmGateway } from '../execution/index.ts';
-import type { DecidedAnswers, Decider, DecisionModel, ModelRoles } from './index.ts';
+import type { DecidedAnswers, Decider, DecisionModel, ModelRoles, ModelSite } from './index.ts';
+
+/** A batch's site: the call's own shares only (those naming one of its questions, and those naming none). */
+export function batchSite(site: ModelSite, questions: readonly string[]): ModelSite {
+  if (site.shares === undefined) return site;
+  const asked = new Set(questions);
+  return { ...site, shares: site.shares.filter((share) => share.question === undefined || asked.has(share.question)) };
+}
 
 /** What a batch of questions stays within: a model's caps (an absent cap is none). */
 export type DecisionLimits = Pick<DecisionModel, 'maxQuestions' | 'maxRequestBytes'>;
@@ -123,13 +130,13 @@ export class HubDecider implements Decider {
     const limits = { input: wanted, model: model.model, ...(model.maxQuestions === undefined ? {} : { maxQuestions: model.maxQuestions }), ...(model.maxRequestBytes === undefined ? {} : { maxRequestBytes: model.maxRequestBytes }) };
     // each call's record and cost by its batch, so the calls are listed in batch order however they finish
     // a batch's slot is empty until it answers (and stays empty when it fails)
-    const made: Array<{ readonly call: ModelCallId; readonly cost: number } | undefined> = [];
+    const made: Array<{ readonly call: ModelCallId; readonly cost: number; readonly questions: readonly string[] } | undefined> = [];
     const { answers } = await decideInBatches(questions, limits, async (batch, index) => {
-      const out = await this.#deps.llm.decide({ input: wanted, questions: batch, metadata }, site, signal);
-      made[index] = { call: out.call, cost: out.cost };
+      const out = await this.#deps.llm.decide({ input: wanted, questions: batch, metadata }, batchSite(site, Object.keys(batch)), signal);
+      made[index] = { call: out.call, cost: out.cost, questions: Object.keys(batch) };
       return out.value;
     }, this.#deps.parallel);
     const each = made.filter((one) => one !== undefined);
-    return { answers, calls: each.map((one) => one.call), cost: each.reduce((sum, one) => sum + one.cost, 0) };
+    return { answers, calls: each.map((one) => one.call), cost: each.reduce((sum, one) => sum + one.cost, 0), byCall: each };
   }
 }

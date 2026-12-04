@@ -32,7 +32,7 @@
 import type { EmbeddingInput } from '@aeye/ai';
 import type { Logger } from '@ayepi/log';
 import {
-  EMBEDDING_CAPABILITIES, IMAGE_EMBEDDING_DEFAULT, isEmbedImage, qualify, resolveImageSpace, type EmbedderAbilities, type EmbedderChoice, type EmbedderLeftOut,
+  EMBEDDING_CAPABILITIES, IMAGE_EMBEDDING_DEFAULT, type AttributionShare, isEmbedImage, qualify, resolveImageSpace, type EmbedderAbilities, type EmbedderChoice, type EmbedderLeftOut,
   type EmbedderOption, type EmbedInput, type EmbedPrefixes, type EmbedTask, type ImageEmbedderOption, type ImageEmbedding, type ImageSpaceCandidate,
   type ImageSpaceState, type IndexSpace, type PoolStatus, type ProviderModelDecl, type QualifiedName, type SystemName, ProviderKind,
 } from '@fnloom/core';
@@ -149,7 +149,7 @@ function providerMember(name: QualifiedName, source: MemberSource, model: Embedd
     maxBatch: model.maxBatch ?? settings.batch,
     concurrency: model.concurrency ?? settings.concurrency,
     ...(model.maxBatchTokens === undefined ? {} : { maxBatchTokens: model.maxBatchTokens }),
-    async embed(inputs, lane, task) {
+    async embed(inputs, lane, task, shares) {
       const hub = ai();
       if (hub === undefined) { throw new Error(`${name}: the hub's AI is not ready`); }
       const chunk = inputs.map((input): EmbeddingInput => {
@@ -157,7 +157,10 @@ function providerMember(name: QualifiedName, source: MemberSource, model: Embedd
         return input.mimeType === undefined ? { image: input.image } : { image: input.image, mimeType: input.mimeType };
       });
       const call = { inputs: chunk, metadata, ...(source.byTask ? { task } : {}) };
-      const { value: vectors } = await hub.embed(call, { purpose: task === 'query' ? 'search' : 'index' }, new AbortController().signal, lane).catch((error: unknown) => {
+      // inputs that are context items make the call context spend, each item its share (`core/context-costs.ts`)
+      const items = (shares ?? []).filter((share): share is AttributionShare => share !== undefined);
+      const site = { purpose: task === 'query' ? 'search' : 'index', ...(items.length === 0 ? {} : { attribution: { op: 'embed' as const }, shares: items }) };
+      const { value: vectors } = await hub.embed(call, site, new AbortController().signal, lane).catch((error: unknown) => {
         // over budget: indexing pauses for the budget's wait (or the pool's longest backoff) and goes on; a search uses words
         const refused = causeOf(error, BudgetRefused);
         throw refused === undefined ? error : new PoolPause(refused.message, refused.wait ?? settings.backoff.most);
@@ -225,8 +228,8 @@ export class PooledEmbedder implements Embedder {
    * Embed texts (with the task's prefix, cut to `maxInput`) and images, spread over the instances in batches: each
    * batch a `ModelCall` of its instance's provider, at the lane's priority.
    */
-  embed(inputs: readonly EmbedInput[], lane: EmbedLane = 'background', task: EmbedTask = 'document'): Promise<number[][]> {
-    return this.pool.embed(inputs, { lane, task });
+  embed(inputs: readonly EmbedInput[], lane: EmbedLane = 'background', task: EmbedTask = 'document', shares?: ReadonlyArray<AttributionShare | undefined>): Promise<number[][]> {
+    return this.pool.embed(inputs, { lane, task, ...(shares === undefined ? {} : { shares }) });
   }
 }
 

@@ -15,10 +15,11 @@ export type NameOf = (actor: ActorId) => string;
 /** Every level's name. */
 export const LEVEL_NAME = {
   hub: 'Hub', work: 'Hub work', group: 'Group', user: 'Person', session: 'Chat', turn: 'Message', system: 'System', fn: 'Fn', model: 'Model',
+  contextGroup: 'Context group', source: 'Context source',
 } as const satisfies Record<LimitLevel, string>;
 
 /** The levels a budget may be set at, offered in this order (a single message's budget is set on the message itself). */
-export const BUDGET_LEVELS = ['hub', 'work', 'group', 'user', 'session', 'system', 'fn', 'model'] as const satisfies readonly LimitLevel[];
+export const BUDGET_LEVELS = ['hub', 'work', 'group', 'user', 'session', 'system', 'fn', 'model', 'contextGroup', 'source'] as const satisfies readonly LimitLevel[];
 
 /** The levels a priority rule may live at, broad to specific. */
 export const PRIORITY_LEVELS = ['hub', 'group', 'user', 'session', 'turn'] as const satisfies readonly PriorityLevel[];
@@ -38,6 +39,8 @@ export function scopeText(scope: LimitScope, nameOf: NameOf): string {
     case 'system': return `${LEVEL_NAME.system}: ${scope.system}`;
     case 'fn': return `${LEVEL_NAME.fn}: ${fnLabel(scope.fn)}`;
     case 'model': return `${LEVEL_NAME.model}: ${scope.model}`;
+    case 'contextGroup': return `${LEVEL_NAME.contextGroup}: ${scope.group}`;
+    case 'source': return `${LEVEL_NAME.source}: ${scope.source}`;
   }
 }
 

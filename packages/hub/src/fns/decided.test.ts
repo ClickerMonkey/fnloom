@@ -89,7 +89,7 @@ describe('search decisions', () => {
     const page = await w.search.filter(PAGE, { text: 'search the web' }, { latest: 'Find me sources' });
     expect(page.items.map((h) => h.name)).toEqual(['web/search', 'web/guide', 'web/fetch_raw']);
     expect(page.filtered).toEqual([{ item: 'context', by: 'llm', dropped: [{ name: 'fs/authoring', note: 'about writing systems' }], calls: ['mdl_1'] }]);
-    expect(w.llm.sites).toEqual([{ purpose: 'context-search' }]);
+    expect(w.llm.sites).toEqual([{ purpose: 'context-search', attribution: { op: 'search-judge' }, shares: [] }]);
     const prompt = JSON.stringify(w.llm.asked[0]?.request.messages);
     expect(prompt).toContain('Search: search the web');
     expect(prompt).toContain('Latest user message: Find me sources');
