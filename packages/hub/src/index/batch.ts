@@ -9,7 +9,7 @@
  */
 import type { Logger } from '@ayepi/log';
 import { createWork, defineBatchWork, memoryQueue, priorityDoer } from '@ayepi/work';
-import type { EmbedInput, EmbedTask, QualifiedName } from '@fnloom/core';
+import type { AttributionShare, EmbedInput, EmbedTask, QualifiedName } from '@fnloom/core';
 import { messageOf } from '../catalog/scope.ts';
 import type { Embedders } from './index.ts';
 import { systemTags } from '../execution/queue-tags.ts';
@@ -23,6 +23,8 @@ interface EmbedItem {
   readonly input: EmbedInput;
   /** What the text is: a stored document or a search query (the model's prefix for it is put first). */
   readonly task: EmbedTask;
+  /** The context item it embeds, for the call's cost (`core/context-costs.ts`). */
+  readonly share?: AttributionShare | undefined;
 }
 
 /** How the batches are made and run. */
@@ -55,7 +57,7 @@ ${item.task}`;
     await Promise.all([...groups.values()].map(async ({ name, task, indexes }) => {
       const embedder = embedders.get(name);
       if (embedder === undefined) { throw new Error(`the embedder ${name} is not connected`); }
-      const vectors = await embedder.embed(indexes.map((i) => items[i]?.input ?? ''), lane, task);
+      const vectors = await embedder.embed(indexes.map((i) => items[i]?.input ?? ''), lane, task, indexes.map((i) => items[i]?.share));
       indexes.forEach((at, i) => { out[at] = vectors[i] ?? []; });
     }));
     return out;
@@ -96,9 +98,9 @@ export class EmbedBatcher {
   }
 
   /** One vector per input, in order, from the named embedder, batched in the caller's lane, as documents unless `task` says. */
-  embed(embedder: QualifiedName, inputs: readonly EmbedInput[], lane: EmbedLane, task: EmbedTask = 'document'): Promise<number[][]> {
+  embed(embedder: QualifiedName, inputs: readonly EmbedInput[], lane: EmbedLane, task: EmbedTask = 'document', shares?: ReadonlyArray<AttributionShare | undefined>): Promise<number[][]> {
     const work = this.#lanes[lane];
-    return Promise.all(inputs.map((input) => this.#work.enqueue(work({ embedder, input, task })).result()));
+    return Promise.all(inputs.map((input, at) => this.#work.enqueue(work({ embedder, input, task, ...(shares?.[at] === undefined ? {} : { share: shares[at] }) })).result()));
   }
 
   /** Stop the batch queues. */

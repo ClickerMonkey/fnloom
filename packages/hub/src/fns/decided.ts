@@ -28,7 +28,7 @@
  */
 import type { Logger } from '@ayepi/log';
 import {
-  actionOf, fnOfModelNameByRule, mapConcurrent, messageOf, QualifiedName, SEARCH_DECISION_DEFAULT, SEARCH_DECISION_OPTIONS, SearchDecision, yesProbability, type ActorId, type DecisionQuestions, type FnSearchHit, type HitDecision,
+  actionOf, fnOfModelNameByRule, itemShare, type AttributionShare, mapConcurrent, messageOf, QualifiedName, SEARCH_DECISION_DEFAULT, SEARCH_DECISION_OPTIONS, SearchDecision, yesProbability, type ActorId, type DecisionQuestions, type FnSearchHit, type HitDecision,
   type FnSearchPage, type FnSearchQuery, type LlmMessage, type ModelCallId, type MessagePart, type RunId, type SearchDecisionsView, type SearchDecisionView,
   type SearchFiltered, type SearchItemKind, type SessionId, type Timestamp,
 } from '@fnloom/core';
@@ -36,7 +36,7 @@ import { a } from '@aeye/schema';
 import { plainText } from '../chat/turns.ts';
 import type { LlmGateway } from '../execution/index.ts';
 import { serving } from '../execution/serving.ts';
-import type { Decider, DecisionModel } from '../models/index.ts';
+import type { Decider, DecisionModel, SiteAttribution } from '../models/index.ts';
 import { pinnedModel } from '../models/pinned.ts';
 import { structuredAnswer } from '../models/structured.ts';
 import type { HubStore } from '../store/index.ts';
@@ -97,6 +97,9 @@ export function purposeText(purpose: SearchPurpose): string {
   const latest = purpose.latest?.trim() ?? '';
   return latest === '' ? `Search: ${purpose.text}` : `Search: ${purpose.text}\nLatest user message: ${latest}`;
 }
+
+/** Where a judging call is made: the search's purpose, its run, and for context hits their attribution. */
+type JudgeSite = { readonly purpose: string; readonly run?: RunId } & SiteAttribution;
 
 /** One yes/no question per hit, by position. */
 export function hitQuestions(hits: readonly FnSearchHit[]): DecisionQuestions {
@@ -194,7 +197,7 @@ export class SearchDecisions {
   /** One item kind's hits judged: the kept ones (none when the model failed, so all stay) and the record. */
   async #judge(item: SearchItemKind, setting: Judging, purpose: SearchPurpose, hits: readonly FnSearchHit[], run: RunId | undefined): Promise<{ kept?: ReadonlyMap<FnSearchHit, HitDecision>; filtered: SearchFiltered }> {
     const calls: ModelCallId[] = [];
-    const site = { purpose: SEARCH_DECISION_PURPOSES[item], ...(run === undefined ? {} : { run }) };
+    const site = { purpose: SEARCH_DECISION_PURPOSES[item], ...(run === undefined ? {} : { run }), ...(item === 'context' ? await this.#attributed(hits) : {}) };
     const signal = AbortSignal.timeout(this.#deps.tuning.FNLOOM_SEARCH_DECISION_TIMEOUT);
     const withCalls = (): Pick<SearchFiltered, 'calls'> => (calls.length === 0 ? {} : { calls: [...calls] });
     try {
@@ -214,8 +217,18 @@ export class SearchDecisions {
     }
   }
 
+  /** Judging context hits is context spend: one share per hit, weighed by its question, in each hit's own group. */
+  async #attributed(hits: readonly FnSearchHit[]): Promise<{ attribution: { op: 'search-judge' }; shares: AttributionShare[] }> {
+    const records = await mapConcurrent(hits, (hit) => this.#deps.store().table('context').get(hit.name));
+    const shares = records.flatMap((record, i) => {
+      const hit = hits[i];
+      return record === undefined || hit === undefined ? [] : [itemShare(record, hit.name.length + hit.description.length, questionKey(i))];
+    });
+    return { attribution: { op: 'search-judge' }, shares };
+  }
+
   /** The decision model's verdicts: one yes/no question per hit, kept at or over the decide role's threshold. */
-  async #byDecision(setting: Extract<SearchDecision, { by: 'decision' }>, purpose: SearchPurpose, hits: readonly FnSearchHit[], site: { purpose: string; run?: RunId }, signal: AbortSignal, calls: ModelCallId[]): Promise<Judged> {
+  async #byDecision(setting: Extract<SearchDecision, { by: 'decision' }>, purpose: SearchPurpose, hits: readonly FnSearchHit[], site: JudgeSite, signal: AbortSignal, calls: ModelCallId[]): Promise<Judged> {
     const model = await this.#decisionModel(setting.model);
     const decided = await this.#deps.decider().ask({ input: purposeText(purpose), questions: hitQuestions(hits), model, site, signal });
     calls.push(...decided.calls);
@@ -229,7 +242,7 @@ export class SearchDecisions {
   }
 
   /** The LLM's picks among the hits, as JSON with its reasons. */
-  async #byLlm(setting: Extract<SearchDecision, { by: 'llm' }>, purpose: SearchPurpose, hits: readonly FnSearchHit[], site: { purpose: string; run?: RunId }, signal: AbortSignal, calls: ModelCallId[]): Promise<Judged> {
+  async #byLlm(setting: Extract<SearchDecision, { by: 'llm' }>, purpose: SearchPurpose, hits: readonly FnSearchHit[], site: JudgeSite, signal: AbortSignal, calls: ModelCallId[]): Promise<Judged> {
     const answer = await this.#deps.llm().chat(
       { request: { messages: filterPrompt(purpose, hits), temperature: 0, responseFormat: FilterAnswer.responseFormat }, ...(await pinnedModel(this.#deps.store(), setting.model)), priority: 'interactive' },
       site, signal,

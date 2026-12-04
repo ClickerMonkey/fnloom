@@ -111,6 +111,10 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   contextProposals: [['status', 'createdAt'], ['group', 'status']],
   contextChanges: [['name', 'number'], ['run']],
   extensionRows: [['extension', 'collection', 'at']],
+  // context costs: shares by group, source, owner, item and person over time, a line's shares, a receipt's; the rollup by day
+  modelCallShares: [['at'], ['group', 'at'], ['source', 'at'], ['owner', 'at'], ['item', 'at'], ['actor', 'at'], ['ledger'], ['call'], ['receipt']],
+  contextSpendDaily: [['day'], ['group', 'day'], ['source', 'day'], ['owner', 'day']],
+  contextReceipts: [['group', 'startedAt'], ['source', 'startedAt'], ['startedAt']],
 };
 
 /** The columns of one table: field name → how it is stored. */

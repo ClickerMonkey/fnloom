@@ -30,6 +30,10 @@ export const tag = {
   session: (session: string): string => `session:${session}`,
   actor: (actor: string): string => `actor:${actor}`,
   job: (name: string): string => `job:${name}`,
+  /** Context work (`core/context-costs.ts`): its group, its source and its kind, so a source's queued work is listed and cancelled by tag. */
+  group: (group: string): string => `group:${group}`,
+  source: (source: string): string => `source:${source}`,
+  op: (op: string): string => `op:${op}`,
   cancellable: 'cancellable',
 } as const;
 

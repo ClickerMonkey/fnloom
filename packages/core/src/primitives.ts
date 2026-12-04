@@ -70,6 +70,8 @@ export const ID_PREFIXES = {
   contextChange: 'cch',
   /** A chat's compaction (`records/compaction.ts`). */
   compaction: 'cmp',
+  /** One import or sync of context, with what it cost (`context-costs.ts`). */
+  contextReceipt: 'crc',
 } as const;
 
 /** The kinds of id. */

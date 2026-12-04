@@ -299,7 +299,7 @@ export function registerHubFns(fns: HubFns, deps: HubFnDeps): void {
     const { asked, refused } = await askedContext(deps, asker, ctx, plan.context);
     const outcome = await new ContextCrawler({ catalog: deps.catalog(), decider: deps.decider(), usable: (record) => mayLoad(deps, asker, record) }).crawl({
       start: asked, guidance: plan.guidance, maxDepth: plan.maxDepth, maxDecisions: plan.maxDecisions, maxTokens: plan.maxTokens,
-      model, site: { purpose: CONTEXT_CRAWL_PURPOSE, run: ctx.request.run.id }, signal: ctx.signal,
+      model, site: { purpose: CONTEXT_CRAWL_PURPOSE, run: ctx.request.run.id, attribution: { op: 'crawl', actor: ctx.request.run.user.id } }, signal: ctx.signal,
     });
     // what it took loads as hub/ctx_load loads it, unless only its metadata was asked for
     const load = plan.metadataOnly ? undefined : await loadIntoSession(deps, asker, outcome.taken.map((item) => item.name));

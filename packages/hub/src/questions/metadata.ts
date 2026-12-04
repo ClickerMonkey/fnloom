@@ -9,7 +9,7 @@
  * never spelled out in the prompt.
  */
 import { a } from '@aeye/schema';
-import { CONTEXT_ASKERS, type ContextAskedBy, type ContextRecord, type LlmMessage, type ResolvedRole } from '@fnloom/core';
+import { CONTEXT_ASKERS, itemAttribution, type ContextAskedBy, type ContextRecord, type LlmMessage, type ResolvedRole } from '@fnloom/core';
 import type { LlmGateway } from '../execution/index.ts';
 import { structuredAnswer } from '../models/structured.ts';
 
@@ -113,7 +113,7 @@ export class MetadataExtractor {
   }
 
   /** The questions an item answers. Throws `ExtractionFailed` when there is no model, no text, or no usable answer. */
-  async extract(record: Pick<ContextRecord, 'name' | 'decl'>, signal: AbortSignal): Promise<Extraction> {
+  async extract(record: Pick<ContextRecord, 'name' | 'decl'> & Partial<Pick<ContextRecord, 'system' | 'origin' | 'owner' | 'group' | 'createdBy'>>, signal: AbortSignal): Promise<Extraction> {
     const model = await this.#deps.model();
     if (model === undefined) throw new ExtractionFailed('No metadata model is set (an admin sets the Context metadata role; without one it uses the Decisions model when that model can chat, else the Chat model, and is off while no Decisions model is set).');
     if ((record.decl.content ?? '').trim() === '') throw new ExtractionFailed(`${record.name} has no text to read.`);
@@ -124,7 +124,8 @@ export class MetadataExtractor {
     ];
     const answer = await this.#deps.llm().chat(
       { request: { messages, responseFormat: Extracted.responseFormat }, model: { model: model.model }, provider: model.provider },
-      { purpose: METADATA_PURPOSE }, signal,
+      // an item's wording is its group's and owner's spend (`core/context-costs.ts`)
+      { purpose: METADATA_PURPOSE, ...(record.system === undefined ? {} : { attribution: itemAttribution({ ...record, system: record.system }, 'wording') }) }, signal,
     );
     const read = Extracted.read(answer.value);
     const questions = (read?.questions ?? []).flatMap((entry): ExtractedQuestion[] => {

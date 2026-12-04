@@ -43,6 +43,8 @@ export function scopeLabel(scope: LimitScope): string {
     case 'system': return `System ${scope.system}`;
     case 'fn': return fnLabel(scope.fn);
     case 'model': return `Model ${scope.model}`;
+    case 'contextGroup': return 'Context group';
+    case 'source': return 'Context source';
   }
 }
 

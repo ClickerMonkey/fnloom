@@ -27,7 +27,8 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { Logger } from '@ayepi/log';
 import {
-  INDEXED_KINDS, ResourceUri, SystemName, compositeKey, splitName, type ContextDecl, type EmbedInput, type FnDecl, type IndexEntry, type IndexedKind, type IndexSpace, type QualifiedName,
+  INDEXED_KINDS, QualifiedName, ResourceUri, SystemName, compositeKey, itemShare, splitName, type AttributionShare, type ContextDecl, type ContextRecord, type EmbedInput, type FnDecl, type IndexEntry,
+  type IndexedKind, type IndexSpace,
   type IndexStatus, type SectionDiff, type SectionKey, type SectionRow, type TypeRecord,
 } from '@fnloom/core';
 import type { EventBus } from '../bus.ts';
@@ -76,6 +77,7 @@ export const MAX_PICTURE_BYTES = 5_000_000;
 
 /** The kinds that are parts of a context item (`IndexEntry.parent`): found, kept current and dropped with it. */
 const CONTEXT_PARTS = ['contextSection', 'image', 'contextContent'] as const satisfies readonly IndexedKind[];
+const CONTEXT_PART_KINDS: ReadonlySet<IndexedKind> = new Set<IndexedKind>(CONTEXT_PARTS);
 
 /** The kinds kept only as vectors, never in the full-text index (a context item's words are its `context` row's). */
 const VECTOR_ONLY: ReadonlySet<IndexedKind> = new Set<IndexedKind>(['contextContent']);
@@ -710,6 +712,18 @@ export class StoreIndexer implements Indexer {
     }
   }
 
+  /** The context items rows are (or are parts of), by name: whose spend embedding them is. */
+  async #contextOwners(rows: readonly IndexEntry[]): Promise<Map<string, ContextRecord>> {
+    const names = new Set<QualifiedName>();
+    for (const row of rows) {
+      const name = row.kind === 'context' ? row.key : CONTEXT_PART_KINDS.has(row.kind) ? row.parent : undefined;
+      const parsed = QualifiedName.safeParse(name);
+      if (parsed.success) names.add(parsed.data);
+    }
+    const records = await Promise.all([...names].map((name) => this.#options.store.table('context').get(name)));
+    return new Map(records.filter((record) => record !== undefined).map((record) => [record.name, record]));
+  }
+
   /**
    * Embed rows with one embedder into one vector table, a chunk at a time, each row's input read by `input`: as many
    * chunks at once as the embedder runs (`parallel`, a pool's slots), saved strictly in the order they were sent, each
@@ -732,15 +746,21 @@ export class StoreIndexer implements Indexer {
       // equal text inputs are embedded once (a context item without a question: its two vectors are one)
       const unique = new Map<string, number>();
       const inputs: EmbedInput[] = [];
-      const slot = read.map(({ input: one }) => {
-        if (typeof one !== 'string') { inputs.push(one); return inputs.length - 1; }
+      // a context item's (or its part's) input is its group's spend (`core/context-costs.ts`)
+      const owners = await this.#contextOwners(read.map(({ row }) => row));
+      const shares: Array<AttributionShare | undefined> = [];
+      const slot = read.map(({ row, input: one }) => {
+        const record = owners.get(row.kind === 'context' ? row.key : row.parent ?? '');
+        const share = record === undefined ? undefined : itemShare(record, typeof one === 'string' ? one.length : 1);
+        if (typeof one !== 'string') { inputs.push(one); shares.push(share); return inputs.length - 1; }
         const seen = unique.get(one);
         if (seen !== undefined) { return seen; }
         inputs.push(one);
+        shares.push(share);
         unique.set(one, inputs.length - 1);
         return inputs.length - 1;
       });
-      const embedded = await batcher.embed(name, inputs, 'background', 'document');
+      const embedded = await batcher.embed(name, inputs, 'background', 'document', shares);
       return { at, read, vectors: slot.map((i) => embedded[i]) };
     };
     const save = async ({ at, read, vectors }: Awaited<ReturnType<typeof send>>): Promise<void> => {

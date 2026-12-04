@@ -14,9 +14,10 @@ import type {
   ActorId, Approval, ArgRepair, FnError, Json, LlmForward, LlmForwardChunk, LlmInteractionId, Priority, QualifiedName, ResolvedLimits, Run, RunId, RunSettled,
   SessionId, TurnId, UndoOutcome, UserInfo, Usd, ApprovalId, Remember, ProgressReport, AllowedOperations, LedgerEntry, BudgetId, ReservationId,
   ModelCallId, InvalidInput, InstanceName, LlmRequest, ModelChoice, Approver, ApprovalPreview, ProposalAsk, ProposedRun, ProposeRun, SystemName, OutcomeWire, CompareFork, PromptPreview, Session,
+  AttributionShare,
 } from '@fnloom/core';
 import { hub } from '@fnloom/sdk';
-import type { ModelSite } from '../models/index.ts';
+import type { ModelSite, SiteAttribution } from '../models/index.ts';
 import type { FnModeGate } from '../fns/index.ts';
 import type { DecisionResponse } from '@aeye/ai';
 import type { DecideCall, EmbedCall, Heard, ImageCall, ImageCost, ListenCall, MadeImage, SpeechCall, Spoken, TranscribeCall } from './media.ts';
@@ -174,14 +175,14 @@ export interface LimitResolver {
 }
 
 /** Where an LLM call is made, as its ledger line will say: the system, fn and model budgets that cover it. */
-export type CallSite = Required<Pick<LedgerEntry, 'fn' | 'model'>> & Pick<LedgerEntry, 'system'>;
+export type CallSite = Required<Pick<LedgerEntry, 'fn' | 'model'>> & Pick<LedgerEntry, 'system'> & SiteAttribution;
 
 /**
  * Who the hub's own work (a model call no run makes) is for, as its ledger line will say: what it is (`purpose`), and
  * the person it serves (the asker of a search or suggestions, the speaker of dictation), or the hub's actor when it
  * serves no one (indexing).
  */
-export interface WorkSite {
+export interface WorkSite extends SiteAttribution {
   readonly purpose: string;
   readonly actor: ActorId;
 }
@@ -203,10 +204,13 @@ export interface Ledger extends SpendReader {
   reserveWork(input: { work: WorkSite; estimate: Usd; tokens?: number; model: string }): Promise<
     { ok: true; reservation: ReservationId } | { ok: false; wait?: number; reason: string; budget: BudgetId }
   >;
-  /** Turn a hold into a ledger line of what the call really cost. Settling a reservation twice records it once. */
-  settle(reservation: ReservationId, entry: Omit<LedgerEntry, 'id' | 'at'>): Promise<void>;
-  /** A cost a system reported (`ctx.budget.spend`). */
-  record(entry: Omit<LedgerEntry, 'id' | 'at'>): Promise<void>;
+  /**
+   * Turn a hold into a ledger line of what the call really cost. Settling a reservation twice records it once. A line
+   * with an attribution also writes its context spend (`context-costs/spend.ts`), split by `shares`.
+   */
+  settle(reservation: ReservationId, entry: Omit<LedgerEntry, 'id' | 'at'>, shares?: readonly AttributionShare[]): Promise<void>;
+  /** A cost a system reported (`ctx.budget.spend`), or computer time a worker spent on context work (`computeMs`). */
+  record(entry: Omit<LedgerEntry, 'id' | 'at'>, shares?: readonly AttributionShare[]): Promise<void>;
   /**
    * What is left to spend: the turn's cap lowered to every budget's remainder. Given the turn and actor, the turn's own
    * spend and the actor's group allowance count too.

@@ -29,7 +29,7 @@
  * The same chooser answers a system's `decide` (reuse something it has, or make something new), unless it is `none`.
  */
 import {
-  actionOf, messageOf, StoredSuggestDecision, SUGGEST_DECISION_DEFAULT, yesProbability, type ActorId, type DecideAnswer, type DecideRequest, type DecisionAnswer,
+  actionOf, itemShare, mapConcurrent, messageOf, StoredSuggestDecision, type AttributionShare, SUGGEST_DECISION_DEFAULT, yesProbability, type ActorId, type DecideAnswer, type DecideRequest, type DecisionAnswer,
   type DecisionQuestions, type LlmMessage, type ModelCallId, type ModelChoice, type RoleModel, type SessionId, type SkipReason, type Suggestion,
   type SuggestDecision, type SuggestDecisionView, type SuggestionOutcome, type SuggestionRecord,
 } from '@fnloom/core';
@@ -199,11 +199,18 @@ export class HubSuggestions implements SuggestionDecider {
     }
   }
 
+  /** Picking among context suggestions is context spend: each context candidate its share, by its question (`core/context-costs.ts`). */
+  async #picks(pool: readonly Suggestion[]): Promise<{ attribution?: { op: 'pick' }; shares?: AttributionShare[] }> {
+    const records = await mapConcurrent(pool, (item) => (item.kind === 'context' ? this.#deps.store.table('context').get(item.name) : Promise.resolve(undefined)));
+    const shares = records.flatMap((record, i) => (record === undefined ? [] : [itemShare(record, (pool[i]?.description.length ?? 0) + record.name.length, questionKey(i))]));
+    return shares.length === 0 ? {} : { attribution: { op: 'pick' }, shares };
+  }
+
   /** The LLM's picks among the pool, as JSON with its reasons. */
   async #llmChoices(messages: readonly string[], pool: readonly Suggestion[], setting: Extract<SuggestDecision, { by: 'llm' }>, signal: AbortSignal, calls: ModelCallId[]): Promise<ModelChoices> {
     const answer = await this.#deps.llm.chat(
       { request: { messages: prompt(messages, pool, setting.cap), temperature: 0, responseFormat: DecisionAnswerJson.responseFormat }, ...(await this.#model(setting.model)), priority: 'interactive' },
-      { purpose: SUGGESTION_PURPOSE }, signal,
+      { purpose: SUGGESTION_PURPOSE, ...(await this.#picks(pool)) }, signal,
     );
     calls.push(answer.call);
     const parsed = DecisionAnswerJson.read(answer.value);
@@ -222,7 +229,7 @@ export class HubSuggestions implements SuggestionDecider {
   async #decisionChoices(messages: readonly string[], pool: readonly Suggestion[], setting: Extract<SuggestDecision, { by: 'decision' }>, signal: AbortSignal, calls: ModelCallId[]): Promise<ModelChoices> {
     const model = await this.#decisionModel(setting.model);
     const questions = suggestionQuestions(pool);
-    const decided = await this.#deps.decider.ask({ input: conversationText(messages), questions, model, site: { purpose: SUGGESTION_PURPOSE }, signal });
+    const decided = await this.#deps.decider.ask({ input: conversationText(messages), questions, model, site: { purpose: SUGGESTION_PURPOSE, ...(await this.#picks(pool)) }, signal });
     calls.push(...decided.calls);
     const ranked = rankedYes(pool, decided.answers, model.threshold);
     const picked = new Map(ranked.slice(0, setting.cap).map(({ item, probability }) => [item, likelihood(probability)] as const));

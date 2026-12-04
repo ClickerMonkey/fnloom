@@ -5,6 +5,7 @@ import {
   ReservationId, RunId, SecretId, SessionId, SystemName, Timestamp, TurnId, Usd,
 } from '../primitives.ts';
 import { awsProviderVariant } from '../system-providers.ts';
+import { ContextAttribution, ContextGroupRef, ContextSourceRef } from '../context-costs.ts';
 
 /** Where a local Ollama listens by default. */
 export const OLLAMA_BASE_URL = 'http://127.0.0.1:11434';
@@ -82,6 +83,10 @@ export const LimitScope = z.discriminatedUnion('scope', [
   z.object({ scope: z.literal('system'), system: SystemName }),
   z.object({ scope: z.literal('fn'), fn: QualifiedName }),
   z.object({ scope: z.literal('model'), model: z.string() }),
+  /** A context group and the groups under it: the context work attributed to them (`context-costs.ts`). */
+  z.object({ scope: z.literal('contextGroup'), group: ContextGroupRef }),
+  /** One context source: the work attributed to it. */
+  z.object({ scope: z.literal('source'), source: ContextSourceRef }),
 ]);
 export type LimitScope = z.infer<typeof LimitScope>;
 export type LimitLevel = LimitScope['scope'];
@@ -183,5 +188,9 @@ export const LedgerEntry = z.object({
   run: RunId.optional(),
   /** The hub's own work it paid for (`search`, `index`, `dictation`, …): set on lines no run made. */
   purpose: z.string().optional(),
+  /** What context work it paid for (`context-costs.ts`). */
+  attribution: ContextAttribution.optional(),
+  /** Computer time it paid for, on a compute line (a worker converting a file): no model. */
+  computeMs: z.number().min(0).optional(),
 });
 export type LedgerEntry = z.infer<typeof LedgerEntry>;

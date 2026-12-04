@@ -34,6 +34,7 @@ import { ModelFnNameHistory, ModelFnNameRow } from '../model-names.ts';
 import { InjectionSetting } from './injections.ts';
 import { VaultEntry, VaultUse, VaultValue } from '../vault.ts';
 import { ContextChangeRecord, ContextGroupRecord, ContextProposalRecord } from '../context-owners.ts';
+import { ContextReceipt, ContextSpendDay, ModelCallShare } from '../context-costs.ts';
 
 /** A stored section: a resource's section at one version, with the hash of its text. */
 export const SectionRow = Section.extend({ uri: ResourceUri, version: z.string(), hash: z.string() });
@@ -168,6 +169,10 @@ export const HUB_TABLES = {
   compactions: byField(Compaction, 'id'),
   // what extensions keep in the hub's database (`extension-rows.ts`): rows by extension, collection and id
   extensionRows: byFields(ExtensionRow, 'extension', 'collection', 'id'),
+  // context costs (`context-costs.ts`): each attributed line's part per item, spend per day, and a receipt per import or sync
+  modelCallShares: byField(ModelCallShare, 'id'),
+  contextSpendDaily: byFields(ContextSpendDay, 'day', 'group', 'owner', 'source', 'op', 'model', 'actor'),
+  contextReceipts: byField(ContextReceipt, 'id'),
 } as const;
 
 /** The table names. */

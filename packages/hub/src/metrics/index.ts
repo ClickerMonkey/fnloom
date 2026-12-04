@@ -9,7 +9,7 @@
  *   approval and run times, cost, tokens, retries and model calls go into its fn's day (`FnMetricsDay`); rollups over
  *   days give percentiles from the histograms. `FnRecord.stats` is kept from the same numbers.
  */
-import type { FnMetrics, FnMetricsDay, FnMetricsQuery, Modality, ModelCall, ModelCallId, ModelCallQuery, ModelUnits, Page, Priority, QualifiedName, Run, RunId, SessionId, SystemName, TurnId, Usd } from '@fnloom/core';
+import type { ContextAttribution, FnMetrics, FnMetricsDay, FnMetricsQuery, Modality, ModelCall, ModelCallId, ModelCallQuery, ModelUnits, Page, Priority, QualifiedName, Run, RunId, SessionId, SystemName, TurnId, Usd } from '@fnloom/core';
 
 /** Who and what a model call is for. */
 export interface CallSiteInfo {
@@ -23,6 +23,8 @@ export interface CallSiteInfo {
   readonly fn?: QualifiedName;
   readonly purpose?: string;
   readonly priority?: Priority;
+  /** What context work it was for (`core/context-costs.ts`). */
+  readonly attribution?: ContextAttribution | undefined;
 }
 
 /** A model call in progress: finish it once, with what it used. */

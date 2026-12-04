@@ -18,6 +18,7 @@
  */
 import {
   crawlBatchSize, lastModifiedOf, liveStatus, QualifiedName, yesProbability, type ContextFlag, type ContextRecord, type DecisionQuestion,
+  itemAttribution,
 } from '@fnloom/core';
 import type { Search } from '../index/index.ts';
 import type { Decider, DecisionModel } from '../models/index.ts';
@@ -166,7 +167,7 @@ export class DuplicateChecker {
     };
     if (near.length > 0) {
       const decided = await this.#deps.decider().ask({
-        input: checkInput(record), questions, model: { ...model, maxQuestions: crawlBatchSize(model.maxQuestions) }, site: { purpose: DUPLICATES_PURPOSE }, signal,
+        input: checkInput(record), questions, model: { ...model, maxQuestions: crawlBatchSize(model.maxQuestions) }, site: { purpose: DUPLICATES_PURPOSE, attribution: itemAttribution(record, 'dupe-check') }, signal,
       });
       for (const [index, one] of near.entries()) {
         const same = yesProbability(decided.answers[`same_${index}`]);
