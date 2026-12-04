@@ -3,6 +3,20 @@
 Every package (`fnloom`, `@fnloom/core`, `@fnloom/sdk`, `@fnloom/hub`, `@fnloom/web`) is released together with the
 same version.
 
+## Unreleased
+
+Chats stay quick when there is a lot of background work, and deleting a chat clears the work it left waiting.
+
+- **Chat first.** Work waiting to run now goes in order of priority on every hub, so a message you send runs before a
+  backlog of background work (indexing, scheduled jobs, background runs) instead of behind it. Background work still
+  runs whenever chats leave room.
+- **Deleting a chat clears its waiting work.** Anything the chat had queued is taken off the queue at once, on every
+  hub sharing the data, and each of its runs shows as cancelled. Cancelling or stopping a run does the same for what it
+  had queued.
+- **Groundwork for the update panel.** The hub now knows what kind of work is waiting, and for which run and chat, so a
+  coming update panel can show what is still running before you update. Nothing to see yet.
+- A data folder from 0.9.0 is brought up to date on the first start; nothing to do. Built on `@ayepi` 0.8.
+
 ## 0.9.0
 
 The groundwork for safe updates, more for extensions, and key sign-ins.

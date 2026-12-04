@@ -239,7 +239,7 @@ declare module '*.vue' {
     "./client": "./client/index.ts"
   },
   "dependencies": {
-    "@ayepi/env": "^0.7.0",
+    "@ayepi/env": "^0.8.0",
     "@fnloom/core": "*",
     "@fnloom/sdk": "*",
     "vue": "^3.5.22",
@@ -14887,7 +14887,7 @@ matches the repository's). A system sends it in its hello, and `harness system b
 system is built for from it, so the hub and its update check know which SDK built each system.
 
 ```ts
-const SDK_VERSION: "0.8.2";
+const SDK_VERSION: "0.9.0";
 ```
 
 #### `hubRangeFor`
@@ -17451,7 +17451,7 @@ export default client(notes, {
     "./client": "./client/index.ts"
   },
   "dependencies": {
-    "@ayepi/env": "^0.7.0",
+    "@ayepi/env": "^0.8.0",
     "@fnloom/core": "*",
     "@fnloom/sdk": "*",
     "vue": "^3.5.22",

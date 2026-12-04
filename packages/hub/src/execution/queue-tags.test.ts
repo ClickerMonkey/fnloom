@@ -55,13 +55,14 @@ describe('the run and model-call queue', () => {
 
   it('tags every item with its type and the tags it was queued with, and keeps them when a model call is put back', async () => {
     const work = memoryBackend();
-    let limited = true;
-    const seen: Array<readonly string[]> = [];
+    /** The tags of the model call each attempt was leased with. */
+    const attempts: Array<readonly string[]> = [];
     const queues = hubOn(work, {
       run: () => Promise.resolve(),
       llm: async () => {
-        seen.push(...await tagsOn(work.queue));
-        if (limited) { limited = false; throw new LlmRateLimited('test', 30); }
+        const leased = (await work.queue.list?.({ leased: true }) ?? []).find((item) => item.tags.includes('type:llm'));
+        attempts.push(leased?.tags ?? []);
+        if (attempts.length === 1) throw new LlmRateLimited('test', 30);
       },
     });
     const job: LlmJob = { run: RunId.parse('run_agent'), turn: TurnId.parse('trn_t'), iteration: 0, priority: 'interactive', session: SESSION };
@@ -71,11 +72,9 @@ describe('the run and model-call queue', () => {
     expect(await tagsOn(work.queue)).toEqual([['type:llm', 'run:run_agent', `session:${SESSION}`], ['type:run', 'run:run_x']]);
     queues.start();
     // rate-limited once: the engine reschedules it, and the item it puts back carries the same tags
-    await until(() => !limited, 'the first attempt');
-    await until(async () => (await tagsOn(work.queue)).some((tags) => tags.includes('type:llm')), 'the model call put back');
-    expect((await tagsOn(work.queue)).find((tags) => tags.includes('type:llm'))).toEqual(['type:llm', 'run:run_agent', `session:${SESSION}`]);
-    await until(async () => !(await tagsOn(work.queue)).some((tags) => tags.includes('type:llm')), 'the model call run again');
-    expect(seen.length).toBeGreaterThan(0);
+    await until(() => attempts.length === 2, 'the model call run again', 10_000);
+    const tagged = ['type:llm', 'run:run_agent', `session:${SESSION}`];
+    expect(attempts).toEqual([tagged, tagged]);
   });
 
   it('leases a chat run queued after a backlog of background runs first, on another hub', async () => {
