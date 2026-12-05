@@ -27,7 +27,8 @@ import {
 } from '@fnloom/core';
 import { HUB_SYSTEM } from '../catalog/availability.ts';
 import { withBreadcrumb } from '../index/section-shape.ts';
-import { allRows, filteredPage } from '../store/rows.ts';
+import { filteredPage } from '../store/rows.ts';
+import { madeFromFilters, madeItems, type MadeFilter } from './made.ts';
 import type { ContextGraph, DynamicContext } from '../contextor/index.ts';
 import type { Indexer } from '../index/index.ts';
 import { contextIndexItems } from '../index/indexer.ts';
@@ -431,14 +432,13 @@ export class StoreContextLibrary implements ContextLibrary {
   /** The resource-level items made from resources a resource links to. */
   async #relatedTo(uris: readonly ResourceUri[]): Promise<QualifiedName[]> {
     if (uris.length === 0) { return []; }
-    const wanted = new Set<string>(uris);
-    const rows = await allRows(this.#o.store.table('context'), { where: { system: HUB_SYSTEM } });
-    return rows.filter((record) => record.origin?.type === 'resource' && record.origin.section === undefined && wanted.has(record.origin.uri)).map((record) => record.name);
+    const rows = await madeItems(this.#o.store, [...madeFromFilters(uris), { field: 'originSection', op: 'empty' }]);
+    return rows.filter((record) => record.origin?.type === 'resource' && record.origin.section === undefined).map((record) => record.name);
   }
 
   /** Every item made from one resource. */
   async #madeFrom(uri: ResourceUri): Promise<ContextRecord[]> {
-    const rows = await allRows(this.#o.store.table('context'), { where: { system: HUB_SYSTEM } });
+    const rows = await madeItems(this.#o.store, madeFromFilters([uri]));
     return rows.filter((record) => record.origin?.type === 'resource' && record.origin.uri === uri);
   }
 
@@ -500,11 +500,13 @@ export function guardReach(options: ContextOptions, wide: boolean, who: Asking):
 
 /**
  * The context the hub made (memory, context made from resources) that is on and that a viewer may see, for what
- * system manifests can't list: injections (`inject`) in the planner and `/command`s in the composer.
+ * system manifests can't list: the composer's `/command`s (`commands`: only the items that are commands). Found in the
+ * database by origin (and command): the hub's context holds every memory anyone saved.
  */
-export async function visibleMade(store: HubStore, viewer: ContextViewer): Promise<ContextRecord[]> {
-  return (await allRows(store.table('context'), { where: { system: HUB_SYSTEM } }))
-    .filter((record) => record.origin !== undefined && !contextOff(record) && seesOrigin(record.origin, viewer));
+export async function visibleMade(store: HubStore, viewer: ContextViewer, options: { readonly commands?: boolean } = {}): Promise<ContextRecord[]> {
+  const filters: MadeFilter[] = [{ field: 'originType', op: 'notEmpty' }, ...(options.commands === true ? [{ field: 'command', op: 'notEmpty' } as const] : [])];
+  return (await madeItems(store, filters))
+    .filter((record) => record.origin !== undefined && (options.commands !== true || record.decl.command !== undefined) && !contextOff(record) && seesOrigin(record.origin, viewer));
 }
 
 /** The context options a person gave, as the declaration fields they set (a `/command` takes no arguments). */

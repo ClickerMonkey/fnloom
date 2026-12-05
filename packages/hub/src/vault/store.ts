@@ -22,6 +22,7 @@ function guardedTable<K extends TableName>(table: HubTable<K>, guard: VaultGuard
     get: (key) => table.get(key),
     find: (query) => table.find(query),
     count: (where) => table.count(where),
+    totals: (query) => table.totals(query),
     insert: (row) => table.insert(mask(row)),
     put: (row) => table.put(mask(row)),
     putAll: (rows) => table.putAll(rows.map(mask)),

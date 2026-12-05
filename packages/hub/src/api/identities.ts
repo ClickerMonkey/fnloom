@@ -14,7 +14,7 @@ export const normalEmail = (email: string): string => email.trim().toLowerCase()
 /** The person with this email (in any case), read in SQL; undefined when none has it. */
 export async function findUserByEmail(store: HubStore, email: string): Promise<UserActor | undefined> {
   const found = await store.lists.find({
-    table: 'actors', fields: USER_COLUMNS, sort: [], offset: 0, limit: 1,
+    table: 'actors', fields: USER_COLUMNS, sort: [], offset: 0, limit: 1, count: false,
     filters: [{ field: 'kind', op: 'is', value: 'user' }, { field: 'email', op: 'is', value: normalEmail(email) }],
   });
   const row = found.items[0];

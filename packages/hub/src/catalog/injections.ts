@@ -8,7 +8,7 @@ import {
   contextOff, InjectTargetView, qualify, QualifiedName, targetAgents, type ContextInjection, type ContextRecord, type HookExplains, type InjectionReview,
   type SystemName, type SystemReviewRecord,
 } from '@fnloom/core';
-import type { HubStore } from '../store/index.ts';
+import type { HubStore, ListColumn } from '../store/index.ts';
 import { allRows } from '../store/rows.ts';
 import type { Catalog } from './index.ts';
 
@@ -54,6 +54,31 @@ export function injectionOf(record: ContextRecord, agents: readonly QualifiedNam
   };
 }
 
+/** Where an item's `inject` lives in its `context` row, so the database finds the few items that declare one. */
+const INJECT_COLUMNS = { name: { column: 'name' }, inject: { column: 'decl', path: '$.inject' } } as const satisfies Readonly<Record<string, ListColumn>>;
+
+/** Rows one read of the injecting items takes. */
+const INJECT_PAGE = 500;
+
+/**
+ * The context items that declare `inject`, in key (name) order, found by the database a page at a time: the planner
+ * reads them for every turn, and the `context` table holds every item and memory there is.
+ */
+async function injecting(store: HubStore): Promise<ContextRecord[]> {
+  const out: ContextRecord[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const { items } = await store.lists.find({
+      table: 'context', fields: INJECT_COLUMNS, sort: [], offset: 0, limit: INJECT_PAGE, count: false,
+      filters: [{ field: 'inject', op: 'notEmpty' }, ...(after === undefined ? [] : [{ field: 'name', op: 'gt', value: after } as const])],
+    });
+    out.push(...items);
+    const last = items.at(-1);
+    if (items.length < INJECT_PAGE || last === undefined) return out;
+    after = last.name;
+  }
+}
+
 /**
  * Every context item that declares `inject` (systems' and hub-made), with its targets and the agents each hits now and
  * its review state, in order (`inject.order`, then name); kept to one agent's or one item's when the filter says.
@@ -61,7 +86,7 @@ export function injectionOf(record: ContextRecord, agents: readonly QualifiedNam
 export async function listInjections(store: HubStore, filter: InjectionFilter = {}): Promise<ContextInjection[]> {
   const [agents, records] = await Promise.all([
     agentNames(store),
-    filter.context === undefined ? allRows(store.table('context')) : store.table('context').get(filter.context).then((record) => (record === undefined ? [] : [record])),
+    filter.context === undefined ? injecting(store) : store.table('context').get(filter.context).then((record) => (record === undefined ? [] : [record])),
   ]);
   const reviews = new Map<SystemName, SystemReviewRecord | undefined>();
   const out: ContextInjection[] = [];

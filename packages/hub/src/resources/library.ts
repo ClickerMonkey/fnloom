@@ -22,6 +22,7 @@ import { sectionIndexKey } from '../index/indexer.ts';
 import { sha256Hex } from '../link/keys.ts';
 import type { HubStore } from '../store/index.ts';
 import { FacetCounter, inGroup, matches } from './browse.ts';
+import { madeCount, madeFromFilters } from './made.ts';
 import type { ResourcesEnv } from './env.ts';
 import type { UrlFetcher } from './fetch.ts';
 import type { Asking, Converters, FormService, ResourceLibrary } from './index.ts';
@@ -210,7 +211,7 @@ export class HubResourceLibrary implements ResourceLibrary {
   /** How many context items and links still point at a resource. */
   async #references(uri: ResourceUri): Promise<number> {
     const { store } = this.#o;
-    const made = (await allRows(store.table('context'), { where: { system: HUB_SYSTEM } })).filter((item) => item.origin?.type === 'resource' && item.origin.uri === uri).length;
+    const made = await madeCount(store, madeFromFilters([uri]));
     const linked = await store.table('contextLinks').count({ toKey: resourceLinkKey(uri) });
     return made + linked;
   }

@@ -165,7 +165,7 @@ export async function activeAdmins(store: Pick<HubStore, 'lists'>): Promise<Acto
   const out: ActorId[] = [];
   for (let offset = 0; ; offset += ADMIN_PAGE) {
     const { items } = await store.lists.find({
-      table: 'actors', fields: USER_COLUMNS, sort: [{ field: 'createdAt', dir: 'asc' }], offset, limit: ADMIN_PAGE,
+      table: 'actors', fields: USER_COLUMNS, sort: [{ field: 'createdAt', dir: 'asc' }], offset, limit: ADMIN_PAGE, count: false,
       filters: [{ field: 'kind', op: 'is', value: 'user' }, { field: 'role', op: 'is', value: 'admin' }, { field: 'disabled', op: 'is', value: false }],
     });
     out.push(...items.map((row) => row.id));

@@ -12,8 +12,8 @@
  * or the hub's own rule (`ApprovalDeciders`) settles it, and a decider that fails denies it.
  */
 import {
-  mintId, OWN_TAG, READ_TAG, type ActorId, type ActorKind, type ActorMatch, type Approval, type ApprovalId, type Approver, type FnMatch, type FnRecord, type Policy, type PolicyDecision, type QualifiedName,
-  type Json, type Remember, type Run, type SessionId, type Verdict, problemLine,
+  mintId, OWN_TAG, READ_TAG, SUBAGENT_FN, SUBAGENT_KEY, type ActorId, type ActorKind, type ActorMatch, type Approval, type ApprovalId, type Approver, type FnMatch, type FnRecord, type Policy, type PolicyDecision, type QualifiedName,
+  type Json, type Remember, type Run, type RunId, type SessionId, type Verdict, problemLine,
 } from '@fnloom/core';
 import { reject } from '@ayepi/core';
 import { invalidArgs } from './runs.ts';
@@ -21,7 +21,10 @@ import { HUB_SYSTEM } from '../catalog/availability.ts';
 import { messageOf } from './errors.ts';
 import { AGENT_KIND, type PolicyEngine, type RunDecision } from './index.ts';
 import type { ExecutionDeps } from './ports.ts';
-import { allRows, rows } from '../store/rows.ts';
+import { allRows, PAGE, rows } from '../store/rows.ts';
+
+/** The most chats (a chat and its subagents' chats) a "for this session" answer is looked for in. */
+const MAX_SUBAGENT_CHATS = 64;
 
 /**
  * With no matching policy: `read` fns (tagged, or whose effects say they only read, as a saved read query's do) and
@@ -335,14 +338,30 @@ export class HubPolicyEngine implements PolicyEngine {
    */
   async #rememberedForSession(fn: QualifiedName, actor: ActorId, session: SessionId): Promise<RunDecision | undefined> {
     const { store } = this.#deps;
-    for await (const approval of rows(store.table('approvals'), { where: { fn, status: { in: ['approved', 'denied'] } }, order: [['createdAt', 'desc']] })) {
+    // from the session's runs by this actor (indexed by session), never every answer ever given about the fn: this runs
+    // before each run of a fn a policy asks about, and a fn's answers grow with every chat it was used in
+    // an answer given in a subagent's own chat counts for the chat it was started from: its subagents' chats are
+    // found from this chat's hub/subagent calls (each agent run is the call's child), and theirs, by index
+    const runs: RunId[] = [];
+    const chats: SessionId[] = [session];
+    for (let at = 0; at < chats.length && at < MAX_SUBAGENT_CHATS; at += 1) {
+      for await (const run of rows(store.table('runs'), { where: { session: chats[at], actor } })) {
+        runs.push(run.id);
+        if (run.fn !== SUBAGENT_FN) continue;
+        for (const agent of await allRows(store.table('runs'), { where: { parent: run.id, key: SUBAGENT_KEY } })) {
+          if (agent.session !== undefined && !chats.includes(agent.session)) chats.push(agent.session);
+        }
+      }
+    }
+    const answered: Approval[] = [];
+    for (let at = 0; at < runs.length; at += PAGE) {
+      answered.push(...await allRows(store.table('approvals'), { where: { run: { in: runs.slice(at, at + PAGE) }, fn, status: { in: ['approved', 'denied'] } } }));
+    }
+    // the latest answer first (equal times by id, as the store orders them)
+    answered.sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const approval of answered) {
       const last = approval.decisions.at(-1);
       if (last?.remember !== 'session') continue;
-      const run = await store.table('runs').get(approval.run);
-      if (run === undefined || run.actor !== actor) continue;
-      // an answer given for a subagent's call counts for the chat it was started from (`session` is that chat)
-      const chat = run.session === undefined || run.session === session ? run.session : (await store.table('sessions').get(run.session))?.subagent?.chat;
-      if (chat !== session) continue;
       return last.approve ? { effect: 'allow' } : { effect: 'deny', reason: 'refused earlier in this session' };
     }
     return undefined;

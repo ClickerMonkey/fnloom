@@ -114,12 +114,15 @@ export class RowCodec<Row, Key> {
     return this.parse(Object.fromEntries(Object.entries(fields).filter(([field]) => !derived.columns.has(field))));
   }
 
-  /** Turn stored cells back into a row, parsed with the table's schema. Derived columns are left out. */
-  decode(cells: StoredRow): Row {
+  /**
+   * Turn stored cells back into a row, parsed with the table's schema. Derived columns are left out. A field in
+   * `unread` (its column wasn't read) takes the value given there.
+   */
+  decode(cells: StoredRow, unread?: Readonly<Record<string, unknown>>): Row {
     const fields: Record<string, unknown> = {};
     for (const [column, kind] of this.layout) {
       if (this.derived?.columns.has(column) === true) continue;
-      const value = decodeCell(kind, cells[column]);
+      const value = unread !== undefined && Object.hasOwn(unread, column) ? unread[column] : decodeCell(kind, cells[column]);
       if (value !== undefined) fields[column] = value;
     }
     return this.parse(fields);

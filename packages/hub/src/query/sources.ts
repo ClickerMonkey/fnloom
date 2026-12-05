@@ -46,6 +46,9 @@ export interface ListRows {
   groups: Actor;
 }
 
+/** What the LLM-calls list leaves in the database: each call's request and response, which it never shows. */
+const LLM_UNREAD: Partial<LlmInteraction> = { request: { messages: [] }, response: undefined };
+
 /** Every list's source by name. */
 export type ListSources = { readonly [L in ListName]: ListSource<L, ListRows[L]> };
 
@@ -153,12 +156,15 @@ function scanOrder<L extends ListName, Row>(list: L, query: ListQuery, columns: 
   return out.length === 0 ? fallback : out;
 }
 
-/** Read the rows a where matches in an order, up to the scan bound, saying whether rows were left unread. */
-async function newest<Row, Key>(table: Table<Row, Key>, where: Where<Row>, order: Order<Row>, max: number): Promise<Scan<Row>> {
+/**
+ * Read the rows a where matches in an order, up to the scan bound, saying whether rows were left unread. `unread`: large
+ * fields the list never shows, left in the database (`TableQuery.unread`).
+ */
+async function newest<Row, Key>(table: Table<Row, Key>, where: Where<Row>, order: Order<Row>, max: number, unread?: Readonly<Record<string, unknown>>): Promise<Scan<Row>> {
   const out: Row[] = [];
   let cursor: string | undefined;
   do {
-    const page = await table.find({ where, order, limit: Math.min(500, max - out.length), ...(cursor === undefined ? {} : { cursor }) });
+    const page = await table.find({ where, order, limit: Math.min(500, max - out.length), ...(cursor === undefined ? {} : { cursor }), ...(unread === undefined ? {} : { unread }) });
     out.push(...page.items);
     cursor = page.cursor;
   } while (cursor !== undefined && out.length < max);
@@ -282,7 +288,8 @@ export function listSources(
         adminOnly(viewer, 'LLM calls');
         const where = { ...pushed(query), ...column('cost', bound(query.filters, 'cost')), ...column('queuedAt', bound(query.filters, 'createdAt')) };
         const order = scanOrder<'llmCalls', LlmInteraction>('llmCalls', query, { cost: 'cost', createdAt: 'queuedAt' }, [['queuedAt', 'desc']]);
-        return mapped(newest(store.table('llmInteractions'), where, order, max), (rows) => rows.map(({ request: _request, response: _response, ...summary }): LlmSummary => summary));
+        // a call's request and response (whole prompts and answers) are never listed, so they are never read
+        return mapped(newest(store.table('llmInteractions'), where, order, max, LLM_UNREAD), (rows) => rows.map(({ request: _request, response: _response, ...summary }): LlmSummary => summary));
       },
       fields: {
         model: (c) => c.model, system: (c) => c.system, status: (c) => c.status, session: (c) => c.session, cost: (c) => c.cost,

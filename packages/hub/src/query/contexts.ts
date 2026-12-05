@@ -101,7 +101,7 @@ export class ContextSource implements ListSource<'contexts', ContextListItem> {
     if (names.length === 0) return { items: [] };
     // the hits' records in one read: in the search's order, or sorted and paged as asked by the database
     const read = await store.lists.find({
-      table: 'context', fields: CONTEXT_COLUMNS, filters: [], keys: names, ...(sorted ? { sort: sortOf('contexts', query), offset, limit: limit + 1 } : { sort: [], offset: 0, limit: names.length }),
+      table: 'context', fields: CONTEXT_COLUMNS, filters: [], keys: names, count: false, ...(sorted ? { sort: sortOf('contexts', query), offset, limit: limit + 1 } : { sort: [], offset: 0, limit: names.length }),
     });
     const byName = new Map(read.items.map((record) => [record.name, record]));
     const records = sorted ? read.items.slice(0, limit) : names.flatMap((name) => byName.get(name) ?? []);

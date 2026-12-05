@@ -205,4 +205,19 @@ describe('a list run whole in SQL (notifications)', () => {
     expect(first).toMatchObject({ items: [{ id: 'ntf_2' }], cursor: '1' });
     expect((await lists.page('notifications', { limit: 1, cursor: first.cursor }, viewer)).items.map((n) => n.id)).toEqual(['ntf_1']);
   });
+
+  it('fills a page for a viewer who sees few rows of many in a few reads, never counting the whole match', async () => {
+    const { store, lists } = await rig();
+    const catalog = new FixtureCatalog();
+    // 3 000 memories of someone else's, and a handful of mine among the oldest
+    await store.table('context').putAll(Array.from({ length: 3_000 }, (_, i) => ({
+      ...catalog.addContext('hub', { name: `theirs-${i}`, description: 'theirs' }), origin: { type: 'memory' as const, scope: { to: 'user' as const, user: THEM }, author: THEM }, updatedAt: 10_000 + i,
+    })));
+    const sql = vi.spyOn(store.lists, 'find');
+    const page = await lists.page('contexts', { limit: 2, sort: [{ field: 'updatedAt', dir: 'desc' }] }, viewer);
+    expect(page.items.map((c) => c.name)).toEqual(['fs/guide', 'fs/style']);
+    // doubling chunks: 3, 6, 12 … up to 1 000 rows a read, so about a dozen reads for 3 000 rows, not a thousand
+    expect(sql.mock.calls.length).toBeLessThan(12);
+    expect(sql.mock.calls.every(([query]) => query.count === false)).toBe(true);
+  });
 });

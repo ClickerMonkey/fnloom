@@ -46,7 +46,8 @@ export async function capabilities(hub: HubServices, user: UserView, session?: S
     hub.catalog.entries('mentions'),
     hub.catalog.entries('context'),
     // memory and context made from resources aren't in any manifest; a person sees the ones in their reach
-    visibleMade(hub.store, { actor: user.id, session }),
+    // only their `/commands` are offered, so only those are read
+    visibleMade(hub.store, { actor: user.id, session }, { commands: true }),
     // only a live system's fns can be available: the database keeps to those, not every fn of every system
     hub.catalog.fns({ systems: [HUB_SYSTEM, ...live], available: true }),
     hub.execution.llm.models(),

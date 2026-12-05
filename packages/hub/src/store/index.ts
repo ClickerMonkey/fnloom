@@ -63,6 +63,32 @@ export interface TableQuery<Row> {
   limit: number;
   /** The cursor of the previous page. */
   cursor?: string | undefined;
+  /**
+   * Fields not read: their columns are left out of the read (a large JSON field a list never shows, such as a model
+   * call's whole request), and each row gets the value given here instead (`undefined` for an optional field), checked
+   * by the row's schema like any value read.
+   */
+  unread?: Readonly<Record<string, unknown>> | undefined;
+}
+
+/** The scalar fields of a row whose values are numbers: the ones `Table.totals` can add up. */
+export type NumberKey<Row> = { [K in ScalarKey<Row>]-?: Exclude<Row[K], undefined> extends number ? K : never }[ScalarKey<Row>];
+
+/** What to add up (`Table.totals`): number columns over the rows a where matches, grouped by one column when `by` says. */
+export interface TotalsQuery<Row> {
+  where?: Where<Row> | undefined;
+  /** The columns to sum (an absent value counts as 0). */
+  sum: ReadonlyArray<NumberKey<Row>>;
+  /** Group by this column: one total per value (an absent value is its own group, `undefined`). */
+  by?: ScalarKey<Row> | undefined;
+}
+
+/** One group's totals: how many rows, and each summed column's sum (by column name). */
+export interface Totals {
+  /** The group's value of `by` (absent without `by`, and for the rows that have none). */
+  readonly group?: string | number | boolean | undefined;
+  readonly count: number;
+  readonly sums: Readonly<Record<string, number>>;
 }
 
 /**
@@ -73,6 +99,11 @@ export interface Table<Row, Key> {
   get(key: Key): Promise<Row | undefined>;
   find(query: TableQuery<Row>): Promise<Page<Row>>;
   count(where?: Where<Row>): Promise<number>;
+  /**
+   * Sums and counts in the database, never by reading rows: one group without `by` (a count of 0 and sums of 0 when
+   * nothing matches), else one per value of `by` that has rows, in no set order.
+   */
+  totals(query: TotalsQuery<Row>): Promise<Totals[]>;
   /** Insert; refused when the key exists. */
   insert(row: Row): Promise<Row>;
   /** Insert or replace by key. */
