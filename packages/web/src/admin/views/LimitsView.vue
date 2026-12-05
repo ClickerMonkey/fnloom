@@ -13,6 +13,7 @@ import { UiBadge, UiEmpty, UiTabs, type TabItem } from '../../ui/index.ts';
 import BudgetDialog from '../components/BudgetDialog.vue';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import LoadState from '../components/LoadState.vue';
+import ProNote from '../../pro/ProNote.vue';
 import PriorityDialog from '../components/PriorityDialog.vue';
 import ResolvedView from '../components/ResolvedView.vue';
 import RuleList from '../components/RuleList.vue';
@@ -93,6 +94,7 @@ async function confirmRemove(): Promise<void> {
 <template>
   <AppPage title="Budgets" description="How much may be spent, and how urgently work runs, at each level.">
     <UiTabs v-model="tab" :tabs="tabs" label="Limits" />
+    <ProNote v-if="tab === 'budgets'" page="budgets" />
     <LoadState
       v-if="tab !== 'resolved'" :loading="limits.budgets.loading.value" :problem="limits.budgets.problem.value || limits.priorities.problem.value"
       :ready="limits.budgets.value.value !== undefined" :empty="false" @retry="limits.load()"

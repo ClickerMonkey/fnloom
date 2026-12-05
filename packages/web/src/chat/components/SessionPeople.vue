@@ -4,12 +4,14 @@
  * people (`sharing.people`), shares it here: pick a person, choose whether they may send or only read, Add; then
  * change what each may do, or Remove them. Someone it is shared with sees who else is in it, and what they may do.
  * The owner's switch "Only answer when someone addresses it" (off unless set) is here too; others see how it is set.
+ * While the hub can't share chats with people (fnloom Pro), a note under them says so (`pro/`).
  */
 import { ActorId, type ChatAccess, type Session, type SessionPerson } from '@fnloom/core';
 import { computed, ref } from 'vue';
 import { UiAvatar, UiButton, UiPicker, UiSelect, UiSwitch, type SelectOption } from '../../ui/index.ts';
 import { usePickerSources } from '../../components/pickers/sources.ts';
 import { useCapabilities } from '../../extensions/inject.ts';
+import ProNote from '../../pro/ProNote.vue';
 
 const props = withDefaults(defineProps<{
   participants: Session['participants'];
@@ -25,7 +27,9 @@ const props = withDefaults(defineProps<{
   addressedOnly?: boolean;
   /** Change it (its owner); resolves once the hub answered. */
   setAddressedOnly?: ((on: boolean) => Promise<boolean>) | undefined;
-}>(), { people: () => [], owner: false, share: undefined, addressedOnly: false, setAddressedOnly: undefined });
+  /** Show the note about sharing chats (the People panel; not where the chat's settings list its people). */
+  proNote?: boolean;
+}>(), { people: () => [], owner: false, share: undefined, addressedOnly: false, setAddressedOnly: undefined, proNote: true });
 
 const PART: Record<Session['participants'][number]['role'], string> = { owner: 'Owner', member: 'Can send', viewer: 'Can read', agent: 'Agent' };
 const ACCESS_OPTIONS: readonly SelectOption<ChatAccess>[] = [{ value: 'send', label: 'Can send' }, { value: 'view', label: 'Can read' }];
@@ -105,6 +109,7 @@ function remove(user: string): void {
         <UiButton type="submit" size="sm" :disabled="busy || picked.length === 0" data-testid="share-add">Share</UiButton>
       </div>
     </form>
+    <ProNote v-if="proNote" page="chat-people" />
   </div>
 </template>
 

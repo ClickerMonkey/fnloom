@@ -20,6 +20,8 @@ export interface AdminNavEntry {
   readonly active: boolean;
   /** A count on the entry; hidden when 0. */
   readonly count: number;
+  /** A short word beside the label ("Pro" on a locked page fnloom Pro adds, `pro/`). */
+  readonly tag?: string;
 }
 
 const SECTIONS = {

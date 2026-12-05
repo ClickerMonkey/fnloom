@@ -62,6 +62,11 @@ Chats stay quick when there is a lot of background work, and deleting a chat cle
   per used item, receipts and CSV. Budgets can be set on a context group or a source.
 - **Usage, feedback and test questions.** Items count how often they are found, loaded, crawled and injected; a thumbs
   down on an answer puts the context it used in Review; test questions check a group still finds what it should.
+- **What fnloom Pro and Enterprise add, where you'd look for it.** Where a team feature would be, a calm locked page
+  or a note says what it does and links to fnloom.com/pro (or /enterprise): Admin › People (People, Service accounts),
+  Model policy, the Audit log, budgets per person and group, usage reports, per-person sign-in for MCP, cloud
+  context sources, and sharing in a chat's People panel. Settings › Hub lists all of them. Notes can be closed for
+  good; all of it disappears once the feature is there.
 - A data folder from 0.9.0 is brought up to date on the first start; nothing to do. Built on `@ayepi` 0.8 and
   `@aeye` 0.14.
 
