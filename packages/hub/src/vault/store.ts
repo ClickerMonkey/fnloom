@@ -29,6 +29,8 @@ function guardedTable<K extends TableName>(table: HubTable<K>, guard: VaultGuard
     update: (key, patch) => table.update(key, guard.maskValue(patch, `store:${name}`).value),
     remove: (key) => table.remove(key),
     removeWhere: (where, options) => table.removeWhere(where, options),
+    // scalar columns only: a secret is never in one of them
+    updateWhere: (where, set) => table.updateWhere(where, set),
   };
 }
 

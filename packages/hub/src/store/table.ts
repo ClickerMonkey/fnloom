@@ -1,8 +1,8 @@
 /** One hub table on a store driver: rows encoded by the table's codec, queries built from its layout in the driver's SQL. */
 import type { Page } from '@fnloom/core';
-import type { Table, TableQuery, Totals, TotalsQuery, Where } from './index.ts';
+import type { ScalarPatch, Table, TableQuery, Totals, TotalsQuery, Where } from './index.ts';
 import { sql } from 'kysely';
-import { decodeCell } from './codec.ts';
+import { decodeCell, encodeCell } from './codec.ts';
 import type { RowCodec } from './codec.ts';
 import { CellSchema, type Scope, type StoredRow } from './db.ts';
 import type { StoreSql } from './driver.ts';
@@ -135,6 +135,21 @@ export class DriverTable<Row, Key> implements Table<Row, Key> {
       ? sql`delete from ${table} where ${condition}`
       : sql`delete from ${table} where ${key} in (select ${key} from ${table} where ${condition} order by ${key} limit ${limit})`;
     const result = await statement.execute(this.#scope.db);
+    return Number(result.numAffectedRows ?? 0n);
+  }
+
+  async updateWhere(where: Where<Row>, set: ScalarPatch<Row>): Promise<number> {
+    const layout = this.#codec.layout;
+    const entries = Object.entries(set);
+    if (entries.length === 0) return 0;
+    const assignments = entries.map(([column, value]) => {
+      const kind = layout.get(column);
+      if (kind === undefined || kind === 'json' || column === KEY_COLUMN) throw new StoreError('bad-query', `table ${this.name}: ${column} is not a scalar column`);
+      // clearing is for optional fields only (the type says which): a required one would no longer read
+      if (value === undefined) return sql`${sql.ref(column)} = null`;
+      return sql`${sql.ref(column)} = ${encodeCell(kind, value, `${this.name}.${column}`, 'bad-query')}`;
+    });
+    const result = await sql`update ${sql.table(this.name)} set ${sql.join(assignments)} where ${whereCondition(this.name, layout, where, this.#sql)}`.execute(this.#scope.db);
     return Number(result.numAffectedRows ?? 0n);
   }
 

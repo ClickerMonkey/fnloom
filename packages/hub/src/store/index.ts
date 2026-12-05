@@ -138,7 +138,15 @@ export interface Table<Row, Key> {
    * `limit`, at most that many (the first by key), so a large backlog can go in bounded steps. Answers how many went.
    */
   removeWhere(where: Where<Row>, options?: { readonly limit?: number }): Promise<number>;
+  /**
+   * Set scalar columns of every row a where matches in one statement (`undefined` clears an optional one), never reading
+   * them into the hub. Only scalar columns: a JSON field is changed row by row (`update`). Answers how many rows changed.
+   */
+  updateWhere(where: Where<Row>, set: ScalarPatch<Row>): Promise<number>;
 }
+
+/** Values for a row's scalar columns (`Table.updateWhere`); `undefined` clears an optional one. */
+export type ScalarPatch<Row> = { readonly [K in ScalarKey<Row>]?: Row[K] | undefined };
 
 /** The table of one hub table name. */
 export type HubTable<K extends TableName> = Table<RowOf<K>, KeyOf<K>>;

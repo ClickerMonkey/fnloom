@@ -173,10 +173,6 @@ export function typeText(record: TypeRecord): string {
 const BACKFILL_PAGE = 500;
 const UNREAD_TEXT = { text: '', embedText: undefined } as const;
 
-function withoutVector({ vectorHash: _vectorHash, ...row }: IndexEntry): IndexEntry {
-  return row;
-}
-
 /** The index key of a section. */
 export function sectionIndexKey(uri: ResourceUri, key: SectionKey): string {
   return `${uri}#${key}`;
@@ -681,18 +677,9 @@ export class StoreIndexer implements Indexer {
    * A failure keeps the chunks already saved, leaves the rest (the next backfill starts from the first unsaved row),
    * and backs off.
    */
-  /**
-   * Mark the rows a where finds unembedded (their vectors were dropped), a page at a time. A rewrite per row: the
-   * store's tables change rows by key, and have no one-statement update by a where.
-   */
+  /** Mark the rows a where finds unembedded (their vectors were dropped): one statement, no row read. */
   async #unembed(where: Where<IndexEntry>): Promise<void> {
-    const { store } = this.#options;
-    let at = 0;
-    for await (const row of storedRows(store.table('index'), { where })) {
-      await breathe(at);
-      at += 1;
-      await store.table('index').put(withoutVector(row));
-    }
+    await this.#options.store.table('index').updateWhere(where, { vectorHash: undefined });
   }
 
   #embed(rows: readonly IndexEntry[]): Promise<boolean> {

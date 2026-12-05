@@ -402,3 +402,15 @@ describe('transactions', () => {
     expect(value).toBe(ActorId.parse('act_5'));
   });
 });
+
+describe('bulk update', () => {
+  it('sets or clears scalar columns of every row a where matches in one statement, and refuses a JSON column', async () => {
+    const lines = store.table('ledger');
+    await lines.putAll(Array.from({ length: 10 }, (_, i) => ledger(i + 1, { purpose: 'search' })));
+    expect(await lines.updateWhere({ at: { lte: 10_004 } }, { purpose: 'index', cost: 1 })).toBe(4);
+    expect(await lines.totals({ sum: ['cost'], by: 'purpose' }).then((t) => t.map((g) => [g.group, g.count]).sort())).toEqual([['index', 4], ['search', 6]]);
+    expect(await lines.updateWhere({ purpose: 'search' }, { purpose: undefined })).toBe(6);
+    expect(await lines.count({ purpose: { exists: false } })).toBe(6);
+    expect((await refusal(store.table('runs').updateWhere({}, { args: {} } as never))).code).toBe('bad-query'); // eslint-disable-line @typescript-eslint/consistent-type-assertions -- a JSON column, on purpose
+  });
+});

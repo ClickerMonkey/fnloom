@@ -13,7 +13,7 @@ import type { StoreConnection, StoreDriver, StoreSql } from './driver.ts';
 import { type StoreTuning, storeEnv } from './env.ts';
 import { StoreError } from './errors.ts';
 import { HybridSearch } from './hybrid.ts';
-import type { AyepiPorts, HubStore, StoreFactory, StoreOptions, HubTable, Table, TableQuery, TextIndex, Totals, TotalsQuery, VectorIndex, Where } from './index.ts';
+import type { AyepiPorts, HubStore, StoreFactory, StoreOptions, HubTable, ScalarPatch, Table, TableQuery, TextIndex, Totals, TotalsQuery, VectorIndex, Where } from './index.ts';
 import { type TableChange, ensureMeta, isChange, migrateTable } from './migrate.ts';
 import { TABLE_DEFS, TABLE_NAMES, tableIndexes, tableLayout } from './schema.ts';
 import { DriverTable } from './table.ts';
@@ -123,6 +123,7 @@ class HookedTable<Row, Key> implements Table<Row, Key> {
   update(key: Key, patch: Partial<Row>): Promise<Row> { return this.#write([this.#codec.storedKey(key)], (t) => t.update(key, patch)); }
   remove(key: Key): Promise<boolean> { return this.#write([this.#codec.storedKey(key)], (t) => t.remove(key)); }
   removeWhere(where: Where<Row>, options?: { readonly limit?: number }): Promise<number> { return this.#write('all', (t) => t.removeWhere(where, options)); }
+  updateWhere(where: Where<Row>, set: ScalarPatch<Row>): Promise<number> { return this.#write('all', (t) => t.updateWhere(where, set)); }
 }
 
 /** The hub's store on a driver's connection, in a scope: the whole store, or one transaction (see `tx`). */
