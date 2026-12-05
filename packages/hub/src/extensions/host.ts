@@ -17,6 +17,7 @@ import type { ModelDefault } from '../execution/model-defaults.ts';
 import type { KeySignIn } from '../api/key-sign-ins.ts';
 import { storeQueueBackend, type OpenQueue, type QueueBackend, type QueueBackendContext } from '../execution/queue-backends.ts';
 import type { ScheduledJob } from '../jobs/index.ts';
+import type { SourceKindDriver } from '../sources/kinds.ts';
 import type { MarketplaceSource } from '../marketplace/index.ts';
 import { StoreDrivers, type StoreDriver } from '../store/driver.ts';
 import { storeOn } from '../store/driver-store.ts';
@@ -132,6 +133,7 @@ export interface ExtensionParts {
   readonly audit: ReadonlyArray<(bus: Pick<EventBus, 'subscribe'>) => () => void>;
   readonly exporters: readonly MetricsExporter[];
   readonly jobs: readonly ScheduledJob[];
+  readonly sourceKinds: readonly SourceKindDriver[];
   readonly apiSlices: readonly AnyPlugin[];
   readonly routes: readonly FileRoute[];
   readonly marketplaceSources: readonly MarketplaceSource[];
@@ -155,6 +157,7 @@ export function extensionParts(loaded: readonly LoadedExtension[], hub: HubServi
     }),
     exporters: each((e) => e.telemetry?.exporters),
     jobs: each((e) => e.jobs),
+    sourceKinds: each((e) => e.sourceKinds),
     apiSlices: each((e) => e.apiSlices),
     routes: each((e) => e.routes),
     marketplaceSources: each((e) => e.marketplaceSources),

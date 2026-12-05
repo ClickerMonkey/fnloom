@@ -196,6 +196,8 @@ export const NotificationLink = z.union([
   z.object({ budget: z.string().min(1) }),
   /** Settings › Updates. */
   z.object({ updates: z.literal('settings') }),
+  /** A context source on the Context page's Sources tab (`context-sources.ts`): one that paused at its budget, or holds files. */
+  z.object({ source: z.string().regex(/^csr_.+$/) }),
 ]);
 export type NotificationLink = z.infer<typeof NotificationLink>;
 

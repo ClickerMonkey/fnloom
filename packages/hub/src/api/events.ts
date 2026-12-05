@@ -11,6 +11,7 @@
  * - a pairing: the admins;
  * - system status, capabilities, fn numbers, resource forms, context changes and the hub's name: everyone signed in;
  * - a context trace's steps: the person running it.
+ * - a context source's change: the people who may see its group (the source module works them out).
  *
  * `Listeners` remembers which person and sign-in each socket subscribed as (the event guards add it), so "everyone"
  * means everyone listening, and a sign-out or a turned-off person (`access.ended`) ends their sockets' subscriptions.
@@ -89,6 +90,7 @@ export const ROUTES: { readonly [E in HubEventName]?: Route<E> } = {
   'resource.forms': ({ uri, forms }, to) => { to.everyone({ type: 'resource', uri, forms }); },
   'context.changed': ({ name }, to) => { to.everyone({ type: 'context', name }); },
   'ctx.trace.step': ({ trace, by, step }, to) => { to.people([by], { type: 'trace', trace, step }); },
+  'context.source': ({ source, group, change, to: people }, to) => { to.people(people, { type: 'source', source, group, change }); },
 };
 
 /** The names of the relayed events, typed (the table's keys). */

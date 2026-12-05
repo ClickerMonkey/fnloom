@@ -32,7 +32,7 @@ type HubModelInfo = {
   name: string;
   capabilities: string[];
   tier: "flagship" | "efficient" | "legacy" | "experimental";
-  roles: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image")[];
+  roles: ("metadata" | "ocr" | "chat" | "transcribe" | "dictate" | "speak" | "describe" | "decide" | "plan" | "sweep_check" | "sweep_write" | "compact" | "image" | "source_pick")[];
   contextWindow?: number | undefined;
   pricing?: {
     input: number;

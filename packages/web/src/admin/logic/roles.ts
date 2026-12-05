@@ -41,6 +41,10 @@ export const ROLE_WORDS = {
     label: 'Pictures', about: 'Makes and edits pictures for systems that ask for them (a call that names its own model uses that one). Until one is set, fns that make or edit pictures are unavailable.',
     can: 'make pictures',
   },
+  source_pick: {
+    label: 'Source file picker', about: 'Decides from file names which files a context source imports, following each source’s decision instructions. When not set it uses the Decisions model.',
+    can: 'decide',
+  },
 } as const satisfies Record<ModelRole, { label: string; about: string; can: string }>;
 
 /** Where a role's setting came from, in words. */

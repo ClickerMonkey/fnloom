@@ -67,6 +67,7 @@ export * from './context-trace.ts';
 export * from './context-insight.ts';
 export * from './context-fit.ts';
 export * from './context-plan.ts';
+export * from './context-sources.ts';
 export * from './people-only.ts';
 export * from './objects.ts';
 export * from './ports.ts';

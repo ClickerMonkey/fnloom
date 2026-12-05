@@ -24,6 +24,9 @@ import { contextOf, extensionParts, extensionViews, ExtensionBundleRoute, LICENS
 import type { HubExtension } from '../extensions/index.ts';
 import { ExtensionHubFns, NO_EXTENSION_HUB_FNS } from '../extensions/hub-fns.ts';
 import { JobScheduler } from '../jobs/index.ts';
+
+/** How often due context sources are looked for (ms). */
+const SOURCES_TICK = 60_000;
 import { classifyEnvelope } from '../execution/queue-tags.ts';
 import { BusRelay } from '../bus/relay.ts';
 import { crossHubEvents } from '../api/events.ts';
@@ -301,6 +304,19 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
         },
       });
     }
+    // context sources: every minute, the due ones sync (or their browser is told), once across hubs
+    jobs.add({
+      name: 'context.sources.sync', every: SOURCES_TICK,
+      run: async () => {
+        try {
+          const due = await hub.resources.sources.tick();
+          if (due > 0) log.info('context.sources.due', { due });
+        } catch (error) {
+          log.warn('context.sources.tick.failed', {}, error);
+        }
+      },
+    });
+    for (const kind of added.sourceKinds) hub.resources.sources.kinds.add(kind);
     for (const job of added.jobs) jobs.add(job);
 
     const { FNLOOM_ADMIN_EMAIL: email, FNLOOM_ADMIN_PASSWORD: password } = settings.authEnv;

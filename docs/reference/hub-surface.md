@@ -677,7 +677,7 @@ from its own plugin (`packages/hub/src/api/web/`). Every endpoint is served on `
 the table says `GET`) and on the `/ws` socket by its `ws` id, except the ones marked "HTTP only" (a cookie, a redirect
 or a file). Event channels are on the socket only.
 
-293 endpoints and 3 event channels; 116 endpoints are for admins only, and 130 are also hub fns.
+312 endpoints and 3 event channels; 116 endpoints are for admins only, and 130 are also hub fns.
 
 **Guards.** "signed in" is the `bearerAuth` guard (a valid access token); "admin" is `adminOnly`, which refuses anyone
 who isn't an admin. Inside an endpoint the hub also applies the person's access (what they may see) and checks that
@@ -844,7 +844,7 @@ the spec (health checks, presigned files, API docs, hub MCPs, systems' client bu
 
 | Endpoint (ws) | HTTP | Who | Input | Output | Hub fn | What it does |
 |---|---|---|---|---|---|---|
-| `browseResources` | POST | signed in | `{ cursor?: string, limit?: number, search?: string, system?: SystemName, family?: FormatFamily, source?: 'system' \| 'upload' \| 'web' \| 'run', under?: string, form?: FormKind, missing?: FormKind, group?: ResourceGrouping, in?: string, query?: ListQuery }` | `ResourcePage` | `hub/resource_list` | List resources (files, pages, uploads) from every system and the hub, filtered, grouped and paged. |
+| `browseResources` | POST | signed in | `{ cursor?: string, limit?: number, search?: string, system?: SystemName, family?: FormatFamily, source?: 'system' \| 'upload' \| 'web' \| 'run' \| 'source', under?: string, form?: FormKind, missing?: FormKind, group?: ResourceGrouping, in?: string, query?: ListQuery }` | `ResourcePage` | `hub/resource_list` | List resources (files, pages, uploads) from every system and the hub, filtered, grouped and paged. |
 | `resourceForms` | POST | signed in | `{ uri: ResourceUri }` | `ResourceForms` |  | A resource the person may see, with the forms made from it and the ones that could be. |
 | `readResource` | POST | signed in | `ResourceReadArgs` | `ResourceReadResult` | `hub/resource_read` | Read a resource as text: its primary form (markdown for pages, tables for spreadsheets, pages for a PDF) or a chosen form, whole or by sections. |
 | `convertResource` | POST | signed in | `{ uri: ResourceUri, kind: FormKind }` | `FormRecord` | `hub/resource_convert` | Make a form now (describe, OCR, transcribe, convert) and answer when it is made. |
@@ -897,6 +897,30 @@ the spec (health checks, presigned files, API docs, hub MCPs, systems' client bu
 | `sweepContext` | POST | signed in | `ContextSweepArgs` | `SweepSummary` | `hub/ctx_sweep` | Sweep context groups the person manages now: compare items by meaning and propose merges (with one combined text), contradictions to settle, links between related items, splits, moves to a better group and answers due to be checked again. Nothing changes until someone accepts a proposal. |
 | `exportContextGroup` | POST | signed in | `ContextExportArgs` | `ContextExportResult` | `hub/ctx_export` | A context group's items (not its sub-groups') as a context folder: one markdown file per item with a YAML header (key, title, summary, question, when, tags). |
 | `importContextGroup` | POST | signed in | `ContextImportArgs` | `ContextImportResult` | `hub/ctx_import` | Bring context files (markdown with a YAML header, as hub/ctx_export makes them) into a group the person may add to, as their items; the same file again updates its item. |
+
+### `contextSources`
+
+| Endpoint (ws) | HTTP | Who | Input | Output | Hub fn | What it does |
+|---|---|---|---|---|---|---|
+| `sourceKinds` | GET | signed in |  | `SourceKindInfo[]` |  | The kinds of source and which this hub can add now. |
+| `contextSources` | POST | signed in | `ContextSourcesQuery` | `ContextSourceView[]` |  | Body: The sources of a group (and its sub-groups, `sub`), or every source the person can see. |
+| `contextSource` | POST | signed in | `{ id: ContextSourceId }` | `ContextSourceView` |  |  |
+| `addContextSource` | POST | signed in | `ContextSourceAddArgs` | `ContextSourceView` |  | Body: Adding a source. |
+| `updateContextSource` | POST | signed in | `ContextSourceUpdateArgs` | `ContextSourceUpdated` |  | Body: Changing a source: a field set to `null` goes back to its default (a budget, a status, a model). |
+| `removeContextSource` | POST | signed in | `ContextSourceRemoveArgs` | `ContextSourceRemoved` |  | Body: Remove a source: everything it imported is removed absolutely (its audit notes stay). |
+| `syncContextSource` | POST | signed in | `SourceSyncArgs` | `SourceSyncStarted` |  | Start a sync (or a dry run, which changes nothing). |
+| `previewSourceList` | POST | signed in | `SourceListPreviewArgs` | `SourcePreview` |  | A dry run of a page of names the browser listed: what would happen, nothing kept. |
+| `sourceListPage` | POST | signed in | `SourceListPageArgs` | `SourceListPageResult` |  | A page of names the browser listed for a sync. |
+| `sourceWanted` | POST | signed in | `SourceWantedArgs` | `SourceWanted` |  | The files still to upload (a tab that reopens resumes from these). |
+| `sourceFileReady` | POST | signed in | `SourceFileReadyArgs` | `SourceFileRecord` |  | A file the browser uploaded, handed over to be imported. |
+| `sourceFiles` | POST | signed in | `SourceFilesQuery` | `SourceFilesPage` |  | Body: The ledger, filtered: by decision, by who decided (`user`, `model`, `llm`, `rules`), by type, under a folder, by words. |
+| `decideSourceFiles` | POST | signed in | `SourceDecideArgs` | `SourceDecideResult` |  | A person's include or exclude: final, never changed by a model. |
+| `reevaluateSource` | POST | signed in | `SourceReevaluateArgs` | `SourceReevaluateResult` |  | Body: Re-evaluate: `apply: false` previews (what would be asked, and the cost); `apply: true` asks. |
+| `pauseContextSources` | POST | signed in | `SourcePauseArgs` | `SourcePauseResult` |  | Body: Pause or resume one source, or every source of a group (and its sub-groups), or of the hub (admins). |
+| `rollbackSource` | POST | signed in | `SourceRollbackArgs` | `SourceRollbackResult` |  | Body: Roll back to a version: `apply: false` previews. |
+| `releaseSourceFile` | POST | signed in | `SourceReleaseArgs` | `SourceFileRecord` |  | Body: Let a file the personal-data check held in (`import`) or exclude it. |
+| `sourceSyncs` | POST | signed in | `SourceSyncsQuery` | `SourceSyncsPage` |  |  |
+| `sourceAudit` | POST | signed in | `SourceAuditQuery` | `SourceAuditPage` |  |  |
 
 ### `contextPlan`
 

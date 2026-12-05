@@ -85,6 +85,11 @@ export interface ContentStore {
   finish(upload: string): Promise<ContentRef>;
   /** A presigned download that saves as `name`. */
   presignDownload(ref: ContentRef, name: string): Promise<string>;
+  /**
+   * Delete the bytes stored under a hash (a context source's absolute removal, once nothing else keeps them); false when
+   * none were. Absent on a store that can't delete.
+   */
+  remove?(hash: string): Promise<boolean>;
 }
 
 /** Web push (VAPID): sends a notification to a user's subscribed browsers. Subscriptions the browser dropped are removed. */

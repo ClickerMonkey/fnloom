@@ -227,6 +227,33 @@ never compared. Its checks use the **Context sweep checks** role and its texts t
 **History.** Every change to an item is kept with who made it and why, and the last 20 versions can be opened and
 reverted from the item's page. Undoing a turn also puts back the context it changed.
 
+### Sources
+
+A **source** keeps a set of files as context in one group, and keeps it in step with where the files come from. Add one
+on the Context page's **Sources** tab (it needs manage on the group): a **zip** you upload, **files** you pick, or a
+**folder on your computer** that the browser walks (keep the tab open while it syncs). Cloud sources come later.
+
+- **Rules first.** A source takes documents and text by default; choose other kinds of file, folders to include or
+  exclude (excluding a folder rules out everything under it), name patterns and a size limit. Files the rules drop cost
+  nothing.
+- **Deciding.** Without decision instructions, every file the rules let through is imported. With them, the **Source
+  file picker** role (a decision model; without one of its own it uses the Decisions role's) answers yes or no per file
+  name, in calls of as many names as the model takes, or a chat model reads up to 256 names per call (set per source)
+  and gives a reason for each. Only names are sent, never content. A folder with many files under it is asked about
+  first, so one "no" leaves out all of it.
+- **The ledger.** Every file a source has seen is listed with its decision, who or what made it and why. A decided file
+  is never asked about again; a changed file that is in is imported again. Your include or exclude is final: no model
+  changes it. **Re-evaluate** asks again about what a model decided and what is undecided, after showing what would be
+  asked and what it would cost.
+- **Removal is absolute.** Excluding an imported file, or the file going away at the source, deletes its context items,
+  their history and index entries and its stored content; a one-line note in the source's audit says what, who and why.
+- **Safety.** **Dry run** shows what a sync would do and what deciding would cost, and keeps nothing. A personal-data
+  check holds files that look like they have personal data until someone lets them in. **Pause** stops one source or
+  every source of a group. Each sync is a version you can **roll back** to; a budget pauses the source when it is
+  reached and tells its owner.
+- **When it syncs.** By hand, on a schedule (hourly, daily, weekly or every so many minutes) or live where the kind of
+  source supports it. Everything a sync does shows as it happens, to everyone who can see the group.
+
 ### Context that keeps its meaning
 
 Documents and files are split into sections that are worth reading on their own: a heading with nothing under it joins

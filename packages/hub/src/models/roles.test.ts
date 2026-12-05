@@ -81,7 +81,7 @@ describe('model roles', () => {
     expect(await service.resolve('transcribe')).toEqual({ model: 'gpt-4o', provider: 'openai' });
     expect(await service.clear('transcribe', ADMIN)).toMatchObject({ from: 'env', resolved: { model: 'whisper-1' } });
     expect(changed()).toBe(2);
-    expect((await service.list()).map((r) => r.role)).toEqual(['chat', 'transcribe', 'dictate', 'speak', 'describe', 'ocr', 'decide', 'metadata', 'plan', 'sweep_check', 'sweep_write', 'compact', 'image']);
+    expect((await service.list()).map((r) => r.role)).toEqual(['chat', 'transcribe', 'dictate', 'speak', 'describe', 'ocr', 'decide', 'metadata', 'plan', 'sweep_check', 'sweep_write', 'compact', 'image', 'source_pick']);
   });
 
   it('keep the decide role to decision models, with its threshold, and resolve a job’s own choice the same way', async () => {
@@ -106,8 +106,8 @@ describe('model roles', () => {
     expect(await service.isSet('decide')).toBe(false);
     // clearing a role with nothing stored changes nothing, so it announces nothing
     await service.clear('decide', ADMIN);
-    // the metadata role falls back to the decide role's model, and the sweep's roles to those two, so they follow each change of it
-    expect(roleChanges).toEqual(['decide', 'metadata', 'sweep_check', 'sweep_write', 'decide', 'metadata', 'sweep_check', 'sweep_write']);
+    // the metadata role falls back to the decide role's model, the sweep's roles to those two and the source file picker to decide, so they follow each change of it
+    expect(roleChanges).toEqual(['decide', 'metadata', 'sweep_check', 'source_pick', 'sweep_write', 'decide', 'metadata', 'sweep_check', 'source_pick', 'sweep_write']);
   });
 
   it('give the metadata role the decide model when it can chat, else the chat model, and say which and why', async () => {

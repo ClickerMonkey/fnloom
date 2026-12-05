@@ -37,6 +37,8 @@ export const ContextBrowseQuery = z.object({
   remember: z.literal('1'),
   /** The "make context from a resource" dialog. */
   from: z.literal('1'),
+  /** The Sources tab's open source (`csr_…`). */
+  source: z.string().regex(/^csr_.+$/),
 }).partial();
 export type ContextBrowseQuery = z.infer<typeof ContextBrowseQuery>;
 

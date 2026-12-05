@@ -61,12 +61,18 @@ export function defaultChoice(role: ModelRole, defaults: RoleDefaults): RoleChoi
     // the sweep's roles borrow the decide and metadata roles' models when they have none of their own (`StoreModelRoles.get`)
     // compaction uses the chat's own model unless this role is set (`execution/compaction.ts`)
     // pictures are made and edited only once an admin picks a model: image fns are unavailable, with why, until then
-    case 'speak': case 'describe': case 'ocr': case 'sweep_check': case 'sweep_write': case 'compact': case 'image': return undefined;
+    // the source file picker borrows the decide role's model when it has none of its own (`StoreModelRoles.get`)
+    case 'speak': case 'describe': case 'ocr': case 'sweep_check': case 'sweep_write': case 'compact': case 'image': case 'source_pick': return undefined;
   }
 }
 
 /** The role a sweep role borrows its model from when it has none of its own. */
 export const SWEEP_BORROWS = { sweep_check: 'decide', sweep_write: 'metadata' } as const satisfies Partial<Record<ModelRole, ModelRole>>;
+/** Every role that borrows another's model when it has none of its own: the sweep's, and the source file picker (the Decisions role's). */
+export const ROLE_BORROWS = { ...SWEEP_BORROWS, source_pick: 'decide' } as const satisfies Partial<Record<ModelRole, ModelRole>>;
+/** A role that borrows another's model. */
+type BorrowingRole = keyof typeof ROLE_BORROWS;
+const borrows = (role: ModelRole): role is BorrowingRole => Object.hasOwn(ROLE_BORROWS, role);
 
 /** The words a role goes by in a fallback's reason. */
 const ROLE_WORDS: Partial<Record<ModelRole, string>> = { decide: 'Decisions', metadata: 'Context metadata' };
@@ -170,9 +176,9 @@ export class StoreModelRoles implements ModelRoles {
   async get(role: ModelRole): Promise<ModelRoleView> {
     const stored = await this.#deps.store.table('modelRoles').get(role);
     const fallback = defaultChoice(role, this.#deps.defaults);
-    if ((role === 'sweep_check' || role === 'sweep_write') && stored === undefined) {
-      // no model of its own: the role it borrows from (the decide role for checks, the metadata role for writing)
-      const from = SWEEP_BORROWS[role];
+    if (borrows(role) && stored === undefined) {
+      // no model of its own: the role it borrows from (the decide role for checks and picking files, the metadata role for writing)
+      const from = ROLE_BORROWS[role];
       const lender = await this.get(from);
       const model = lender.choice === undefined ? undefined : roleModel(lender.choice);
       if (model === undefined) return { role, from: 'none' };
@@ -213,7 +219,7 @@ export class StoreModelRoles implements ModelRoles {
 
   async isSet(role: ModelRole): Promise<boolean> {
     if (role === 'metadata') return (await this.#choice('metadata')) !== undefined || (await this.#choice('decide')) !== undefined;
-    if (role === 'sweep_check' || role === 'sweep_write') return (await this.#choice(role)) !== undefined || this.isSet(SWEEP_BORROWS[role]);
+    if (borrows(role)) return (await this.#choice(role)) !== undefined || this.isSet(ROLE_BORROWS[role]);
     return (await this.#choice(role)) !== undefined;
   }
 
@@ -221,7 +227,7 @@ export class StoreModelRoles implements ModelRoles {
   #changed(role: ModelRole): void {
     this.#deps.bus.publish('model.role.changed', { role });
     if (role === 'decide' || role === 'chat') this.#deps.bus.publish('model.role.changed', { role: 'metadata' });
-    if (role === 'decide') this.#deps.bus.publish('model.role.changed', { role: 'sweep_check' });
+    if (role === 'decide') { this.#deps.bus.publish('model.role.changed', { role: 'sweep_check' }); this.#deps.bus.publish('model.role.changed', { role: 'source_pick' }); }
     if (role === 'metadata' || role === 'decide' || role === 'chat') this.#deps.bus.publish('model.role.changed', { role: 'sweep_write' });
   }
 

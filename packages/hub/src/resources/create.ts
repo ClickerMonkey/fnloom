@@ -31,6 +31,11 @@ import { HubFormModels } from './models.ts';
 import { LinkRawReader, linkSource } from './raw.ts';
 import { FormReader } from './reader.ts';
 import { badges, isHubUri } from './rules.ts';
+import { InlineImportQueue } from '../sources/imports.ts';
+import { SourceKinds } from '../sources/kinds.ts';
+import { SourcePicker } from '../sources/pick.ts';
+import { AbsoluteRemoval } from '../sources/removal.ts';
+import { ContextSources } from '../sources/service.ts';
 
 /** Builds the resources module. */
 export const resourcesModule: ModuleFactory<'resources'> = ({ hub, hubActor }) => {
@@ -93,6 +98,23 @@ export const resourcesModule: ModuleFactory<'resources'> = ({ hub, hubActor }) =
     },
     settings: { nearest: settings.FNLOOM_CONTEXT_SWEEP_NEAREST, max: settings.FNLOOM_CONTEXT_SWEEP_MAX, minChars: settings.FNLOOM_CONTEXT_MIN_CHARS },
   });
+  // context sources: their file picker by the Source file picker role (else Decisions), an LLM by the metadata role's model
+  const sources = new ContextSources({
+    store, clock, log, bus, hubActor, owners: () => owners, library: () => library, forms: () => forms, context: () => context, content,
+    picker: new SourcePicker({
+      decider: () => hub.models.decider, llm: () => hub.execution.llm, llmModel: () => hub.models.roles.resolve('metadata'),
+      pickChoice: async () => {
+        const view = await hub.models.roles.get('source_pick');
+        return view.from === 'setting' && view.choice !== undefined ? roleModel(view.choice) : undefined;
+      },
+    }),
+    removal: new AbsoluteRemoval({ store, graph: () => hub.contextor.graph, indexer: () => hub.index.indexer, content, clock, log, onContext }),
+    queue: new InlineImportQueue(log, settings.FNLOOM_SOURCE_IMPORTS),
+    kinds: new SourceKinds((capability) => hub.capabilities.has(capability)),
+    models: () => hub.execution.llm.models(),
+    notify: (input) => hub.chat.notifications.notify(input), ledger: { record: (entry, shares) => hub.execution.ledger.record(entry, shares) },
+    settings: { maxFiles: settings.FNLOOM_SOURCE_MAX_FILES, maxBytes: settings.FNLOOM_SOURCE_MAX_BYTES },
+  });
 
   // the Context page's views: traces and the tester, usage counts, costs, activity, feedback, health, tests, contributors
   const ledgerSpend = new LedgerSpend(store);
@@ -131,7 +153,7 @@ export const resourcesModule: ModuleFactory<'resources'> = ({ hub, hubActor }) =
   let pruneTraces: ReturnType<typeof setInterval> | undefined;
   return {
     services: {
-      library, forms, reader, context, questions, owners, sweep, folders: new ContextFolders({ store, owners: () => owners, clock }), insight,
+      library, forms, reader, context, questions, owners, sweep, folders: new ContextFolders({ store, owners: () => owners, clock }), insight, sources,
       // a model that can't see reads an image as a block it can ask about while the describe role has a model
       content: new FormMessageContent({ forms, reader, content, log, answersImages: async () => (await models.model('description')) !== undefined, tasks: () => hub.workers.tasks }),
       images: new HubImageQuestions({ forms, content, models, tasks: () => hub.workers.tasks }),

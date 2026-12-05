@@ -28,6 +28,7 @@ import { fakeChat } from '../chat/test/fakes.ts';
 import { fakeAdmin } from '../admin/test/fakes.ts';
 import { fakeResources } from '../resources/test/fakes.ts';
 import { fakeContext, fakeInsight } from '../context/test/fakes.ts';
+import { fakeSources } from '../context/sources/test/fakes.ts';
 import { fakeFnsApi } from '../fns/test/fakes.ts';
 import { FnInfoStore } from '../fns/state/fn-info.ts';
 import { FnNotices } from '../fns/state/fn-notices.ts';
@@ -265,7 +266,7 @@ export function fakePages(list: readonly SystemPageView[] = [], events = fakeUse
 }
 
 /** Every store, built on fakes. `signedIn` starts the session signed in. */
-export function fakeStores(options: { signedIn?: boolean; api?: ReturnType<typeof fakeApi>; admin?: ReturnType<typeof fakeAdmin>; pages?: readonly SystemPageView[]; install?: InstallPlatform; context?: ReturnType<typeof fakeContext>; member?: boolean } = {}) {
+export function fakeStores(options: { signedIn?: boolean; api?: ReturnType<typeof fakeApi>; admin?: ReturnType<typeof fakeAdmin>; pages?: readonly SystemPageView[]; install?: InstallPlatform; context?: ReturnType<typeof fakeContext>; sources?: ReturnType<typeof fakeSources>; member?: boolean } = {}) {
   const store = memoryStore();
   const api = options.api ?? fakeApi();
   const events = fakeUserEvents();
@@ -277,6 +278,7 @@ export function fakeStores(options: { signedIn?: boolean; api?: ReturnType<typeo
   const resources = fakeResources();
   const context = options.context ?? fakeContext();
   const insight = fakeInsight();
+  const sources = options.sources ?? fakeSources();
   const fns = fakeFnsApi();
   const data = fakeDataApi();
   const vault = fakeVaultApi();
@@ -298,6 +300,7 @@ export function fakeStores(options: { signedIn?: boolean; api?: ReturnType<typeo
     resources: resources.resources,
     context: context.context,
     contextInsight: insight.insight,
+    sources: sources.sources,
     fns: new FnInfoStore(fns, events.subscribe),
     fnNotices: new FnNotices(fns),
     modelNames: new ModelNamesStore(fns),
@@ -314,7 +317,7 @@ export function fakeStores(options: { signedIn?: boolean; api?: ReturnType<typeo
     https: new HttpsStore(api.https),
     updates: new UpdatesStore(api.updates),
   };
-  return { stores, api, events, connection, store, chat, admin, resources, context, insight, fns, data, pages, vault };
+  return { stores, api, events, connection, store, chat, admin, resources, context, insight, sources, fns, data, pages, vault };
 }
 
 /**

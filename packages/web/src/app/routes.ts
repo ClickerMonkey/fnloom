@@ -337,6 +337,8 @@ export async function notificationTarget(link: NotificationLink, sessionOf: Sess
   if ('budget' in link) { return links.limits(); }
   if ('updates' in link) { return links.settings('updates'); }
   if ('vault' in link) { return links.vaultEntry(link.vault, link.target === undefined || link.target === 'hosts' ? {} : { set: link.target }); }
+  // a context source, open on the Context page's Sources tab
+  if ('source' in link) { return links.context({ tab: 'sources', source: link.source }); }
   // the Context page (its Review tab) or one item's page
   if ('context' in link) {
     const item = QualifiedName.safeParse(link.context);

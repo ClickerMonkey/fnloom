@@ -26,6 +26,7 @@ import { cookieMark, SessionStore } from '../state/session.ts';
 import { ResourcesStore } from '../resources/state/resources.ts';
 import { ContextStore } from '../context/state/context.ts';
 import { ContextInsightStore } from '../context/state/insight.ts';
+import { SourcesStore } from '../context/sources/state/sources.ts';
 import { FnInfoStore } from '../fns/state/fn-info.ts';
 import { FnNotices } from '../fns/state/fn-notices.ts';
 import { ModelNamesStore } from '../fns/state/model-names.ts';
@@ -110,6 +111,7 @@ export function createStores(win: Window): Stores {
     resources,
     context: new ContextStore({ api: api.context, events: api.contextEvents }),
     contextInsight: new ContextInsightStore({ api: api.insight, events: api.traceEvents }),
+    sources: new SourcesStore({ api: api.sources, events: api.sourceEvents, sender: new XhrFileSender() }),
     fns: new FnInfoStore(api.fns, api.userEvents),
     fnNotices: new FnNotices(api.fns),
     modelNames: new ModelNamesStore(api.fns),

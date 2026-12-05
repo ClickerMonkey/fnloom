@@ -12,6 +12,7 @@ import { notificationsApi, userEvents, type NotificationsApi, type UserEvents } 
 import { resourceEvents, resourcesApi, type ResourceEvents, type ResourcesApi } from '../resources/api/resources.ts';
 import { contextApi, contextEvents, type ContextApi, type ContextEvents } from '../context/api/context.ts';
 import { insightApi, traceEvents, type InsightApi, type TraceEvents } from '../context/api/insight.ts';
+import { sourceEvents, sourcesApi, type SourceEvents, type SourcesApi } from '../context/sources/api.ts';
 import { fnsApi, type FnsApi } from '../fns/api.ts';
 import { graphApi, type GraphApi } from '../graph/api/graph.ts';
 import { dataApi, type DataApi } from '../data/api.ts';
@@ -51,6 +52,9 @@ export interface Api {
   /** The pages live systems add (item 9). */
   readonly pages: SystemPagesApi;
   readonly contextEvents: ContextEvents;
+  /** Context sources, and their live changes. */
+  readonly sources: SourcesApi;
+  readonly sourceEvents: SourceEvents;
   readonly connection: Connection;
 }
 
@@ -80,6 +84,8 @@ export function createApi(hub: Hub, me: () => ActorId | undefined): Api {
     vault: vaultApi(hub),
     pages: systemPagesApi(hub),
     contextEvents: contextEvents(events),
+    sources: sourcesApi(hub),
+    sourceEvents: sourceEvents(events),
     connection: hub.connection,
   };
 }

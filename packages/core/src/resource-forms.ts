@@ -64,12 +64,14 @@ export const ResourceSource = z.discriminatedUnion('from', [
   z.object({ from: z.literal('upload'), by: ActorId }),
   z.object({ from: z.literal('web'), url: HttpUrl, finalUrl: HttpUrl.optional(), fetchedAt: Timestamp, rendered: z.boolean() }),
   z.object({ from: z.literal('run'), run: RunId, fn: QualifiedName }),
+  /** Imported by a context source (`context-sources.ts`) for its owner. */
+  z.object({ from: z.literal('source'), source: z.string().regex(/^csr_.+$/), by: ActorId }),
 ]);
 export type ResourceSource = z.infer<typeof ResourceSource>;
 export type ResourceSourceKind = ResourceSource['from'];
 
 /** Every kind of source, for filters: exactly `ResourceSource`'s kinds (a new one fails to compile here until listed). */
-export const RESOURCE_SOURCES = ['system', 'upload', 'web', 'run'] as const;
+export const RESOURCE_SOURCES = ['system', 'upload', 'web', 'run', 'source'] as const;
 true satisfies Same<(typeof RESOURCE_SOURCES)[number], ResourceSourceKind>;
 
 /**

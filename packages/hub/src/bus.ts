@@ -9,7 +9,7 @@ import type {
   ActorId, Approval, AuthSessionId, BudgetRule, ChatMessage, DeliveryView, FnRecord, FnStats, HandlerCall, HubMcpId, MessageId, PairingRequest, Presence, QualifiedName, ResourceChange,
   FormKind, OutputLine, ResourceRoot, ResourceUri, RunId, RunUpdate, SessionControls, SessionId, SessionSummary, StateFieldValue, SystemName, SystemStatus, Notification,
   HubIdentity, ModelRole, StreamedCite, TurnId, Compaction,
-  ZdrUse, AccessTarget, ShareRule, VaultUse, ModelCallId, Modality, Usd, ContextStatusAction, ChatAccess, ContextTraceId, TraceStep,
+  ZdrUse, AccessTarget, ShareRule, VaultUse, ModelCallId, Modality, Usd, ContextStatusAction, ChatAccess, ContextTraceId, TraceStep, ContextGroupId, ContextSourceId, SourceAuditRecord, SourceChange,
 } from '@fnloom/core';
 
 /** Every internal event, by name. */
@@ -71,6 +71,10 @@ export interface HubEvents {
   'context.changed': { name: QualifiedName };
   /** A step of a context trace (`core/context-trace.ts`), for the person running it: the Search tab's tree fills live. */
   'ctx.trace.step': { trace: ContextTraceId; by: ActorId; step: TraceStep };
+  /** A context source changed (progress, decisions, imports), told to `to`: the people who may see its group. */
+  'context.source': { source: ContextSourceId; group: ContextGroupId; change: SourceChange; to: readonly ActorId[] };
+  /** A context source's audit note (`sourceAudit`): created, changed, synced, re-evaluated, paused, rolled back, removed, files decided or removed. */
+  'source.audit': SourceAuditRecord;
   'capabilities.changed': Record<string, never>;
   /** Plan item 7: an admin set or cleared a model role, so the fns that need it (`FnDecl.roles`) are worked out again. */
   'model.role.changed': { role: ModelRole };
@@ -153,6 +157,7 @@ export const AUDIT_EVENTS = {
   'model.call': 'A model call ended, or a hook refused it.',
   'mcp.call': 'An MCP client called a fn.',
   'context.decision': 'Context proposals were accepted or rejected, or context items were approved, hidden, restored or removed.',
+  'source.audit': 'A context source was created, changed, synced, re-evaluated, paused, resumed, rolled back or removed; a person included or excluded its files; or files were removed from it.',
 } as const satisfies { readonly [E in HubEventName]?: string };
 
 /** An auditable event's name. */

@@ -68,6 +68,10 @@ export const ID_PREFIXES = {
   /** A context proposal, and one change in a context item's history (`context-owners.ts`). */
   contextProposal: 'cpr',
   contextChange: 'cch',
+  /** A context source, one of its syncs (versions), and one line of its audit (`context-sources.ts`). */
+  contextSource: 'csr',
+  sourceSync: 'ssy',
+  sourceAudit: 'sau',
   /** A chat's compaction (`records/compaction.ts`). */
   compaction: 'cmp',
   /** One import or sync of context, with what it cost (`context-costs.ts`). */

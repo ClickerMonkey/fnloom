@@ -51,6 +51,13 @@ import {
   ContextGroupTree, ContextGroupUpdateArgs, ContextGroupView, ContextHistoryPage, ContextHistoryQuery, ContextImportArgs, ContextImportResult, ContextMoveArgs, ContextOwnerSetArgs,
   ContextProposalsPage, ContextProposalsQuery, ContextRevertArgs, ContextSweepArgs, ContextWriteResult, ForgetResult, RememberResult, SweepSummary,
 } from './context-owners.ts';
+import {
+  ContextSourceAddArgs, ContextSourceId, ContextSourceRemoveArgs, ContextSourceRemoved, ContextSourcesQuery, ContextSourceUpdateArgs, ContextSourceUpdated, ContextSourceView, SourceAuditPage,
+  SourceAuditQuery, SourceChange, SourceDecideArgs, SourceDecideResult, SourceFileReadyArgs, SourceFileRecord, SourceFilesPage, SourceFilesQuery, SourceKindInfo, SourceListPageArgs,
+  SourceListPageResult, SourceListPreviewArgs, SourcePauseArgs, SourcePreview, SourcePauseResult, SourceReevaluateArgs, SourceReevaluateResult, SourceReleaseArgs, SourceRollbackArgs, SourceRollbackResult, SourceSyncArgs,
+  SourceSyncsPage, SourceSyncsQuery, SourceSyncStarted, SourceWanted, SourceWantedArgs,
+} from './context-sources.ts';
+import { ContextGroupId } from './context-owners.ts';
 import { FnMetrics, FnMetricsDay, FnMetricsQuery } from './metrics.ts';
 import { DictationAudio, DictationHeard, ModelCall, ModelRole, ModelRoleView, RoleChoice } from './model-calls.ts';
 import { ConfigSecrets } from './config-secrets.ts';
@@ -275,6 +282,8 @@ export const UserEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('context'), name: QualifiedName }),
   /** A step of a context trace this person is running (the Search tab's tree fills live). */
   z.object({ type: z.literal('trace'), trace: ContextTraceId, step: TraceStep }),
+  /** A context source changed (progress, decisions, imports): to the people who may see its group. */
+  z.object({ type: z.literal('source'), source: ContextSourceId, group: ContextGroupId, change: SourceChange }),
   /** Build 8: the hub's display name changed; every open tab shows the new one. */
   z.object({ type: z.literal('identity'), identity: HubIdentity }),
 ]);
@@ -815,6 +824,44 @@ export const contextInsightSlice = spec({
     /** The person's Context page choices ("Just this group"), kept on the hub so they follow them to every device. */
     contextPrefs: { body: z.object({}), response: ContextPagePrefs, ws: 'contextPrefs' },
     setContextPrefs: { body: ContextPagePrefs, response: ContextPagePrefs, ws: 'setContextPrefs' },
+  }),
+});
+
+/**
+ * Context sources (`context-sources.ts`): sets of files imported as context into a group, decided file by file from
+ * their names (by rules, a decision model, an LLM or a person) and kept in step. Everyone signed in may call each; the
+ * hub checks their level in the source's group (view to see it, add to sync it, manage to change it or decide files).
+ * The browser lists a local folder or picked files with `sourceListPage`, uploads the wanted ones with `upload` and
+ * `uploaded`, and hands each over with `sourceFileReady`; progress and decisions come back as `source` user events.
+ */
+export const contextSourcesSlice = spec({
+  endpoints: use(tel, hubAuth).group({
+    /** The kinds of source and which this hub can add now. */
+    sourceKinds: { method: 'GET', response: z.array(SourceKindInfo), ws: 'sourceKinds' },
+    contextSources: { body: ContextSourcesQuery, response: z.array(ContextSourceView), ws: 'contextSources' },
+    contextSource: { body: z.object({ id: ContextSourceId }), response: ContextSourceView, ws: 'contextSource' },
+    addContextSource: { body: ContextSourceAddArgs, response: ContextSourceView, ws: 'addContextSource' },
+    updateContextSource: { body: ContextSourceUpdateArgs, response: ContextSourceUpdated, ws: 'updateContextSource' },
+    removeContextSource: { body: ContextSourceRemoveArgs, response: ContextSourceRemoved, ws: 'removeContextSource' },
+    /** Start a sync (or a dry run, which changes nothing). */
+    syncContextSource: { body: SourceSyncArgs, response: SourceSyncStarted, ws: 'syncContextSource' },
+    /** A dry run of a page of names the browser listed: what would happen, nothing kept. */
+    previewSourceList: { body: SourceListPreviewArgs, response: SourcePreview, ws: 'previewSourceList' },
+    /** A page of names the browser listed for a sync. */
+    sourceListPage: { body: SourceListPageArgs, response: SourceListPageResult, ws: 'sourceListPage' },
+    /** The files still to upload (a tab that reopens resumes from these). */
+    sourceWanted: { body: SourceWantedArgs, response: SourceWanted, ws: 'sourceWanted' },
+    /** A file the browser uploaded, handed over to be imported. */
+    sourceFileReady: { body: SourceFileReadyArgs, response: SourceFileRecord, ws: 'sourceFileReady' },
+    sourceFiles: { body: SourceFilesQuery, response: SourceFilesPage, ws: 'sourceFiles' },
+    /** A person's include or exclude: final, never changed by a model. */
+    decideSourceFiles: { body: SourceDecideArgs, response: SourceDecideResult, ws: 'decideSourceFiles' },
+    reevaluateSource: { body: SourceReevaluateArgs, response: SourceReevaluateResult, ws: 'reevaluateSource' },
+    pauseContextSources: { body: SourcePauseArgs, response: SourcePauseResult, ws: 'pauseContextSources' },
+    rollbackSource: { body: SourceRollbackArgs, response: SourceRollbackResult, ws: 'rollbackSource' },
+    releaseSourceFile: { body: SourceReleaseArgs, response: SourceFileRecord, ws: 'releaseSourceFile' },
+    sourceSyncs: { body: SourceSyncsQuery, response: SourceSyncsPage, ws: 'sourceSyncs' },
+    sourceAudit: { body: SourceAuditQuery, response: SourceAuditPage, ws: 'sourceAudit' },
   }),
 });
 
@@ -1410,7 +1457,7 @@ export const updatesSlice = spec({
 export type HubWebSlices = readonly [
   typeof authSlice, typeof chatSlice, typeof runsSlice, typeof findSlice, typeof inboxSlice, typeof contentSlice,
   typeof systemsSlice, typeof settingsSlice, typeof adminSlice, typeof eventsSlice, typeof resourcesSlice,
-  typeof contextSlice, typeof contextReviewSlice, typeof contextOwnersSlice, typeof contextPlanSlice,
+  typeof contextSlice, typeof contextReviewSlice, typeof contextOwnersSlice, typeof contextSourcesSlice, typeof contextPlanSlice,
   typeof contextInsightSlice, typeof contextorSlice, typeof modelsSlice, typeof metricsSlice, typeof mcpsSlice,
   typeof packagingSlice, typeof querySlice, typeof suggestionsSlice, typeof autoPairSlice,
   typeof imageEmbeddingSlice, typeof embedderSlice, typeof outsideImagesSlice, typeof httpsSlice,
@@ -1424,7 +1471,7 @@ export type HubWebSlices = readonly [
 /** The web API: every endpoint and event the browser uses, joined from the slices (a name used twice doesn't compile). */
 export const hubWebSpec: MergedSpec<HubWebSlices> = mergeSpecs(
   authSlice, chatSlice, runsSlice, findSlice, inboxSlice, contentSlice, systemsSlice, settingsSlice, adminSlice, eventsSlice,
-  resourcesSlice, contextSlice, contextReviewSlice, contextOwnersSlice, contextPlanSlice, contextInsightSlice, contextorSlice, modelsSlice, metricsSlice, mcpsSlice, packagingSlice,
+  resourcesSlice, contextSlice, contextReviewSlice, contextOwnersSlice, contextSourcesSlice, contextPlanSlice, contextInsightSlice, contextorSlice, modelsSlice, metricsSlice, mcpsSlice, packagingSlice,
   querySlice, suggestionsSlice, autoPairSlice, imageEmbeddingSlice, embedderSlice, outsideImagesSlice, httpsSlice, compactionSlice,
   accessSlice, connectionsSlice, pickerSlice,
   approvalsSlice, registriesSlice, fnsSlice,

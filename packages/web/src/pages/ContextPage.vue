@@ -48,6 +48,7 @@ import { proposalTotal } from '../context/logic/proposals.ts';
 import StatusFilter from '../context/components/StatusFilter.vue';
 import NewPlanButton from '../context/components/plans/NewPlanButton.vue';
 import PlansPanel from '../context/components/plans/PlansPanel.vue';
+import SourcesPanel from '../context/sources/components/SourcesPanel.vue';
 import ListSearch from '../components/query/ListSearch.vue';
 import FoundScores from '../context/components/FoundScores.vue';
 import LeftOut from '../context/components/LeftOut.vue';
@@ -77,6 +78,8 @@ const fromOpen = query.text('from', { push: true });
 const tabChoice = query.choice('tab', ContextTab, 'items');
 const groupParam = query.text('group', { push: true });
 const justParam = query.text('just');
+/** The Sources tab's open source (`?source=`). */
+const openSource = query.text('source', { push: true });
 const optionsText = query.text('search');
 /** The advanced search options, read from and written to `?search=`. */
 const options = computed<ContextSearchOptions>({
@@ -119,6 +122,8 @@ onMounted(async () => {
 const scope = computed(() => scopeOf(chosenGroup.value, just.value));
 /** The groups the shown scope covers (undefined: every group). */
 const scopeGroups = computed(() => (chosenGroup.value === '' ? undefined : just.value ? [chosenGroup.value] : subtree(chosenGroup.value, groupList.value)));
+// another group closes the source open on the Sources tab
+watch(chosenGroup, () => { openSource.value = ''; });
 function chooseGroup(id: string): void {
   groupParam.value = id;
 }
@@ -409,7 +414,8 @@ watch(traceParam, async (id) => {
                 @save="saveGroup" @sweep="sweepGroup" @export="exportGroup" @import="importGroup" @remove="removeGroup"
               />
               <SearchTab v-else-if="value === 'search'" :scope="scope" :admin="admin" :can-add="group !== undefined && group.level !== 'view'" />
-              <EditionTab v-else-if="value === 'sources' || value === 'contributors'" :tab="value" :group="group" :scope="scope" />
+              <SourcesPanel v-else-if="value === 'sources'" v-model:source="openSource" :group="chosenGroup" :groups="groupList" :me="me" />
+              <EditionTab v-else-if="value === 'contributors'" :tab="value" :group="group" :scope="scope" />
               <div v-else-if="value === 'review'" class="review-tab">
                 <ProposalsPanel
                   v-model:mine="proposals.mine.value" :page="scopedProposals" :loading="proposals.page.loading.value" :problem="proposals.page.problem.value"

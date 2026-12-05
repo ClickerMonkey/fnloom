@@ -21,6 +21,7 @@ export type { DefaultChoice, ModelDefault, ModelDefaultAsk, ModelPin } from './e
 export type { KeyCredential, KeyRequest, KeySignIn } from './api/key-sign-ins.ts';
 export { inScopes, KEY_PREFIX } from './api/key-sign-ins.ts';
 export type { ScheduledJob } from './jobs/index.ts';
+export type { SourceKindDriver, SourceSession, SourceListingPage, SourceOpenInput } from './sources/kinds.ts';
 export type { MetricsExporter } from './telemetry/index.ts';
 export type { MarketplaceSource } from './marketplace/index.ts';
 export type { StoreDriver } from './store/driver.ts';

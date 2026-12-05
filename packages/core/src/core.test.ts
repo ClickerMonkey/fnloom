@@ -5,7 +5,7 @@ import {
   SystemName, SystemStatus, TypeRecord, adminSlice, authSlice, chatSlice, contentSlice, eventsSlice, findSlice, hubLinkSpec, hubWebSpec, inboxSlice,
   ProviderConfig, ProviderInput, ProviderKind, RunControl, RunControlAction, SessionControlAction, SessionId, isIdKind,
   isHeardSystemStatus, mintId, qualify, runsSlice, settingsSlice, splitName, systemLinkSpec, systemsSlice,
-  contextReviewSlice, contextOwnersSlice, contextPlanSlice, contextInsightSlice, contextSlice, contextorSlice, mcpsSlice, metricsSlice, modelsSlice, packagingSlice, resourcesSlice, querySlice, suggestionsSlice, autoPairSlice,
+  contextReviewSlice, contextOwnersSlice, contextSourcesSlice, contextPlanSlice, contextInsightSlice, contextSlice, contextorSlice, mcpsSlice, metricsSlice, modelsSlice, packagingSlice, resourcesSlice, querySlice, suggestionsSlice, autoPairSlice,
   accessSlice, connectionsSlice, pickerSlice, approvalsSlice, registriesSlice, fnsSlice, explorerSlice, reviewSlice, graphSlice, injectionsSlice, identitySlice, versionsSlice, dataSlice, rowActionsSlice, exportSlice, imageEmbeddingSlice, embedderSlice, outsideImagesSlice, httpsSlice, llmFnsSlice, vaultSlice, compactionSlice, extensionsSlice, updatesSlice, workersSlice,
 } from './index.ts';
 
@@ -152,7 +152,7 @@ describe('specs', () => {
   it('joins the web spec from its slices, every endpoint the same object as in its slice', () => {
     const slices = [
       authSlice, chatSlice, runsSlice, findSlice, inboxSlice, contentSlice, systemsSlice, settingsSlice, adminSlice, eventsSlice,
-      resourcesSlice, contextSlice, contextReviewSlice, contextOwnersSlice, contextPlanSlice, contextInsightSlice, contextorSlice, modelsSlice, metricsSlice, mcpsSlice, packagingSlice, querySlice, suggestionsSlice, autoPairSlice,
+      resourcesSlice, contextSlice, contextReviewSlice, contextOwnersSlice, contextSourcesSlice, contextPlanSlice, contextInsightSlice, contextorSlice, modelsSlice, metricsSlice, mcpsSlice, packagingSlice, querySlice, suggestionsSlice, autoPairSlice,
       accessSlice, connectionsSlice, pickerSlice, approvalsSlice, registriesSlice, fnsSlice, explorerSlice, reviewSlice, graphSlice, injectionsSlice,
       identitySlice, versionsSlice, dataSlice, rowActionsSlice, exportSlice, imageEmbeddingSlice, embedderSlice, outsideImagesSlice, httpsSlice,
       llmFnsSlice, vaultSlice, compactionSlice, extensionsSlice, updatesSlice, workersSlice,
