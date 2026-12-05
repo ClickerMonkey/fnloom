@@ -37,7 +37,9 @@ export type ColumnFilter<V> =
   | { lt: V }
   | { lte: V }
   | { exists: boolean }
-  | { inSelect: SubSelect };
+  | { inSelect: SubSelect }
+  /** Both ends of a range at once (`{ gte: 'ab', lt: 'ac' }`: a prefix's rows on an index). */
+  | { readonly gt?: V; readonly gte?: V; readonly lt?: V; readonly lte?: V };
 
 /**
  * The values of one column of another table's rows, as the database reads them inside the same statement

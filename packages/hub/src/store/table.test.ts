@@ -414,3 +414,13 @@ describe('bulk update', () => {
     expect((await refusal(store.table('runs').updateWhere({}, { args: {} } as never))).code).toBe('bad-query'); // eslint-disable-line @typescript-eslint/consistent-type-assertions -- a JSON column, on purpose
   });
 });
+
+describe('ranges', () => {
+  it('filters on both ends of a range at once', async () => {
+    const lines = store.table('ledger');
+    await lines.putAll(Array.from({ length: 10 }, (_, i) => ledger(i + 1)));
+    expect(await lines.count({ at: { gt: 10_002, lte: 10_005 } })).toBe(3);
+    expect(await lines.count({ at: { gte: 10_002, lt: 10_005 } })).toBe(3);
+    expect(await lines.count({ at: { gte: 10_009 } })).toBe(2);
+  });
+});

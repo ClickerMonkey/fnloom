@@ -38,6 +38,9 @@ const Operator = z.union([
 /** The key of a where's or (`Where.$or`); no column is named so. */
 const OR = '$or';
 
+/** Both ends of a range at once. */
+const Range = z.strictObject({ gt: z.unknown().optional(), gte: z.unknown().optional(), lt: z.unknown().optional(), lte: z.unknown().optional() });
+
 /** A filter object seen as plain fields. */
 const FilterFields = z.record(z.string(), z.unknown());
 
@@ -108,6 +111,15 @@ export function whereCondition(table: string, layout: Layout, where: unknown, di
     const value = (v: unknown) => encodeCell(kind, v, `${table}.${column}`, 'bad-query');
     if (typeof filter !== 'object' || filter === null) {
       conditions.push(sql<SqlBool>`${ref(column)} = ${value(filter)}`);
+      continue;
+    }
+    const range = Range.safeParse(filter);
+    if (range.success && Object.keys(range.data).length > 1) {
+      const r = range.data;
+      if (r.gt !== undefined) conditions.push(sql<SqlBool>`${ref(column)} > ${value(r.gt)}`);
+      if (r.gte !== undefined) conditions.push(sql<SqlBool>`${ref(column)} >= ${value(r.gte)}`);
+      if (r.lt !== undefined) conditions.push(sql<SqlBool>`${ref(column)} < ${value(r.lt)}`);
+      if (r.lte !== undefined) conditions.push(sql<SqlBool>`${ref(column)} <= ${value(r.lte)}`);
       continue;
     }
     const op = Operator.safeParse(filter);
