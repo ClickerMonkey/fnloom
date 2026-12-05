@@ -37,12 +37,13 @@
  * a license whose updates end before it doesn't cover this version. A checkout (no `released`) counts as covered.
  */
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { LEAVE_OUT, PACKAGES, packagedWorkspaces, sourceFiles, sourceSystems, tracked } from './contents.ts';
 import { REPO, releaseConfig } from './config.ts';
+import { secretsIn } from './secrets.ts';
 
 /**
  * Runtime dependencies of the workspaces that are not imported at run time by the hub, the CLI or a system: the web
@@ -51,14 +52,6 @@ import { REPO, releaseConfig } from './config.ts';
 const BUILD_ONLY_WORKSPACES = new Set(['packages/web']);
 /** Optional peers the hub and CLI use at run time: Vite and its Vue plugin build systems' client renderers. */
 const RUNTIME_PEERS = ['vite', '@vitejs/plugin-vue', 'vue'] as const;
-/** Files that must never be in the package, by name. */
-const SECRET_NAMES = [/^\.env(\..*)?$/, /\.pem$/, /\.key$/, /^id_(rsa|ed25519|ecdsa)/, /^keys\.json$/, /\.sqlite(-wal|-shm)?$/, /^\.npmrc$/];
-/** Content that looks like a real credential. */
-const SECRET_CONTENT = [
-  /sk-or-v1-[0-9a-f]{40,}/, /sk-ant-[A-Za-z0-9_-]{60,}/, /sk-proj-[A-Za-z0-9_-]{40,}/, /AKIA[0-9A-Z]{16}/, /ghp_[A-Za-z0-9]{36}/, /github_pat_[A-Za-z0-9_]{40,}/,
-  /npm_[A-Za-z0-9]{36}/, /tvly-[A-Za-z0-9-]{20,}/, /-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----\r?\n[A-Za-z0-9+/]/,
-];
-
 /** A package.json, as far as packing reads it; every other field is kept as it is. */
 const Manifest = z.looseObject({
   name: z.string().optional(),
@@ -124,25 +117,6 @@ function walk(dir: string, base = dir): string[] {
   });
 }
 
-/** Secrets in the staged tree: files that must not ship, content that looks like a credential, and values from `.env`. */
-function secretsIn(stage: string): string[] {
-  const envValues = existsSync(join(REPO, '.env'))
-    // the values of settings named like secrets (keys, tokens, passwords), not addresses or emails; 16+ characters, so
-    // a short development password such as "password" is not mistaken for one
-    ? readFileSync(join(REPO, '.env'), 'utf8').split(/\r?\n/).map((line) => /^\s*[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*\s*=\s*"?([^"#\s]{16,})"?/.exec(line)?.[2]).filter((v): v is string => v !== undefined)
-    : [];
-  const found: string[] = [];
-  for (const path of walk(stage)) {
-    const name = path.split('/').pop() ?? path;
-    if (SECRET_NAMES.some((pattern) => pattern.test(name))) { found.push(`${path}: a file that must not ship`); continue; }
-    if (statSync(join(stage, path)).size > 4 * 1024 * 1024) { continue; }
-    const text = readFileSync(join(stage, path), 'utf8');
-    for (const pattern of SECRET_CONTENT) { if (pattern.test(text)) { found.push(`${path}: looks like a credential (${pattern.source.slice(0, 20)}…)`); } }
-    if (envValues.some((value) => text.includes(value))) { found.push(`${path}: holds a value from .env`); }
-  }
-  return found;
-}
-
 const { values } = parseArgs({ options: { 'skip-build': { type: 'boolean', default: false }, out: { type: 'string' }, released: { type: 'string' } } });
 const config = releaseConfig();
 /** The release's day: given, or the day of the commit packed. */
@@ -176,7 +150,7 @@ function toLf(dir: string): void {
 
 /** Refuse to go on when a staged tree holds anything that looks like a secret. */
 function refuseSecrets(dir: string, name: string): void {
-  const secrets = secretsIn(dir);
+  const secrets = secretsIn(dir, [join(REPO, '.env')]);
   if (secrets.length > 0) {
     console.error(`release.pack.refused: ${secrets.length} possible secrets in ${name}\n${secrets.map((s) => `  ${s}`).join('\n')}`);
     process.exit(1);

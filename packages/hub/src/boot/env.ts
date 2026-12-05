@@ -147,7 +147,7 @@ export const extensionsEnv = env({
   FNLOOM_QUEUE: z.string().regex(/^[a-z][a-z0-9-]*$/).default('store').describe("Where the hub's run and model-call queues keep their jobs: `store` (the hub's own database), or a backend an extension adds (it needs its `queue.<name>` capability on)."),
   FNLOOM_MARKETPLACE_URL: z.url().default('https://fnloom.com/marketplace/index.json').describe('The public index of systems the marketplace searches.'),
   FNLOOM_LICENSE_SERVICE: z.url().default('https://fnloom.com/api/pro').describe('Where a license entered in Settings › License gets its extension (`/releases`, `/download`, asked with the license) and its issuer\'s list of licenses taken back (`/revoked`, which sends nothing).'),
-  FNLOOM_LICENSE_KEYS: z.string().default('').describe('More license issuers to trust, comma-separated Ed25519 public keys (32 bytes, base64url): for licenses entered in Settings › License, the packages installed for them and the lists of licenses taken back.'),
+  FNLOOM_LICENSE_KEYS: z.string().default('').describe('More license issuers to trust, comma-separated Ed25519 public keys (32 bytes, base64url): for licenses entered in Settings › License, the packages installed for them (code the hub runs) and the lists of licenses taken back. Add only an issuer you trust as fully as fnloom.com.'),
   FNLOOM_LICENSE_REVOCATIONS: z.boolean().default(true).describe('Check, at most once a day while online, the issuer\'s list of licenses it took back (refunded or revoked); a license on it turns nothing on. Unreachable: the last list stands. False: never check.'),
 });
 

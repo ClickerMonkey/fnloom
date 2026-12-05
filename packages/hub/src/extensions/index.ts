@@ -72,7 +72,10 @@ export interface ExtensionLicense {
   readonly publicKey: string;
   /**
    * The license (`fl1.<payload>.<signature>`): read from the extension's own settings, or else `entered`, the one an
-   * admin entered in Settings › License; undefined when there is none. The hub refuses one its issuer took back.
+   * admin entered in Settings › License; undefined when there is none. The hub refuses one its issuer took back. When
+   * the license it gives ended, was refused or was taken back and one was entered, the hub also asks it with no settings
+   * (`token({}, entered)`) and uses that one when it is good, so a stale setting never hides a good entered license.
+   * So read the own setting without requiring the rest of the settings to parse.
    */
   readonly token: (settings: Readonly<Record<string, object>>, entered?: string) => string | undefined;
 }

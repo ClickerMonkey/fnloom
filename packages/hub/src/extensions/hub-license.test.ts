@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { memoryLog } from '../testing.ts';
 import { packTarGz } from '../updates/tar.ts';
 import { HubLicense, licenseHash, REVOCATION_EVERY, type LicenseFetch } from './hub-license.ts';
-import { loadExtensions, prepareExtensions } from './load.ts';
+import { loadExtensions, prepareExtensions, type EnteredLicenses } from './load.ts';
 import { recorded, testExtension } from './test-fixtures/test-extension.ts';
 
 const NOW = Date.parse('2026-12-04T00:00:00Z');
@@ -101,6 +101,31 @@ describe('entering a license', () => {
     const fromSetting = await prepare({ TEST_EXTENSION_LICENSE: await license({ seats: 40 }) });
     expect(fromSetting.capabilities.seats).toBe(40);
   });
+
+  it('uses the entered license when the one in the extension’s own setting ended, was refused or was taken back', async () => {
+    const { publicKey, license } = await issuer();
+    const entered = await license({ seats: 7 });
+    const expired = await license({ seats: 40, expires: '2026-12-02T00:00:00Z' });
+    const forged = await (await issuer()).license({ seats: 40 });
+    const takenBack = await license({ seats: 41 });
+    const licenses: EnteredLicenses = { entered: () => entered, revoked: (token) => (token === takenBack ? 'refunded' : undefined) };
+    const prepare = (setting: string, with_: EnteredLicenses = licenses) => prepareExtensions([testExtension(publicKey, recorded())], {
+      env: { TEST_EXTENSION_LICENSE: setting }, hubKeys: new Set(), now: NOW, log: memoryLog().log, licenses: with_,
+    });
+    for (const setting of [expired, forged, takenBack]) {
+      const ready = await prepare(setting);
+      expect(ready.capabilities.has('audit.export')).toBe(true);
+      expect(ready.capabilities.seats).toBe(7);
+      expect(ready.capabilities.notices()).toEqual([]);
+    }
+    // nothing entered: the setting's problem is what the notice says
+    const alone = await prepare(expired, { entered: () => undefined, revoked: () => undefined });
+    expect(alone.capabilities.has('audit.export')).toBe(false);
+    expect(alone.capabilities.notices().map((one) => one.text)).toEqual([expect.stringMatching(/expired/)]);
+    // the entered one bad too: the setting's problem still
+    const bothBad = await prepare(expired, { entered: () => forged, revoked: () => undefined });
+    expect(bothBad.capabilities.notices().map((one) => one.text)).toEqual([expect.stringMatching(/expired/)]);
+  });
 });
 
 describe('licenses taken back', () => {
@@ -161,6 +186,30 @@ describe('licenses taken back', () => {
     now += 2 * REVOCATION_EVERY;
     await place.checkRevocations();
     expect(place.revoked(token)).toBeDefined();
+  });
+
+  it('refuses a list issued before the one it has, so an old copy can’t bring a license back', async () => {
+    const data = tempDir();
+    const { publicKey, privateKey, license } = await issuer();
+    const token = await license();
+    const newer = await signRevocationList({ issued: new Date(NOW).toISOString(), ids: [], hashes: [licenseHash(token)] }, privateKey);
+    const older = await signRevocationList({ issued: new Date(NOW - DAY).toISOString(), ids: [], hashes: [] }, privateKey);
+    let serve = newer;
+    const place = hubLicense({ data, keys: publicKey, fetch: () => Promise.resolve(Response.json({ list: serve })) });
+    await place.load();
+    await place.enter(token, 'usr_owner');
+    await place.checkRevocations(true);
+    expect(place.revoked(token)).toBeDefined();
+    serve = older;
+    await place.checkRevocations(true);
+    expect(place.revoked(token)).toBeDefined();
+    expect((await place.view()).revocations?.ok).toBe(false);
+    expect((await place.view()).revocations?.problem).toMatch(/older/);
+    // and after a restart, which reads the list it kept
+    const again = hubLicense({ data, keys: publicKey, fetch: () => Promise.resolve(Response.json({ list: older })) });
+    await again.load();
+    await again.checkRevocations(true);
+    expect(again.revoked(token)).toBeDefined();
   });
 
   it('refuses a list no trusted issuer signed, and never checks with the check off or no license in use', async () => {
@@ -261,6 +310,22 @@ describe('installing what a license comes with', () => {
     });
     expect(newer.loaded).toEqual([]);
     expect(report.skipped).toEqual([expect.stringMatching(/runs on fnloom >=0.9.0 <0.10.0, not 0.10.0/)]);
+  });
+
+  it('works out what the license covers itself, from the release’s signed day, whatever the issuer says', async () => {
+    const issued = await issuerWithReleases();
+    // the issuer's service says both are covered; the license's updates end before 0.2.0 came out
+    await issued.add('0.1.0', '2026-12-04', true);
+    await issued.add('0.2.0', '2027-06-01', true);
+    const token = await proLicense(issued.privateKey, { edition: 'pro', updatesUntil: '2027-01-01T00:00:00Z' });
+    const fetch: LicenseFetch = (url, init) => issued.fetch(url, { ...init, headers: { ...init.headers, authorization: `Bearer ${issued.token}` } });
+    const place = hubLicense({ data: tempDir(), keys: issued.publicKey, fetch });
+    await place.load();
+    await place.enter(token, 'usr_owner');
+    const offered = await place.releases();
+    expect(offered.releases.map((one) => [one.version, one.covered])).toEqual([['0.2.0', false], ['0.1.0', true]]);
+    expect(offered.pick).toBe('0.1.0');
+    await expect(place.install('0.2.0', 'usr_owner')).rejects.toThrow(/after this license’s updates ended/);
   });
 
   it('refuses a download that doesn’t match what the issuer signed, and installs nothing', async () => {

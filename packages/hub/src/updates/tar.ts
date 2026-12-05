@@ -1,13 +1,16 @@
 /**
  * Runtime bundles are `.tar.gz` files. This reads and writes the plain ustar subset they use (files and folders, long
  * names through pax headers), so the hub needs no tar program. Unpacking refuses any entry that would land outside the
- * target folder, links, and devices.
+ * target folder, links, and devices, and an archive that unpacks to more than a limit (a small download can't fill the
+ * memory or the disk).
  */
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
 const BLOCK = 512;
+/** The most an archive may unpack to, by default: well above any runtime bundle. */
+export const MAX_UNPACKED = 2 * 1024 * 1024 * 1024;
 
 function header(name: string, size: number, type: '0' | '5' | 'x', mode: number): Buffer {
   const block = Buffer.alloc(BLOCK);
@@ -59,9 +62,17 @@ export function packTarGz(folder: string): Buffer {
   return gzipSync(Buffer.concat(parts));
 }
 
-/** Unpack a `.tar.gz` into a folder; returns how many files it wrote. */
-export function unpackTarGz(archive: Buffer, into: string): number {
-  const data = gunzipSync(archive);
+/** Unpack a `.tar.gz` into a folder; returns how many files it wrote. Refuses one that unpacks to more than `maxBytes`. */
+export function unpackTarGz(archive: Buffer, into: string, maxBytes: number = MAX_UNPACKED): number {
+  let data: Buffer;
+  try {
+    data = gunzipSync(archive, { maxOutputLength: maxBytes });
+  } catch (error) {
+    if (error instanceof RangeError || (error instanceof Error && 'code' in error && error.code === 'ERR_BUFFER_TOO_LARGE')) {
+      throw new Error(`the archive unpacks to more than ${String(Math.round(maxBytes / 1024 / 1024))} MB`, { cause: error });
+    }
+    throw error;
+  }
   const root = resolve(into);
   mkdirSync(root, { recursive: true });
   let at = 0;

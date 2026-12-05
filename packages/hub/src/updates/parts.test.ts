@@ -72,6 +72,13 @@ describe('tar', () => {
     expect(() => unpackTarGz(gzipSync(header('../evil.txt', '0')), temp('tar-bad'))).toThrow('outside');
     expect(() => unpackTarGz(gzipSync(header('link', '2')), temp('tar-link'))).toThrow('not allowed');
   });
+
+  it('refuses an archive that unpacks to more than its limit', () => {
+    // 8 MB of zeros packs to a few KB
+    const bomb = gzipSync(Buffer.alloc(8 * 1024 * 1024));
+    expect(bomb.length).toBeLessThan(64 * 1024);
+    expect(() => unpackTarGz(bomb, temp('tar-bomb'), 1024 * 1024)).toThrow(/unpacks to more than 1 MB/);
+  });
 });
 
 describe('capability tokens', () => {
