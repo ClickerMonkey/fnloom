@@ -26,8 +26,13 @@ export default feature({
     const { session, id } = found;
 
     await inEachScheme(ctx, async (shot) => {
-      await open(ctx, `/chat/${session}`, `[data-run="${id}"]`);
+      // calls in a row fold into a group (the refused call and its retry among them): open the groups to reach its card
+      await open(ctx, `/chat/${session}`, tid('thread'));
       const card = `[data-run="${id}"]`;
+      if (await page.$(card) === null) {
+        await page.$$eval('[data-testid="run-group-toggle"][aria-expanded="false"]', (toggles) => { for (const toggle of toggles) { if (toggle instanceof HTMLElement) { toggle.click(); } } });
+      }
+      await page.waitForSelector(card, { timeout: 10_000 });
       check(await page.$eval(card, (el) => el.getAttribute('data-status')) === 'invalid-input', 'the card has the refused status');
       check(await page.$eval(card, (el) => getComputedStyle(el).borderStyle) === 'dashed', 'the card is dashed, not red');
       await show(page, card);

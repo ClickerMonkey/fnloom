@@ -44,6 +44,12 @@ export async function buildWidgetsClient(): Promise<void> {
   const { buildClient } = await import('@fnloom/sdk/build');
   await buildClient({ entry: fileURLToPath(new URL('../../../systems/widgets/client/index.ts', import.meta.url)), outDir: dirname(WIDGETS_CLIENT) });
 }
+
+/** Build fs's client (its bash and install cards) where the mock hub serves it from. */
+export async function buildFsClient(): Promise<void> {
+  const { buildClient } = await import('@fnloom/sdk/build');
+  await buildClient({ entry: fileURLToPath(new URL('../../../systems/fs/client/index.ts', import.meta.url)), outDir: dirname(FS_CLIENT) });
+}
 /** Where the mock hub serves it (under `/api`, which the web app's server sends to the hub). */
 export const MOCK_CLIENTS = '/mock-clients/';
 

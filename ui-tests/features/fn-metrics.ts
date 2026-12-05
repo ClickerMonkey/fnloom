@@ -18,7 +18,9 @@ export default feature({
     const [system, local] = fn.name.split('/');
 
     await open(ctx, `/admin/systems/${system ?? ''}/fns`, tid('fns'));
+    // a fn's name opens the fn modal over the list; its Open page goes to the fn's own page
     await page.click(`${tid('fns')} ${tid('fn-page')}`);
+    await (await find(page, 'fn-open-page')).click();
     await page.waitForFunction(() => location.pathname.includes('/fns/'), { timeout: 10_000 });
     await find(page, 'fn-period');
 

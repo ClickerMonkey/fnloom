@@ -6,7 +6,7 @@
  * chip set, a preset, a pager page and a chart's range all read the widget fn again. A proposal's preview draws
  * without `fn`: its chips show their values and run nothing.
  */
-import { Json, type QualifiedName } from '@fnloom/core';
+import { jsonOf, type Json, type QualifiedName } from '@fnloom/core';
 import { RESULT_VIEW, type ResultControls, type ResultLook } from '@fnloom/sdk';
 import { computed, inject } from 'vue';
 import type { WidgetResult } from '../shared/spec.ts';
@@ -22,7 +22,8 @@ const props = withDefaults(defineProps<{
 }>(), { fn: undefined, args: undefined, viewKey: '', keepLook: undefined });
 
 const ResultViewComponent = inject(RESULT_VIEW, undefined);
-const value = computed(() => Json.parse(props.result));
+// as JSON: a parsed result (a proposal's preview, decoded by its type) can carry fields set to `undefined`
+const value = computed(() => jsonOf(props.result));
 </script>
 
 <template>

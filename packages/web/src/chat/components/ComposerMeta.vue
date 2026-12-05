@@ -102,7 +102,8 @@ function chooseAgent(value: QualifiedName | 'settings'): void {
 <style scoped>
 .meta { display: flex; align-items: center; gap: var(--space-1); min-width: 0; overflow: hidden; }
 .item {
-  display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 28px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-full);
+  /* squeezed on a narrow row it keeps at least its icon, a target a finger can still hit */
+  display: inline-flex; align-items: center; gap: 6px; min-width: 24px; height: 28px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-full);
   background: transparent; color: var(--text-faint); font-size: var(--text-xs); white-space: nowrap;
 }
 .item:hover { background: var(--surface-2); color: var(--text-dim); }

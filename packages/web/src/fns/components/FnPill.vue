@@ -58,7 +58,7 @@ const text = computed(() => props.label ?? target.value.label);
 
 <style scoped>
 .fn-pill {
-  display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-height: 22px; padding: 1px 8px; vertical-align: baseline;
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-height: 24px; padding: 1px 8px; vertical-align: baseline;
   border: 1px solid color-mix(in oklch, var(--pill) 32%, transparent); border-radius: var(--radius-full);
   background: color-mix(in oklch, var(--pill) 12%, transparent); color: var(--text); font: inherit; font-size: var(--text-sm); line-height: 1.2;
   text-decoration: none; transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), transform var(--fast) var(--ease);

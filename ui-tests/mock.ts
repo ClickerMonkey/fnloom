@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { env } from '@ayepi/env';
 import { build, preview } from 'vite';
 import { z } from 'zod';
-import { buildWidgetsClient } from '../packages/web/e2e/mockBuild6.ts';
+import { buildFsClient, buildWidgetsClient } from '../packages/web/e2e/mockBuild6.ts';
 import { MOCK_ADMIN, serveMockHub } from '../packages/web/e2e/mockHub.ts';
 import { mockSystemPages } from '../packages/web/e2e/mockPages.ts';
 
@@ -28,8 +28,8 @@ const webUrl = `http://127.0.0.1:${settings.FNLOOM_UI_MOCK_WEB_PORT}`;
 const web = fileURLToPath(new URL('../packages/web/', import.meta.url));
 const runner = fileURLToPath(new URL('./run.ts', import.meta.url));
 
-// the web app, and the widgets system's client (every chart is drawn by it)
-if (!settings.FNLOOM_UI_MOCK_NO_BUILD) { await build({ root: web, logLevel: 'warn' }); await buildWidgetsClient(); }
+// the web app, the widgets system's client (every chart is drawn by it) and fs's (its bash and install cards)
+if (!settings.FNLOOM_UI_MOCK_NO_BUILD) { await build({ root: web, logLevel: 'warn' }); await buildWidgetsClient(); await buildFsClient(); }
 // the mcp and api systems' admin pages, from their built clients
 const hub = serveMockHub(settings.FNLOOM_UI_MOCK_HUB_PORT, { needsAdmin: false, notifyEvery: 0, logEvery: 0, pages: await mockSystemPages() });
 const server = await preview({

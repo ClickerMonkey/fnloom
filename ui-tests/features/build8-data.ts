@@ -1,6 +1,7 @@
 /**
  * Build 8, rendered: a widget in a chat (its bar chart, the table with a button per row, a row's actions), a plain
- * result table with Save as widget, the Data page's stored types and saved widgets, a saved widget on its fn page, a
+ * result table with Save as widget, the Data page's stored types, the saved widgets (the widgets system's page, where
+ * `/data/widgets` goes), a saved widget on its fn page, a
  * type's records in the widget view (as a chart from the URL, then the table with a cell edited in place and the one
  * confirm), one record open beside them, and an item's version history. Layout at phone and desktop width (nothing overlaps, no sideways scroll)
  * can only be checked rendered; the behaviour itself is covered by component tests. Against the mock hub's samples.
@@ -23,12 +24,12 @@ export default feature({
       await shot('data');
     }, { still: true });
 
-    await open(ctx, '/data/widgets', tid('data-widget'));
+    await open(ctx, '/data/widgets', tid('widget-row'));
     await settle(page);
     await ctx.shot('widgets');
 
     // a saved widget's fn (a pill) opens the fn modal; Open page goes to its fn page: its latest run drawn as the widget
-    await page.click(`${tid('data-widget')} ${tid('fn-pill')}`);
+    await page.click(`${tid('widget-row')} ${tid('fn-pill')}`);
     await page.click(tid('fn-open-page'));
     await page.waitForSelector(tid('fn-widget'));
     await settle(page);
@@ -61,7 +62,9 @@ export default feature({
     await settle(page);
     await page.click(tid('record-edits-discard'));
     await page.waitForSelector(tid('record-edits-review'), { hidden: true });
+    // a row's menu offers Open (the record beside the list) before its actions
     await page.click(tid('result-row-open'));
+    await page.click(tid('widget-action-lead'));
     await page.waitForSelector(tid('record-panel'));
     await settle(page);
     await ctx.shot('record');
@@ -85,7 +88,8 @@ export default feature({
       return true;
     });
     check(opened, 'a plain result table has its 3-dot menu');
-    check(await page.waitForSelector('[role="menu"] [data-value="make-widget"]', { visible: true }) !== null, 'a plain result table offers Make a widget');
+    // the widgets system adds it (a loaded system's menu items are numbered, so it is found by its words)
+    check(await page.waitForSelector('[role="menu"] [role="menuitem"] ::-p-text(Make a widget)', { visible: true }) !== null, 'a plain result table offers Make a widget');
     await page.keyboard.press('Escape');
     check(!await scrollsSideways(page), 'the chat with a widget fits the screen');
     await ctx.shot('chat-widget');

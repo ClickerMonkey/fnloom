@@ -7,7 +7,9 @@
  * pages are backed by `mockAdmin.ts` (systems, pairing, output, models, limits, policies, settings and the browsers,
  * with `FNLOOM_MOCK_LOG_EVERY` writing an output line every so often), and build 2's by `mockBuild2.ts` (model roles
  * and limits, model calls, fn metrics, hub MCPs, fleets, packages, data exports and the pairing page). Every other
- * endpoint answers with `@ayepi/mock`'s generated, schema-valid data.
+ * endpoint answers with `@ayepi/mock`'s generated data. The generator can't read a pattern, so a generated id,
+ * qualified name or capability name fails the response check (a 500): every endpoint the app reads is answered for
+ * real, from the state here or the web app's own test doubles (`fakeVaultApi`, `fakeChatApi`, ...).
  *
  * Run: npm run mock-hub -w @fnloom/web   (then `npm run dev -w @fnloom/web` with FNLOOM_PORT set to its port)
  */
@@ -16,14 +18,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { implement, server, type Server } from '@ayepi/core';
-import { bearerAuth, signJwt } from '@ayepi/auth/server';
+import { bearerAuth, signJwt, verifyJwt } from '@ayepi/auth/server';
 import { env } from '@ayepi/env';
 import { mockHandlers } from '@ayepi/mock';
 import { createRequestListener, handleUpgrade } from '@ayepi/node';
 import { telemetry } from '@ayepi/otel/server';
 import {
-  AccessClaims, DEFAULT_PORTS, IDS, OUTSIDE_IMAGES_DEFAULT, Port, Notification, ResourceQuery, ResourceReadArgs, UserView, adminOnly, hubAuth, mintId, ownEvents, sessionWatch, tel,
-  type ActorId, type NotificationReason, type OutsideImages, type Tokens, type UserEvent,
+  AccessClaims, DEFAULT_PORTS, IDS, OUTSIDE_IMAGES_DEFAULT, PERSONAL_CAPABILITIES, PERSONAL_SEATS, Port, ZDR_DEFAULT, Notification, ResourceQuery, ResourceReadArgs, UserView, adminOnly, hubAuth, mintId, ownEvents, sessionWatch, tel,
+  type ActorId, type NotificationReason, type OutsideImages, type Tokens, type UserEvent, type ZdrView,
 } from '@fnloom/core';
 import { z } from 'zod';
 import { HUB_VISUALS, hubNameOf, hubWebSpec, Json, PageRequest, SystemName, type HubIdentity, type PageInstance, type ReadFnArgs, type SystemPageView } from '@fnloom/core';
@@ -34,7 +36,7 @@ import { declaredStatusLogger } from './mockLog.ts';
 import { EMPTY_ZIP, MOCK_EXPORTS, MockBuild2 } from './mockBuild2.ts';
 import { MockBuild3 } from './mockBuild3.ts';
 import { MockBuild4, readAccess, readActors } from './mockBuild4.ts';
-import { selectionReport } from '../src/chat/test/fakes.ts';
+import { fakeChatApi, selectionReport } from '../src/chat/test/fakes.ts';
 import { MockChat } from './mockChat.ts';
 import { MockFns } from './mockBuild5.ts';
 import { MockReviews } from './mockBuild7.ts';
@@ -46,7 +48,7 @@ import { contextFolderSamples, FS_CLIENT, HOSTED_RANDOM, MOCK_CLIENTS, MockExplo
 import { DATABASE_CONFIG_TYPE, SHOP_CONFIG, shopFns, shopTypes } from './mockDatabase.ts';
 import { drillRead } from './mockDrill.ts';
 import { withOpenable } from './mockOpenable.ts';
-import { systemCounts, systemView } from '../src/admin/test/fakes.ts';
+import { fakeAdminApi, systemCounts, systemView } from '../src/admin/test/fakes.ts';
 import { instanceView } from '../src/admin/test/build2.ts';
 import { MOCK_FILES, MOCK_UPLOADS, MockResources } from './mockResources.ts';
 import { MockStores } from './mockStores.ts';
@@ -56,6 +58,7 @@ import { CROWDED_PLAN_RUN, crowdedPlan, PlanDouble, samplePlan } from '../src/co
 import { OwnersDouble } from '../src/context/test/owners.ts';
 import { InsightDouble } from '../src/context/test/insight.ts';
 import { fakeSourcesApi, SourcesDouble } from '../src/context/sources/test/fakes.ts';
+import { fakeVaultApi } from '../src/vault/test/fakes.ts';
 
 /** The mock hub's settings. */
 export const mockHubEnv = env({
@@ -84,6 +87,8 @@ class MockState {
   notifications: Notification[];
   /** The outside-images setting (the secure default until an admin changes it). */
   outsideImages: OutsideImages = OUTSIDE_IMAGES_DEFAULT;
+  /** The zero-data-retention setting, with who set it and when. */
+  zdr: Omit<ZdrView, 'problems'> = { value: ZDR_DEFAULT };
 
   constructor(needsAdmin: boolean) {
     this.account = needsAdmin ? undefined : { user: this.#user(MOCK_ADMIN.name, MOCK_ADMIN.email), password: MOCK_ADMIN.password };
@@ -212,6 +217,12 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
 
   // context sources: answered from the Sources tab's test double (a handbook folder and a paused zip)
   const sources = fakeSourcesApi(new SourcesDouble());
+  // the vault: answered from the vault pages' test double (a secret waiting for its value, a plain one set, one per person)
+  const vault = fakeVaultApi();
+  // compaction: the chat's test double (no compactions yet, a chat well inside its model's window, the hub's defaults)
+  const compaction = fakeChatApi();
+  // the models page's search settings (who filters search hits, the text and image embedders): the admin pages' test double
+  const searching = fakeAdminApi();
   const real = implement(hubWebSpec)
     .middleware(telemetry.server(tel, { level: 'debug', response: { status: true, duration: true, error: true }, logger: declaredStatusLogger(options.logger ?? logger) }))
     .middleware(bearerAuth.server(hubAuth, {
@@ -244,6 +255,8 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
       },
       signOut: () => undefined,
       me: ({ user }) => user,
+      // the account page: the one admin, the hub's first account (so it keeps its password), in no group
+      account: ({ user }) => ({ ...user, disabled: false, createdAt: NOW, breakGlass: true, password: true, identities: [], groups: [] }),
       notifications: ({ data }) => {
         const all = state.notifications.filter((n) => data.unread !== true || !n.read);
         const page = PageRequest.parse(legacyOf(data));
@@ -258,6 +271,10 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
       capabilities: () => ({ ...chat.capabilities(), ...build2.voice() }),
       // no extensions on the mock (the public build's); the outside-images setting as an admin left it
       extensions: () => [],
+      hubCapabilities: () => ({ capabilities: [...PERSONAL_CAPABILITIES], seats: PERSONAL_SEATS, notices: [] }),
+      // zero data retention: off until an admin requires it
+      zdr: () => ({ ...state.zdr, problems: [] }),
+      setZdr: ({ data }) => { state.zdr = { value: data, setBy: owner(), updatedAt: Date.now() }; return { ...state.zdr, problems: [] }; },
       outsideImages: () => ({ value: state.outsideImages }),
       setOutsideImages: ({ data }) => { state.outsideImages = data.value; return { value: data.value, setBy: state.account?.user.id, updatedAt: Date.now() }; },
       sessions: ({ data }) => {
@@ -267,19 +284,25 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
       session: ({ data }) => chat.session(data.session),
       createSession: ({ data }) => chat.create(data.title),
       updateSession: ({ data }) => {
-        const { session, title, archived, notify, systems, mode, contextor, fnMode } = data;
+        const { session, title, archived, notify, systems, agent, model, mode, contextor, fnMode } = data;
         return chat.update(session, {
           ...(title === undefined ? {} : { title }), ...(archived === undefined ? {} : { archived }), ...(notify === undefined ? {} : { notify }), ...(systems === undefined ? {} : { systems }),
-          ...(mode === undefined ? {} : { mode }), ...(contextor === undefined ? {} : { contextor }), ...(fnMode === undefined ? {} : { fnMode }),
+          ...(agent === undefined ? {} : { agent }), ...(model === undefined ? {} : { model }), ...(mode === undefined ? {} : { mode }), ...(contextor === undefined ? {} : { contextor }), ...(fnMode === undefined ? {} : { fnMode }),
         });
       },
+      deleteSession: ({ data }) => chat.remove(data.session),
       limits: ({ data }) => chat.limits(data.session),
       messages: ({ data }) => chat.page(data.session, data.cursor, data.limit ?? 50),
       // as the hub keeps a sent file: a hub upload the model reads by uri, a picture's marks and marked copy beside it
       send: ({ data }) => chat.send(data.session, data.parts.map((part) => (part.type !== 'file' ? part : library.keepSent(part))), data.replyTo),
       invoke: ({ data }) => chat.invoke(data.session, data.fn, data.args),
-      control: () => ({ pause: false, cancel: false, uncancellable: [], undoLastTurn: true }),
-      background: () => ({ accepted: true }),
+      control: ({ data }) => chat.control(data.session, data.action, data.runs),
+      controls: ({ data }) => chat.controls(data.session),
+      // who is in a chat, by name: the one account owns it, and the chat agent answers
+      sessionPeople: ({ data }) => chat.session(data.session).participants.map((p) => (p.actor === owner()
+        ? { actor: p.actor, name: state.account?.user.name ?? MOCK_ADMIN.name, email: state.account?.user.email ?? MOCK_ADMIN.email, role: p.role }
+        : { actor: p.actor, name: 'Agent', role: p.role })),
+      background: ({ data }) => chat.background(data.run),
       undoTurn: ({ data }) => chat.undo(data.turn),
       tree: ({ data }) => chat.tree(data.turn),
       run: ({ data }) => chat.run(data.run),
@@ -315,6 +338,7 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
       exploreList: ({ data }) => explorer.list(data.uri),
       exploreRead: ({ data }) => explorer.read(data.uri),
       approve: ({ data }) => chat.approve(data.approval, data.approve),
+      answer: ({ data }) => { chat.answer(data.call, data.value); },
       presence: () => undefined,
       systems: () => admin.list().map(withInstances),
       system: ({ data }) => withInstances(admin.system(data.system)),
@@ -535,13 +559,38 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
       releaseSourceFile: ({ data }) => sources.release.call(data),
       sourceSyncs: ({ data }) => sources.syncs.call(data),
       sourceAudit: ({ data }) => sources.audit.call(data),
+      compactions: ({ data }) => compaction.compactions.call(data),
+      compact: ({ data }) => compaction.compact.call(data),
+      compactionCheck: ({ data }) => compaction.compactionCheck.call(data),
+      undoCompaction: ({ data }) => compaction.undoCompaction.call(data),
+      myCompaction: ({ data }) => compaction.myCompaction.call(data),
+      setMyCompaction: ({ data }) => compaction.setMyCompaction.call(data),
+      hubCompaction: ({ data }) => compaction.hubCompaction.call(data),
+      setHubCompaction: ({ data }) => compaction.setHubCompaction.call(data),
+      searchDecisions: ({ data }) => searching.searchDecisions.call(data),
+      setSearchDecision: ({ data }) => searching.setSearchDecision.call(data),
+      imageEmbedding: ({ data }) => searching.imageEmbedding.call(data),
+      setImageEmbedding: ({ data }) => searching.setImageEmbedding.call(data),
+      embedder: ({ data }) => searching.embedder.call(data),
+      setEmbedder: ({ data }) => searching.setEmbedder.call(data),
+      vaultList: ({ data }) => vault.vaultList.call(data),
+      vaultGet: ({ data }) => vault.vaultGet.call(data),
+      vaultDeclare: ({ data }) => vault.vaultDeclare.call(data),
+      vaultSet: ({ data }) => vault.vaultSet.call(data),
+      vaultClear: ({ data }) => vault.vaultClear.call(data),
+      vaultShare: ({ data }) => vault.vaultShare.call(data),
+      vaultHostDecide: ({ data }) => vault.vaultHostDecide.call(data),
+      vaultRemove: ({ data }) => vault.vaultRemove.call(data),
+      vaultUses: ({ data }) => vault.vaultUses.call(data),
+      vaultReveal: ({ data }) => vault.vaultReveal.call(data),
+      vaultFnNeeds: ({ data }) => vault.vaultFnNeeds.call(data),
     });
 
   // the endpoints `real` answers; server() fails to compile unless these and the generated rest cover every endpoint once
   const realNames = [
-    'setup', 'identity', 'setHubName', 'createAdmin', 'signIn', 'refresh', 'signOut', 'me', 'notifications', 'readNotifications',
-    'capabilities', 'extensions', 'outsideImages', 'setOutsideImages', 'types', 'sessions', 'session', 'createSession', 'updateSession', 'limits', 'messages', 'send', 'invoke', 'control', 'background', 'undoTurn',
-    'tree', 'run', 'llmCall', 'suggest', 'mentions', 'mentionHover', 'waiting', 'approve', 'approvals', 'contributions', 'presence',
+    'setup', 'identity', 'setHubName', 'createAdmin', 'signIn', 'refresh', 'signOut', 'me', 'account', 'notifications', 'readNotifications',
+    'capabilities', 'extensions', 'hubCapabilities', 'zdr', 'setZdr', 'controls', 'sessionPeople', 'outsideImages', 'setOutsideImages', 'types', 'sessions', 'session', 'createSession', 'updateSession', 'deleteSession', 'limits', 'messages', 'send', 'invoke', 'control', 'background', 'undoTurn',
+    'tree', 'run', 'llmCall', 'suggest', 'mentions', 'mentionHover', 'waiting', 'approve', 'answer', 'approvals', 'contributions', 'presence',
     'searchFns', 'fnFacts', 'fnExamples', 'autoClassifier', 'setAutoClassifier', 'clientLogs', 'query', 'exploreRoots', 'exploreList', 'exploreRead',
     'systems', 'system', 'pairings', 'approvePairing', 'createPairingToken', 'configureSystem', 'enableSystem', 'switchItem', 'switchPart', 'systemReview', 'goLive', 'approveReview', 'rejectReview', 'decideReview', 'testCall', 'refusals', 'graph', 'systemParts', 'removeSystem', 'installSystem', 'systemStore', 'systemStoreMove', 'systemStoreMoveState', 'systemStoreMoveAnswer', 'systemStoreBackups', 'systemStoreBackupDelete', 'startSystem',
     'stopSystem', 'upgradeSystem', 'reimport', 'systemFns', 'systemLogs', 'providers', 'configureProvider', 'testProvider', 'models', 'modelCategories', 'setModelCategory',
@@ -557,6 +606,9 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
     'traceContext', 'contextTraces', 'contextTrace', 'contextCosts', 'contextActivity', 'contextHealth', 'contextUsage', 'contextFeedback', 'contextTests', 'runContextTests', 'contextPrefs', 'setContextPrefs',
     'sourceKinds', 'contextSources', 'contextSource', 'addContextSource', 'updateContextSource', 'removeContextSource', 'syncContextSource', 'previewSourceList', 'sourceListPage', 'sourceWanted',
     'sourceFileReady', 'sourceFiles', 'decideSourceFiles', 'reevaluateSource', 'pauseContextSources', 'rollbackSource', 'releaseSourceFile', 'sourceSyncs', 'sourceAudit',
+    'compactions', 'compact', 'compactionCheck', 'undoCompaction', 'myCompaction', 'setMyCompaction', 'hubCompaction', 'setHubCompaction',
+    'searchDecisions', 'setSearchDecision', 'imageEmbedding', 'setImageEmbedding', 'embedder', 'setEmbedder',
+    'vaultList', 'vaultGet', 'vaultDeclare', 'vaultSet', 'vaultClear', 'vaultShare', 'vaultHostDecide', 'vaultRemove', 'vaultUses', 'vaultReveal', 'vaultFnNeeds',
     'dataSets', 'records', 'recordTable', 'record', 'saveRecord', 'updateRecord', 'removeRecord', 'recordVersions', 'rowActions', 'itemVersions',
   ] as const;
   // system names must match their pattern, which the generator can't read from a regex
@@ -584,6 +636,21 @@ export function mockHub(options: { needsAdmin: boolean; logger?: Logger; pages?:
 
   announce = (event) => { app.emit('user', { user: owner() }, event); };
   return { app, notify, tick: () => { admin.tick(); }, library };
+}
+
+/** How long before its access token expires a socket is closed (the hub's `FNLOOM_WS_TOKEN_MARGIN` default). */
+const TOKEN_MARGIN = 10_000;
+
+/** When a socket closes: a little before the access token in its URL expires; never without one. */
+function socketCloseAt(req: Request): number | undefined {
+  const token = new URL(req.url).searchParams.get('access_token');
+  if (token === null || token === '') { return undefined; }
+  try {
+    const { exp } = verifyJwt(token, { secret: SECRET });
+    return exp === undefined ? undefined : exp * 1_000 - TOKEN_MARGIN;
+  } catch {
+    return Date.now();
+  }
 }
 
 /** Serve the mock hub on `port`: the API under `/api` (as the real hub serves it) and the socket at `/ws`. */
@@ -631,7 +698,9 @@ export function serveMockHub(port: number, options: { needsAdmin: boolean; notif
     }
     listener(req, res);
   });
-  const sockets = handleUpgrade(app, httpServer, { path: '/ws' });
+  // as the hub does: a socket closes a little before the access token it opened with expires (at once when that one
+  // has expired), so the client reconnects with the token it has refreshed by then
+  const sockets = handleUpgrade(app, httpServer, { path: '/ws', closeAt: socketCloseAt });
   const timer = options.notifyEvery > 0 ? setInterval(notify, options.notifyEvery) : undefined;
   const ticker = (options.logEvery ?? 0) > 0 ? setInterval(tick, options.logEvery) : undefined;
   httpServer.listen(port, '0.0.0.0', () => { console.info('mock.hub.ready', { port, admin: MOCK_ADMIN.email }); });

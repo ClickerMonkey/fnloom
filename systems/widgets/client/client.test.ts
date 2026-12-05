@@ -156,6 +156,19 @@ describe('the proposal card', () => {
     expect(chat.asked).toEqual([[changeRequest(SAMPLE_PROPOSAL), false]]);
   });
 
+  it('draws a preview whose decoded fields are set to undefined, as JSON without them', () => {
+    shown.length = 0;
+    const [first, ...rest] = SAMPLE_PROPOSAL.preview.table.columns;
+    const columns = first === undefined ? [] : [{ ...first, label: undefined }, ...rest];
+    const { wrapper } = proposalCard(undefined, { ...SAMPLE_PROPOSAL, preview: { ...SAMPLE_PROPOSAL.preview, table: { ...SAMPLE_PROPOSAL.preview.table, columns } } });
+    expect(wrapper.find('[data-testid=result-view]').exists()).toBe(true);
+    const drawn = shown.at(-1)?.value;
+    expect(Json.safeParse(drawn).success).toBe(true);
+    const [column] = WidgetResult.parse(drawn).table.columns;
+    expect(column?.name).toBe(first?.name);
+    expect(column !== undefined && 'label' in column).toBe(false);
+  });
+
   it('opens collapsed unless the person asked to see it, and offers no Save outside a chat', async () => {
     const { wrapper } = proposalCard(undefined, { ...SAMPLE_PROPOSAL, show: false, replaces: QualifiedName.parse('widgets/old_notes') });
     expect(wrapper.find('[data-testid=result-view]').exists()).toBe(false);

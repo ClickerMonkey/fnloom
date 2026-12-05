@@ -1,6 +1,6 @@
 /**
- * The mock's reading of a list query: its plain `is` filters on text fields, as the old narrow fields (fn, status,
- * system, session). Enough for the pages the e2e tests open; the real hub evaluates every filter.
+ * The mock's reading of a list query: its plain `is` filters on text and yes-or-no fields, as the old narrow fields (fn,
+ * status, system, session, archived). Enough for the pages the e2e tests open; the real hub evaluates every filter.
  */
 import { LlmStatus, Modality, ModelCallStatus, PageRequest, RunId, RunStatus, SessionId, SystemName, type ListQuery } from '@fnloom/core';
 import { z } from 'zod';
@@ -29,12 +29,21 @@ export function isFilters(query: ListQuery): Record<string, string> {
   return fields;
 }
 
+/** The query's `is` filters with a yes-or-no value (a session list's `archived`), by field. */
+function isFlags(query: ListQuery): Record<string, boolean> {
+  const fields: Record<string, boolean> = {};
+  for (const filter of query.filters ?? []) {
+    if (filter.op === 'is' && typeof filter.value === 'boolean') { fields[filter.field] = filter.value; }
+  }
+  return fields;
+}
+
 /** A request's old fields with the list query's words, `is` filters and page laid over them (the query wins, as on the hub); parse the result with the old shape. */
 export function legacyOf(body: { readonly query?: ListQuery | undefined }): Record<string, unknown> {
   const { query, ...rest } = body;
   if (query === undefined) { return rest; }
   return {
-    ...rest, ...isFilters(query),
+    ...rest, ...isFilters(query), ...isFlags(query),
     ...(query.text === undefined ? {} : { search: query.text }),
     ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
     ...(query.limit === undefined ? {} : { limit: query.limit }),

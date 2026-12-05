@@ -100,6 +100,8 @@ export interface Feature {
   readonly also?: readonly ViewportName[];
   /** The viewports to run at instead of `EVERY_FEATURE` (and `also`). */
   readonly viewports?: readonly ViewportName[];
+  /** Why it needs a real hub (a live system the mock hub has no stand-in for): the mock run skips it, saying why. */
+  readonly realHubOnly?: string;
   run(ctx: FeatureContext): Promise<void>;
 }
 
@@ -165,10 +167,14 @@ export function visible(page: Page, id: string): Promise<boolean> {
   }));
 }
 
-/** Type into a picker (`UiPicker`, by its test id), wait for an option to show, and pick the first with Enter. */
+/** Type into a picker (`UiPicker`, by its test id), wait for the options to match it, and pick the first with Enter. */
 export async function pickIn(page: Page, id: string, text: string): Promise<void> {
+  // the pointer marks the option under it as Enter's pick: keep it off the list that opens
+  await page.mouse.move(0, 0);
   await page.type(`${tid(id)} input`, text);
   await page.waitForSelector('[data-testid="picker-option"]', { timeout: 15_000, visible: true });
+  // the options follow what is typed as their search answers: wait until the first one (Enter's pick) matches it
+  await page.waitForFunction((typed: string) => (document.querySelector('[data-testid="picker-option"]')?.textContent ?? '').toLowerCase().includes(typed.toLowerCase()), { timeout: 15_000 }, text);
   await page.keyboard.press('Enter');
 }
 

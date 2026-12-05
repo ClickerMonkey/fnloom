@@ -98,6 +98,14 @@ export default feature({
     await open(ctx, hasListColumn(ctx) ? `/chat/${fixtures.session}` : '/chat', 'main');
     await typeInto(page, 'Search chats', 'UI');
     await urlHas(page, 'q', 'UI', 'the chat search');
+    // the box's suggestions open under it, over the button beside it: Escape closes them, as a person would
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => {
+      const button = document.querySelector('[data-testid="show-archived"]');
+      if (button === null) { return false; }
+      const box = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    }, { timeout: 5_000 });
     await page.click('[data-testid="show-archived"]');
     await urlHas(page, 'chats', 'archived', 'the Archived view');
     await survivesReload(ctx, 'the chat list search and Archived view', 'main');
