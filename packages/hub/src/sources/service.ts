@@ -84,6 +84,16 @@ export interface SourcesDeps {
   readonly random?: IdRandom;
 }
 
+/**
+ * What a source spent in its budget's period (checked before every batch it decides): only the period's syncs are
+ * read, picked by the database (a sync's cost is kept by kind of work, in one field, so they are added up here).
+ */
+export async function sourceSpent(store: HubStore, source: Pick<ContextSourceRecord, 'id' | 'budget'>, now: number): Promise<Usd> {
+  const from = periodStart(source.budget?.period ?? 'total', now);
+  const syncs = await allRows(store.table('sourceSyncs'), { where: { source: source.id, startedAt: { gte: from } } });
+  return syncs.reduce((sum, sync) => sum + sync.cost.decide + sync.cost.llm + sync.cost.convert, 0);
+}
+
 /** The start of a budget's period. */
 export function periodStart(period: 'day' | 'week' | 'month' | 'total', now: number): number {
   const date = new Date(now);
@@ -975,9 +985,7 @@ export class ContextSources {
 
   /** What a source spent in its budget's period. */
   async #spent(source: ContextSourceRecord): Promise<Usd> {
-    const from = periodStart(source.budget?.period ?? 'total', this.#deps.clock());
-    const syncs = await allRows(this.#deps.store.table('sourceSyncs'), { where: { source: source.id } });
-    return syncs.filter((sync) => sync.startedAt >= from).reduce((sum, sync) => sum + sync.cost.decide + sync.cost.llm + sync.cost.convert, 0);
+    return sourceSpent(this.#deps.store, source, this.#deps.clock());
   }
 
   /** One file's import: kept as a hub resource, checked for personal data, made into context in the source's group. */

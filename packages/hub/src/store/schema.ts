@@ -124,12 +124,13 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   // the group tree: a group's steps, the groups under one, and the steps a visibility query must check (`context-tree.ts`)
   contextGroupTree: [['group', 'depth'], ['ancestor'], ['open', 'ancestor']],
   contextGroupGrants: [['who', 'rule', 'group'], ['group']],
-  contextProposals: [['status', 'createdAt'], ['group', 'status']],
-  contextChanges: [['name', 'number'], ['run'], ['at']],
+  // and Activity's and Contributors' proposals by when made or decided, and who made each item (its create or import)
+  contextProposals: [['status', 'createdAt'], ['group', 'status'], ['createdAt'], ['decidedAt']],
+  contextChanges: [['name', 'number'], ['run'], ['at'], ['action', 'name']],
   // context sources: a group's sources and the due ones, a source's ledger by decision, import state and content, its syncs and audit
   contextSources: [['group'], ['nextSync']],
   sourceFiles: [['source', 'decision'], ['source', 'import'], ['source', 'hash'], ['import']],
-  sourceSyncs: [['source', 'number']],
+  sourceSyncs: [['source', 'number'], ['source', 'startedAt']],
   sourceAudit: [['source', 'at']],
   // an extension's collection by time, and by entry id (the audit log's number order)
   extensionRows: [['extension', 'collection', 'at'], ['extension', 'collection', 'id']],

@@ -5,10 +5,10 @@
  * against every group and source its shares name.
  */
 import {
-  defaultGroup, groupLineage, type ActorId, type AttributionShare, type ContextAttribution, type ContextGroupId, type ContextGroupRecord, type LimitScope,
+  defaultGroup, groupLineage, WELL_KNOWN_GROUPS, type ActorId, type AttributionShare, type ContextAttribution, type ContextGroupId, type ContextGroupRecord, type LimitScope,
 } from '@fnloom/core';
 import type { HubStore } from '../store/index.ts';
-import { allRows } from '../store/rows.ts';
+import { rows } from '../store/rows.ts';
 
 /** The groups (each with every group above it) and sources a call's attribution names. */
 export interface ContextReach {
@@ -22,10 +22,45 @@ export type GroupOf = (id: ContextGroupId) => Pick<ContextGroupRecord, 'parent'>
 /** Stands in for the hub's actor where only the tree's shape matters (a well-known group's parent). */
 const SHAPE_ONLY: ActorId = 'act_hub';
 
-/** Read the group tree once: each group's row, or its well-known default. */
-export async function groupReader(store: HubStore, hub: ActorId = SHAPE_ONLY): Promise<GroupOf> {
-  const rows = new Map((await allRows(store.table('contextGroups'))).map((row) => [row.id, row]));
-  return (id) => rows.get(id) ?? defaultGroup(id, hub);
+/**
+ * Read the groups above some groups (each start group and every group over it), one level at a time by key: only the
+ * rows on those lines are read, never the whole tree. Any other group answers with its well-known default.
+ */
+export async function groupReader(store: HubStore, start: Iterable<string>, hub: ActorId = SHAPE_ONLY): Promise<GroupOf> {
+  const rows = new Map<string, Pick<ContextGroupRecord, 'parent'> | undefined>();
+  const table = store.table('contextGroups');
+  let level = [...new Set(start)].filter((id) => id !== '');
+  for (let depth = 0; level.length > 0 && depth < 64; depth++) {
+    const found = await Promise.all(level.map(async (id) => [id, await table.get(id) ?? defaultGroup(id, hub)] as const));
+    const next = new Set<string>();
+    for (const [id, row] of found) {
+      rows.set(id, row);
+      if (row?.parent !== undefined && !rows.has(row.parent)) next.add(row.parent);
+    }
+    level = [...next];
+  }
+  return (id) => (rows.has(id) ? rows.get(id) : defaultGroup(id, hub));
+}
+
+/**
+ * A group and every group under it, by the tree as it is now, read one level at a time through the `parent` index.
+ * `open` is true when the subtree holds a well-known parent (`people`, `systems`) whose children need no row
+ * (`people/<person>`, `systems/<system>`): those can't be listed from the tree, so a caller checks each group it meets.
+ */
+export async function subtreeGroups(store: HubStore, group: string): Promise<{ readonly ids: ReadonlySet<string>; readonly open: boolean }> {
+  const ids = new Set<string>([group]);
+  let level = [group];
+  for (let depth = 0; level.length > 0 && depth < 64; depth++) {
+    const next: string[] = [];
+    for await (const child of rows(store.table('contextGroups'), { where: { parent: { in: level } } })) {
+      if (ids.has(child.id)) continue;
+      ids.add(child.id);
+      next.push(child.id);
+    }
+    level = next;
+  }
+  const open = ids.has(WELL_KNOWN_GROUPS.people) || ids.has(WELL_KNOWN_GROUPS.systems);
+  return { ids, open };
 }
 
 /** A group with every group above it (itself first). */
