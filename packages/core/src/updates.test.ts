@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { agreedProtocol, LINK_PROTOCOLS } from './link.ts';
 import {
-  API_EPOCH, combinePath, compareVersions, DataStepHeader, HandoverPlan, parseUiVersion, ReleaseManifest, satisfiesRange, SystemsFlags, uiVerdict, uiVersionHeader,
+  API_EPOCH, artifactFileName, combinePath, compareVersions, DataStepHeader, DRAIN_HARD, HandoverPlan, parseUiVersion, ReleaseManifest, satisfiesRange, SystemsFlags, uiVerdict, uiVersionHeader,
   type ReleaseManifest as Manifest,
 } from './updates.ts';
 
@@ -174,5 +174,21 @@ describe('a handover plan', () => {
       rolling: true, frontendRefresh: 'soft',
     });
     expect(plan.timeouts).toEqual({ start: 600_000, ready: 120_000, drainSoft: 3_600_000, drainHard: 7_200_000, probation: 300_000 });
+  });
+});
+
+describe('a release installer', () => {
+  it('may set its own drain time, within the two-hour limit, which the hop takes from its target', () => {
+    const own = manifest('0.10.0', { updater: { kind: 'default', artifact: 'updater', controlProtocol: { min: 1 }, capabilities: [], steps: [], why: null, drainSoft: 900_000 } });
+    expect(combinePath({ from: '0.9.0', to: '0.10.0', manifests: [manifest('0.9.5'), own] }).updater.drainSoft).toBe(900_000);
+    expect(combinePath({ from: '0.9.0', to: '0.9.5', manifests: [manifest('0.9.5')] }).updater.drainSoft).toBeUndefined();
+    expect(() => manifest('0.10.0', { updater: { kind: 'default', artifact: 'updater', controlProtocol: { min: 1 }, capabilities: [], steps: [], why: null, drainSoft: DRAIN_HARD + 1 } })).toThrow();
+  });
+});
+
+describe('an artifact as a file', () => {
+  it('is a plain file name, never a path', () => {
+    expect(artifactFileName({ name: 'fnloom-runtime-0.9.0-win32-x64.tar.gz' })).toBe('fnloom-runtime-0.9.0-win32-x64.tar.gz');
+    for (const name of ['../x', 'a/b', 'a\b', 'ghcr.io/fnloom/fnloom:0.9.0', '', '.hidden', 'a..b']) expect(() => artifactFileName({ name })).toThrow('plain file name');
   });
 });

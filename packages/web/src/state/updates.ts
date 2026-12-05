@@ -32,7 +32,8 @@ export class UpdatesStore {
 
   check(): Promise<Outcome<UpdatesView>> { return this.#act(() => this.#api.checkUpdates.call({}), "Couldn't check for updates."); }
   compatibility(): Promise<Outcome<UpdatesView>> { return this.#act(() => this.#api.checkCompatibility.call({}), "Couldn't run the check."); }
-  install(version: string): Promise<Outcome<UpdatesView>> { return this.#act(() => this.#api.installUpdate.call({ version, allowData: false, dryRun: false }), "Couldn't start the update."); }
+  /** Install an update; `allowData`: the person said yes to an installer that reads or changes data directly. */
+  install(version: string, allowData = false): Promise<Outcome<UpdatesView>> { return this.#act(() => this.#api.installUpdate.call({ version, allowData, dryRun: false }), "Couldn't start the update."); }
   setSettings(change: Partial<UpdateSettings>): Promise<Outcome<UpdatesView>> { return this.#act(() => this.#api.setUpdateSettings.call(change), "Couldn't save the setting."); }
   answer(ask: string, answer: Json): Promise<Outcome<UpdatesView>> { return this.#act(() => this.#api.answerUpdateAsk.call({ ask, answer }), "Couldn't send the answer."); }
   stop(run: RunId): Promise<Outcome<UpdatesView>> { return this.#act(() => this.#api.stopUpdateWork.call({ run }), "Couldn't stop it."); }

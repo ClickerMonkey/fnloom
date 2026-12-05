@@ -13,6 +13,11 @@
  *   hub take work again by itself.
  * - **Questions** (`person.ask`): stored (`updateAsks`), shown in Settings › Updates and the inbox, answered with the
  *   gin type they ask for, checked before the installer sees the answer.
+ * - **Nothing left behind**: an update row whose installer the launcher no longer runs (it was killed, the launcher
+ *   restarted, the hub was started without one) is marked interrupted at start and before an install, so it never
+ *   blocks the next one.
+ * - **Going back** (`rollback`) is refused, with the reason, when the update that brought this version changed data
+ *   the version before can't read (a data change or a removal); the copy made before it is named.
  */
 import { createHash, randomUUID, type KeyObject } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statfsSync, statSync, writeFileSync } from 'node:fs';
@@ -21,7 +26,7 @@ import { z } from 'zod';
 import { reject } from '@ayepi/core';
 import type { Logger } from '@ayepi/log';
 import {
-  ActorId, CheckReport, CONTROL_PROTOCOL, DEFAULT_UPDATER_CAPABILITIES, FINISHED_STATES, Json, ReleaseArtifact, ReleaseManifest, RequiredAction, UpdateAsk, UpdateSettings, commandRule,
+  ActorId, artifactFileName, CheckReport, compareVersions, CONTROL_PROTOCOL, DATA_CAPABILITIES, DEFAULT_UPDATER_CAPABILITIES, DRAIN_HARD, FINISHED_STATES, Json, ReleaseArtifact, ReleaseManifest, RequiredAction, UpdateAsk, UpdateSettings, commandRule,
   grantCapabilities, isDeniedTable, Probe, type GinTypeDef, type AvailableUpdate, type CheckFacts, type CombinedUpdate, type ControlRequest, type ControlResponse,
   type ProbeAnswer, type RunId, type UpdateActivityItem, type UpdateRecord, type UpdateState, type UpdatesView,
 } from '@fnloom/core';
@@ -31,10 +36,10 @@ import type { HubStore } from '../store/index.ts';
 import { allRows } from '../store/rows.ts';
 import { isTableName } from '../store/schema.ts';
 import { backupBeforeMigrate } from './backup.ts';
-import { checkFeed, type Fetcher, type VerifiedManifest } from './feed.ts';
+import { checkFeed, FeedSeen, type Fetcher, type VerifiedManifest } from './feed.ts';
 import { signatureProblem, trustedKeys, type TrustedKey } from './keys.ts';
 import { runChecker } from './sandbox.ts';
-import { downloadVerified, readCurrent, stageRuntime } from './stage.ts';
+import { downloadVerified, readCurrent, runtimesDir, stageRuntime } from './stage.ts';
 import { loadControlKey, mintToken, verifyToken } from './tokens.ts';
 import { callControl, controlAddress, serveControl } from './wire.ts';
 
@@ -105,6 +110,8 @@ function toJson(value: unknown): Json {
 /** The settings key in `_hub`. */
 const SETTINGS_KEY = 'updates.settings';
 const LAST_CHECK_KEY = 'updates.lastCheck';
+/** What earlier checks saw of each channel (sticky revocations, the newest index). */
+const FEED_SEEN_KEY = 'updates.feedSeen';
 /** The Updates page's state of a step, by the default workflow's step names. */
 const STEP_STATES: Readonly<Record<string, UpdateState>> = {
   plan: 'checking', confirm: 'asking', stage: 'downloading', backup: 'backing-up', hold: 'stopping', drain: 'stopping', switch: 'starting', current: 'starting', finish: 'starting',
@@ -132,6 +139,9 @@ export class UpdateService {
   #server: { readonly address: string; close(): Promise<void> } | undefined;
   #watchdog: NodeJS.Timeout | undefined;
   #heldByUs = false;
+  /** One install at a time in this hub (the check for one under way and the new row are one step). */
+  #installing: Promise<unknown> = Promise.resolve();
+  #stopping = false;
 
   constructor(options: UpdateServiceOptions) {
     this.#o = options;
@@ -155,9 +165,12 @@ export class UpdateService {
     this.#watchdog = setInterval(() => { this.lapse(); }, 5_000);
     this.#watchdog.unref();
     this.#o.log.info('updates.control.listening', { address });
+    // rows an installer no longer runs (a stop during an update, a launcher that restarted) end as interrupted
+    void this.reconcile().catch((error: unknown) => { this.#o.log.warn('updates.reconcile.failed', {}, error); });
   }
 
   async stop(): Promise<void> {
+    this.#stopping = true;
     clearInterval(this.#watchdog);
     await this.#server?.close();
   }
@@ -191,6 +204,7 @@ export class UpdateService {
       ...(current === undefined ? {} : { current }),
       install: this.#o.settings.launcher === '' ? { ok: false, why: 'Installing needs fnloom start (or the desktop app). This hub can still check for updates.' } : { ok: true },
       asks, actions, history, activity: await this.activity(), ...(runtime === undefined ? {} : { runtime }),
+      ...(runtime?.previous === undefined ? {} : { rollback: { version: runtime.previous.version, ...await this.#canGoBack(runtime.previous.version) } }),
     };
   }
 
@@ -221,10 +235,14 @@ export class UpdateService {
     if (!force && !this.#settings.check) return;
     const now = this.#o.clock();
     try {
+      const channel = this.#settings.channel;
+      const seen = await this.#feedSeen();
       const result = await checkFeed({
-        baseUrl: this.#o.settings.baseUrl, keys: this.#keys(), version: this.#o.version, channel: this.#settings.channel, now,
+        baseUrl: this.#o.settings.baseUrl, keys: this.#keys(), version: this.#o.version, channel, now,
         ...(this.#o.fetch === undefined ? {} : { fetch: this.#o.fetch }),
+        ...(seen[channel] === undefined ? {} : { seen: seen[channel] }),
       });
+      await this.#o.store.meta?.set(FEED_SEEN_KEY, JSON.stringify({ ...seen, [channel]: result.seen }));
       this.#lastCheck = { at: now, ok: true };
       if (result.found === undefined) {
         this.#found = undefined;
@@ -245,12 +263,25 @@ export class UpdateService {
     await this.#o.store.meta?.set(LAST_CHECK_KEY, JSON.stringify(this.#lastCheck));
   }
 
+  /** What earlier checks saw, by channel. */
+  async #feedSeen(): Promise<Record<string, FeedSeen>> {
+    const saved = await this.#o.store.meta?.get(FEED_SEEN_KEY);
+    if (saved === undefined) return {};
+    const parsed = z.record(z.string(), FeedSeen).safeParse(JSON.parse(saved));
+    return parsed.success ? parsed.data : {};
+  }
+
+  /** Every key a channel index has revoked, ever. */
+  async #revoked(): Promise<string[]> {
+    return [...new Set(Object.values(await this.#feedSeen()).flatMap((seen) => seen.revokedKeys))];
+  }
+
   #available(combined: CombinedUpdate, now: number): AvailableUpdate {
     return {
       version: combined.to, versions: [...combined.versions], steppingStones: [...combined.steppingStones], rolling: combined.rolling, rollingWhy: [...combined.rollingWhy],
       frontendRefresh: combined.frontendRefresh, destructive: [...combined.destructive], actions: [...combined.actions], notes: [...combined.notes], warnings: [...combined.warnings],
       extraCapabilities: combined.updater.capabilities.filter((c) => !DEFAULT_UPDATER_CAPABILITIES.some((d) => d === c)),
-      customUpdater: combined.updater.kind === 'custom', foundAt: now,
+      customUpdater: combined.updater.kind === 'custom', ...(combined.updater.why === null || combined.updater.why === '' ? {} : { updaterWhy: combined.updater.why }), foundAt: now,
     };
   }
 
@@ -319,7 +350,7 @@ export class UpdateService {
   async #artifact(id: string, dir: string, found: Found): Promise<string> {
     const artifact = found.target.manifest.artifacts.find((a) => a.id === id);
     if (artifact === undefined) throw reject(409, 'NO_ARTIFACT', `fnloom ${found.combined.to} has no ${id}`);
-    const file = join(dir, id === 'checker' ? 'check.mjs' : id === 'updater' ? 'updater.mjs' : artifact.name);
+    const file = join(dir, id === 'checker' ? 'check.mjs' : id === 'updater' ? 'updater.mjs' : artifactFileName(artifact));
     await downloadVerified(artifact, file, { version: this.#o.version, ...(this.#o.fetch === undefined ? {} : { fetch: this.#o.fetch }) });
     return file;
   }
@@ -337,17 +368,51 @@ export class UpdateService {
 
   // ─── Installing ─────────────────────────────────────────────────────────────
 
+  /**
+   * Rows an installer no longer runs end as interrupted: without a launcher every open row is left over; with one, each
+   * open row whose installer (or going back) the launcher says it doesn't run. A launcher that can't be asked leaves
+   * them as they are.
+   */
+  async reconcile(): Promise<void> {
+    const open = (await allRows(this.#o.store.table('updates'), {})).filter((row) => !FINISHED_STATES.includes(row.state));
+    for (const row of open) {
+      let running: boolean;
+      if (this.#o.settings.launcher === '') {
+        running = false;
+      } else {
+        try {
+          const answer = await callControl(this.#o.settings.launcher, { id: 'status', token: this.#hubToken(row.id, ['read']), command: 'updater.status', args: {} }, 10_000);
+          running = typeof answer === 'object' && answer !== null && !Array.isArray(answer) && answer['running'] === true;
+        } catch {
+          continue;
+        }
+      }
+      if (!running) await this.#finish(row.id, 'interrupted', `This update stopped at "${row.step ?? row.state}" and nothing is running it any more. fnloom carries on as it is.`);
+    }
+  }
+
   /** Start installing the update found: verify its updater and hand it to the launcher with a token. */
-  async install(input: { readonly version: string; readonly allowData: boolean; readonly dryRun: boolean }, by: string): Promise<UpdateRecord> {
+  install(input: { readonly version: string; readonly allowData: boolean; readonly dryRun: boolean }, by: string): Promise<UpdateRecord> {
+    // the check for an update under way and the new row are one step: two clicks never start two
+    const next = this.#installing.then(() => this.#install(input, by), () => this.#install(input, by));
+    this.#installing = next.catch(() => undefined);
+    return next;
+  }
+
+  async #install(input: { readonly version: string; readonly allowData: boolean; readonly dryRun: boolean }, by: string): Promise<UpdateRecord> {
     const found = this.#found;
     if (found?.combined.to !== input.version) throw reject(409, 'NOT_FOUND', `fnloom ${input.version} isn't the update found here; check again.`);
     if (this.#o.settings.launcher === '') throw reject(409, 'NO_LAUNCHER', 'Installing needs fnloom start (or the desktop app).');
-    const open = (await this.#o.store.table('updates').find({ limit: 20, order: [['startedAt', 'desc']] })).items.find((row) => !FINISHED_STATES.includes(row.state));
+    await this.reconcile();
+    const open = (await allRows(this.#o.store.table('updates'), {})).find((row) => !FINISHED_STATES.includes(row.state));
     if (open !== undefined) throw reject(409, 'IN_PROGRESS', `An update to ${open.to} is already under way.`);
     if (found.combined.updater.controlProtocol.min > CONTROL_PROTOCOL) throw reject(409, 'TOO_OLD', `fnloom ${input.version} needs a newer installer channel: update to ${found.combined.steppingStones[0] ?? 'an earlier version'} first.`);
     // the default updater runs the standard workflow, so it gets the standard set; a release asks for anything beyond it
     const { updater } = found.combined;
     const asked = updater.kind === 'default' ? [...new Set([...DEFAULT_UPDATER_CAPABILITIES, ...updater.capabilities])] : updater.capabilities;
+    // reading or changing data directly needs the release's own reason, and a person's yes (allowData)
+    const data = asked.filter((c) => DATA_CAPABILITIES.some((d) => d === c));
+    if (data.length > 0 && (updater.why === null || updater.why.trim() === '')) throw reject(409, 'CAPABILITIES', `This update's installer asks to work on your data directly (${data.join(', ')}) without saying why, so it isn't installed.`);
     const { granted, refused } = grantCapabilities(asked, { allowData: input.allowData });
     if (refused.length > 0) throw reject(409, 'CAPABILITIES', `This update's installer asks for more than it may have: ${refused.join(', ')}.`);
     const now = this.#o.clock();
@@ -360,16 +425,20 @@ export class UpdateService {
       ...(this.#report?.to === input.version ? { report: this.#report } : {}),
     };
     await this.#o.store.table('updates').insert(row);
-    const drainHard = this.#o.settings.drainSoft * 2;
+    // the old version finishes its work for up to an hour (or what the release or this hub's setting says), never past
+    // the fixed hard limit
+    const drainHard = DRAIN_HARD;
+    const drainSoft = Math.min(updater.drainSoft ?? this.#o.settings.drainSoft, drainHard);
     const plan: StoredPlan = {
       update: id, from: this.#o.version, to: input.version, combined: found.combined, artifacts: found.target.manifest.artifacts, manifestSha256: found.target.sha256, dryRun: input.dryRun,
-      timeouts: { drainSoft: this.#o.settings.drainSoft, drainHard, start: 600_000, ready: 120_000 },
+      timeouts: { drainSoft, drainHard, start: 600_000, ready: 120_000 },
     };
     writeFileSync(join(dir, 'plan.json'), JSON.stringify(plan));
     try {
-      const file = await this.#artifact('updater', dir, found);
+      await this.#artifact('updater', dir, found);
       const token = this.mint(id, granted, now + drainHard + 2 * 3_600_000);
-      await callControl(this.#o.settings.launcher, { id: 'run', token, command: 'updater.run', args: { update: id, file, dir, sha512: found.target.manifest.artifacts.find((a) => a.id === 'updater')?.sha512 ?? '' } });
+      // the launcher finds the installer and its hash in the update's folder; the request only says which update
+      await callControl(this.#o.settings.launcher, { id: 'run', token: this.#hubToken(id, ['read', 'instances']), command: 'updater.run', args: { update: id, token } });
     } catch (error) {
       await this.#finish(id, 'failed', `The installer couldn't be started: ${error instanceof Error ? error.message : String(error)}. Nothing was changed.`);
       throw error;
@@ -381,6 +450,13 @@ export class UpdateService {
   mint(update: string, caps: Parameters<typeof mintToken>[1]['caps'], exp: number): string {
     if (this.#key === undefined) throw new Error('the update service is not started');
     return mintToken(this.#key.privateKey, { update, caps, iat: this.#o.clock(), exp });
+  }
+
+  /** A short token for this hub's own request to the launcher (never given to an installer). */
+  #hubToken(update: string, caps: Parameters<typeof mintToken>[1]['caps']): string {
+    if (this.#key === undefined) throw new Error('the update service is not started');
+    const now = this.#o.clock();
+    return mintToken(this.#key.privateKey, { update, caps, iat: now, exp: now + 3_600_000, hub: true });
   }
 
   /** Whether this hub can stop and start itself (a launcher runs it). */
@@ -396,7 +472,9 @@ export class UpdateService {
   restart(reason: string): void {
     if (this.#o.settings.launcher === '') throw reject(409, 'NO_LAUNCHER', 'This hub can’t start itself again: stop it and start it again (fnloom start, or the desktop app, do it for you).');
     const current = readCurrent(this.#o.data);
-    const runtime = current !== undefined && current.version === this.#o.version ? current.path : '';
+    // this version's own runtime: the one current.json names, else the one staged for it (never another version's)
+    const staged = join(runtimesDir(this.#o.data), this.#o.version);
+    const runtime = current !== undefined && current.version === this.#o.version ? current.path : existsSync(join(staged, '.verified')) ? staged : '';
     const token = this.mint(`restart_${randomUUID()}`, ['read', 'instances'], this.#o.clock() + 3_600_000);
     this.#o.log.info('hub.restart', { reason });
     const timer = setTimeout(() => {
@@ -406,19 +484,55 @@ export class UpdateService {
     timer.unref();
   }
 
+  /**
+   * Whether this hub may go back to an older version: not when the update that brought it here changed data that
+   * version can't read (a data change or a removal: the copy made before it would have to be put back, which isn't
+   * offered yet). Going to a newer version, or back over updates that only added, is fine.
+   */
+  async #canGoBack(version: string): Promise<{ ok: boolean; why?: string }> {
+    if (compareVersions(version, this.#o.version) >= 0) return { ok: true };
+    const rows = (await allRows(this.#o.store.table('updates'), { where: { to: this.#o.version } }))
+      .filter((row) => (row.state === 'done' || row.state === 'done-with-problems') && !row.dryRun && compareVersions(row.from, this.#o.version) < 0)
+      .sort((a, b) => b.startedAt - a.startedAt);
+    for (const row of rows) {
+      let plan: StoredPlan | undefined;
+      try { plan = this.#plan(row.id); } catch { plan = undefined; }
+      const changes = plan === undefined ? [] : [
+        ...plan.combined.destructive.map((change) => change.what),
+        ...plan.combined.migrations.filter((m) => m.kind === 'data' || m.kind === 'contract').map((m) => `data step ${m.id}`),
+      ];
+      if (changes.length === 0) continue;
+      const copy = row.backup === undefined ? '' : ` The copy of your data made before it is kept at ${row.backup}.`;
+      return { ok: false, why: `Going back to ${version} isn't possible here: updating to ${this.#o.version} changed your data in a way ${version} can't read (${changes.join('; ')}).${copy}` };
+    }
+    return { ok: true };
+  }
+
   /** Go back to the runtime before (a short stop, done by the launcher). */
   async rollback(by: string): Promise<void> {
     if (this.#o.settings.launcher === '') throw reject(409, 'NO_LAUNCHER', 'Going back needs fnloom start (or the desktop app).');
     const current = readCurrent(this.#o.data);
     if (current?.previous === undefined) throw reject(409, 'NO_PREVIOUS', 'There is no earlier version kept on this computer to go back to.');
+    const allowed = await this.#canGoBack(current.previous.version);
+    if (!allowed.ok) throw reject(409, 'DATA_CHANGED', allowed.why ?? "Going back isn't possible here.");
+    await this.reconcile();
+    const open = (await allRows(this.#o.store.table('updates'), {})).find((row) => !FINISHED_STATES.includes(row.state));
+    if (open !== undefined) throw reject(409, 'IN_PROGRESS', `An update to ${open.to} is already under way.`);
     const now = this.#o.clock();
     const id = `upd_${randomUUID()}`;
     await this.#o.store.table('updates').insert({
       id, from: this.#o.version, to: current.previous.version, path: [current.previous.version], state: 'starting', step: 'Going back', rolling: false, by, startedAt: now, dryRun: false,
       log: [{ at: now, text: `Going back to ${current.previous.version}.` }],
     });
-    const token = this.mint(id, ['read', 'instances', 'progress'], now + 3_600_000);
-    await callControl(this.#o.settings.launcher, { id: 'rollback', token, command: 'runtime.rollback', args: { update: id } });
+    try {
+      // the launcher answers once it has taken it on, then stops this hub; the hub it starts records how it ended
+      await callControl(this.#o.settings.launcher, { id: 'rollback', token: this.#hubToken(id, ['read', 'instances', 'progress']), command: 'runtime.rollback', args: { update: id } });
+    } catch (error) {
+      if (this.#stopping) return;
+      const message = error instanceof Error ? error.message : String(error);
+      await this.#finish(id, 'failed', `Couldn't go back to ${current.previous.version}: ${message}. Nothing was changed.`);
+      throw reject(409, 'ROLLBACK_FAILED', `Couldn't go back to ${current.previous.version}: ${message}`);
+    }
   }
 
   // ─── Asks and actions ───────────────────────────────────────────────────────
@@ -534,7 +648,7 @@ export class UpdateService {
         const version = typeof args['version'] === 'string' ? args['version'] : plan.to;
         if (version !== plan.to) throw Object.assign(new Error(`only ${plan.to} is in this update's verified release notes`), { code: 'NOT_IN_MANIFEST' });
         // the manifest is read again from disk and checked again: the runtime is staged only from verified notes
-        const manifest = this.#manifestFromDisk(version);
+        const manifest = await this.#manifestFromDisk(version);
         const platform = `runtime-${process.platform}-${process.arch}`;
         const artifact = manifest.manifest.artifacts.find((a) => a.id === platform);
         if (artifact === undefined) throw Object.assign(new Error(`fnloom ${version} has no ready-made version for this computer`), { code: 'NO_RUNTIME' });
@@ -576,7 +690,8 @@ export class UpdateService {
         return { ok: true };
       }
       case 'update.finish': {
-        const state = args['state'] === 'done' ? 'done' : args['state'] === 'cancelled' ? 'cancelled' : args['state'] === 'interrupted' ? 'interrupted' : 'failed';
+        const named = typeof args['state'] === 'string' ? args['state'] : '';
+        const state: UpdateState = named === 'done' || named === 'cancelled' || named === 'interrupted' || named === 'done-with-problems' ? named : 'failed';
         await this.#finish(row.id, state, typeof args['outcome'] === 'string' ? args['outcome'] : '');
         return { ok: true };
       }
@@ -584,14 +699,14 @@ export class UpdateService {
     }
   }
 
-  #manifestFromDisk(version: string): VerifiedManifest {
+  async #manifestFromDisk(version: string): Promise<VerifiedManifest> {
     const dir = join(this.#o.data, 'updates', 'manifests');
     const bytes = readFileSync(join(dir, `${version}.json`));
     const signature = readFileSync(join(dir, `${version}.json.sig`), 'utf8');
     const manifest = ReleaseManifest.parse(JSON.parse(bytes.toString('utf8')));
     const keys = this.#keys();
     // verified again: the file on disk is only a cache
-    const problem = signatureProblem(bytes, signature, manifest.keyId, keys, { now: this.#o.clock() });
+    const problem = signatureProblem(bytes, signature, manifest.keyId, keys, { now: this.#o.clock(), revoked: await this.#revoked() });
     if (problem !== undefined) throw new Error(`the release notes for ${version} can't be trusted: ${problem}`);
     return { manifest, bytes, signature, sha256: createHash('sha256').update(bytes).digest('hex') };
   }

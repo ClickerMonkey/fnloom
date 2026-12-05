@@ -84,10 +84,15 @@ export const CONTROL_COMMANDS = {
   // the hub asks the launcher to run an update's installer, or to go back to the runtime before
   'updater.run': { endpoint: 'launcher', capability: 'instances', mutates: true },
   'runtime.rollback': { endpoint: 'launcher', capability: 'instances', mutates: true },
+  /** Whether the launcher still runs an update's installer (or a going back): a hub finishes rows nobody runs any more. */
+  'updater.status': { endpoint: 'launcher', capability: 'read', mutates: false },
   'frontdoor.hold': { endpoint: 'launcher', capability: 'frontdoor', mutates: true },
   'frontdoor.release': { endpoint: 'launcher', capability: 'frontdoor', mutates: true },
 } as const satisfies Readonly<Record<string, CommandRule>>;
 export type ControlCommand = keyof typeof CONTROL_COMMANDS;
+
+/** Commands only the hub sends (with a token minted for itself, `CapabilityClaims.hub`), never an installer. */
+export const HUB_ONLY_COMMANDS: readonly ControlCommand[] = ['updater.run', 'runtime.rollback', 'updater.status'];
 
 /** A command's rules, or undefined for a command this protocol doesn't have. */
 export function commandRule(command: string): CommandRule | undefined {
@@ -132,6 +137,11 @@ export const CapabilityClaims = z.object({
   caps: z.array(UpdateCapability),
   /** Instances it may touch (`*`: any on this data). */
   instances: z.array(z.string()).default(['*']),
+  /**
+   * Minted for the hub's own requests to the launcher (run an installer, go back), never handed to an installer: the
+   * commands only a hub may send (`HUB_ONLY_COMMANDS`) need it.
+   */
+  hub: z.boolean().default(false),
   iat: Timestamp,
   exp: Timestamp,
 });
@@ -270,11 +280,14 @@ export function worstLevel(items: ReadonlyArray<{ readonly level: CheckLevel }>)
 export const UpdateState = z.enum([
   'checking', 'checked', 'approved', 'downloading', 'staged', 'asking', 'backing-up', 'stopping', 'starting', 'done',
   'failed', 'interrupted', 'cancelled', 'rolled-back',
+  // the new version runs, but a step after the switch (making it the one that starts next, a hook, recording the end)
+  // didn't finish: not `failed`, since the new version is what serves
+  'done-with-problems',
 ]);
 export type UpdateState = z.infer<typeof UpdateState>;
 
 /** States an update never leaves. */
-export const FINISHED_STATES: readonly UpdateState[] = ['done', 'failed', 'interrupted', 'cancelled', 'rolled-back'];
+export const FINISHED_STATES: readonly UpdateState[] = ['done', 'failed', 'interrupted', 'cancelled', 'rolled-back', 'done-with-problems'];
 
 /** One update attempt (table `updates`). */
 export const UpdateRecord = z.object({
@@ -409,6 +422,8 @@ export const AvailableUpdate = z.object({
   /** Capabilities its updater asks for beyond the standard set (shown before install). */
   extraCapabilities: z.array(z.string()),
   customUpdater: z.boolean(),
+  /** Why its updater asks for more than the standard set (the release's own words), shown with the extra capabilities. */
+  updaterWhy: z.string().optional(),
   foundAt: Timestamp,
 });
 export type AvailableUpdate = z.infer<typeof AvailableUpdate>;
@@ -439,5 +454,7 @@ export const UpdatesView = z.object({
   history: z.array(UpdateRecord),
   activity: z.array(UpdateActivityItem),
   runtime: CurrentRuntime.optional(),
+  /** Whether going back to the runtime before is possible here, and why not (data the version before can't read). */
+  rollback: z.object({ ok: z.boolean(), version: z.string(), why: z.string().optional() }).optional(),
 });
 export type UpdatesView = z.infer<typeof UpdatesView>;

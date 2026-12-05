@@ -15,6 +15,9 @@
  * `npm run release:flags`: print the computed flags and what changed, failing on a problem (run it before tagging).
  * `npx tsx scripts/release/manifest.ts --out .release [--index <previous channel index>]`: write the files.
  * `npx tsx scripts/release/manifest.ts --snapshot`: write this version's snapshot.
+ * `npx tsx scripts/release/manifest.ts --needs-review`: print `review=true` when the release needs a second review
+ *   (a custom installer, or one that reads or changes data), for the release job's gate. Writing the manifest of such a
+ *   release needs `FNLOOM_SECOND_REVIEW=approved` (set by the job only after that review).
  */
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -22,7 +25,7 @@ import { join } from 'node:path';
 import { ChannelIndex, compareVersions, ReleaseManifest, type ReleaseArtifact, type ReleaseNoteItem, type ReleaseNotes } from '@fnloom/core';
 import { z } from 'zod';
 import { REPO, releaseConfig } from './config.ts';
-import { computeFlags, oldestSnapshot, Overrides, previousSnapshot, RELEASE_DIRS, snapshot, type FlagReport } from './flags.ts';
+import { computeFlags, needsSecondReview, oldestSnapshot, Overrides, previousSnapshot, RELEASE_DIRS, snapshot, type FlagReport } from './flags.ts';
 
 /** The key id manifests are signed with now (`sign.ts`); hubs trust it by this name. */
 export const RELEASE_KEY_ID = 'fnloom-release-2026';
@@ -54,10 +57,15 @@ function hashes(file: string): Pick<ReleaseArtifact, 'size' | 'sha256' | 'sha512
 
 const PackedRelease = z.object({ version: z.string(), packages: z.array(z.object({ name: z.string(), version: z.string(), tarball: z.string() })) });
 
+/** A release's hand-written overrides (`release/update/<version>.json`; none: the defaults). */
+export function releaseOverrides(version: string): Overrides {
+  const overridesFile = join(RELEASE_DIRS.overrides, `${version}.json`);
+  return Overrides.parse(existsSync(overridesFile) ? JSON.parse(readFileSync(overridesFile, 'utf8')) : {});
+}
+
 /** The flags of this checkout's version. */
 export function releaseFlags(version: string): FlagReport {
-  const overridesFile = join(RELEASE_DIRS.overrides, `${version}.json`);
-  const overrides = Overrides.parse(existsSync(overridesFile) ? JSON.parse(readFileSync(overridesFile, 'utf8')) : {});
+  const overrides = releaseOverrides(version);
   const from = oldestSnapshot();
   return computeFlags(snapshot(version), previousSnapshot(version), overrides, { nodeRange: releaseConfig().engines.node, ...(from === undefined ? {} : { fromAtLeast: from }) });
 }
@@ -122,6 +130,8 @@ if (process.argv[1]?.endsWith('manifest.ts') === true) {
     const file = join(RELEASE_DIRS.snapshots, `${version}.json`);
     writeFileSync(file, `${JSON.stringify(snapshot(version), null, 2)}\n`);
     console.info(`wrote ${file}`);
+  } else if (args.includes('--needs-review')) {
+    console.info(`review=${String(needsSecondReview(releaseOverrides(version)))}`);
   } else if (args.includes('--check')) {
     const report = releaseFlags(version);
     console.info(JSON.stringify(report.update, null, 2));
@@ -130,6 +140,10 @@ if (process.argv[1]?.endsWith('manifest.ts') === true) {
     process.exit(report.problems.length > 0 ? 1 : 0);
   } else {
     const out = value('--out') ?? join(REPO, '.release');
+    if (needsSecondReview(releaseOverrides(version)) && process.env['FNLOOM_SECOND_REVIEW'] !== 'approved') {
+      console.error('problem: this release ships a custom installer or one that reads or changes data: it needs its second review (the release-review environment) before its manifest is written');
+      process.exit(1);
+    }
     const { manifest, report } = buildManifest(out);
     if (report.problems.length > 0) { for (const problem of report.problems) console.error(`problem: ${problem}`); process.exit(1); }
     const index = value('--index');

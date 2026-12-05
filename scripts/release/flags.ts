@@ -8,11 +8,15 @@
  *   `release/update/<version>.json`, give the manifest's `update` block: rolling or not and why, the front-end refresh,
  *   the epochs, the new data steps (destructive ones listed), the link protocol range, removed settings. An override may
  *   only make a flag stricter; one that loosens what was computed fails the release.
+ * - **The installer** (`updater` in the overrides): a custom updater, capabilities beyond the standard set, or a
+ *   drain time of its own. Asking for `db.read`/`db.write` needs `why` (people are shown it), and a custom updater or
+ *   data access needs a second review before the release is signed (`needsSecondReview`, the release job's gate).
  */
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  API_ACCEPTS, API_EPOCH, compareVersions, hubWebSpec, LINK_PROTOCOLS, RequiredAction, UpdateFlags, type DataStepHeader, type FrontendRefresh,
+  API_ACCEPTS, API_EPOCH, compareVersions, DATA_CAPABILITIES, DRAIN_HARD, hubWebSpec, LINK_PROTOCOLS, RequiredAction, UpdateCapability, UpdateFlags,
+  type DataStepHeader, type FrontendRefresh,
 } from '@fnloom/core';
 import { HUB_SETTINGS } from '@fnloom/hub';
 import { z } from 'zod';
@@ -92,6 +96,17 @@ export const Overrides = z.object({
   readsBoth: z.record(z.string(), z.string()).default({}),
   /** This is the first release with update manifests: there is no snapshot before it to compare with. */
   first: z.boolean().default(false),
+  /**
+   * The installer: `custom` (the release ships its own; a second review and its own side-by-side run), capabilities
+   * beyond the standard set (`db.read`/`db.write` need `why`, in customer words), and its own drain time (ms, at most
+   * the hard limit).
+   */
+  updater: z.object({
+    kind: z.enum(['default', 'custom']).default('default'),
+    capabilities: z.array(z.string()).default([]),
+    why: z.string().optional(),
+    drainSoft: z.number().int().min(0).optional(),
+  }).optional(),
   because: z.string().optional(),
 });
 export type Overrides = z.infer<typeof Overrides>;
@@ -177,6 +192,14 @@ export function computeFlags(current: Snapshot, previous: Snapshot | undefined, 
   if (options.fromAtLeast !== undefined && overrides.fromAtLeast !== undefined && compareVersions(overrides.fromAtLeast, options.fromAtLeast) < 0) {
     problems.push(`release/update says fromAtLeast ${overrides.fromAtLeast}, older than the oldest tested ${options.fromAtLeast}`);
   }
+  // the installer: what it asks for, and why
+  const installer = overrides.updater;
+  for (const name of installer?.capabilities ?? []) if (!UpdateCapability.safeParse(name).success) problems.push(`release/update asks for an installer capability that doesn't exist: ${name}`);
+  const data = (installer?.capabilities ?? []).filter((name) => DATA_CAPABILITIES.some((c) => c === name));
+  if (data.length > 0 && (installer?.why ?? '').trim() === '') problems.push(`release/update asks for ${data.join(', ')} without why (people are shown it before they say yes)`);
+  if (installer?.kind === 'custom' && (installer.why ?? '').trim() === '') problems.push('release/update ships a custom installer without why');
+  if (installer?.drainSoft !== undefined && installer.drainSoft > DRAIN_HARD) problems.push(`release/update sets drainSoft ${String(installer.drainSoft)}, past the ${String(DRAIN_HARD)} ms hard limit`);
+  if (needsSecondReview(overrides)) notes.push('this release needs a second review before it is signed: a custom installer, or one that reads or changes data directly');
   const update = UpdateFlags.parse({
     fromAtLeast,
     rolling,
@@ -191,6 +214,18 @@ export function computeFlags(current: Snapshot, previous: Snapshot | undefined, 
     runtime: { nodeRange: options.nodeRange },
     migrations: added.map((step) => ({ id: step.id, kind: step.kind })),
     settings: { renamed: overrides.settings?.renamed ?? {}, removed: removedSettings },
+    updater: {
+      kind: installer?.kind ?? 'default',
+      capabilities: installer?.capabilities ?? [],
+      why: installer?.why ?? null,
+      ...(installer?.drainSoft === undefined ? {} : { drainSoft: Math.min(installer.drainSoft, DRAIN_HARD) }),
+    },
   });
   return { update, problems, notes };
+}
+
+/** Whether a release needs a second review before it is signed: a custom installer, or one that reads or changes data. */
+export function needsSecondReview(overrides: Overrides): boolean {
+  const installer = overrides.updater;
+  return installer?.kind === 'custom' || (installer?.capabilities ?? []).some((name) => DATA_CAPABILITIES.some((c) => c === name));
 }

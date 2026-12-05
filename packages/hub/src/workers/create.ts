@@ -1,7 +1,7 @@
 /**
  * The workers module's factory: the local pool's channel (unless `FNLOOM_WORKERS=off`), the worker tasks on the
  * `worker.cpu` queue of the job queue's ports, the event-loop watch, and the admin's switch (the `workers` hub option,
- * read at start and cached). As the hub starts it listens for its workers and starts leasing tasks; a run that is
+ * read at start and read again every few seconds, so a switch made on another hub on the same data reaches this one). As the hub starts it listens for its workers and starts leasing tasks; a run that is
  * cancelled takes its tasks with it. Stopping holds first, then lets the workers go (they reconnect to the next hub).
  */
 import { WORKERS_DEFAULT, WORKERS_OPTION, WorkersSetting, type ActorId, type WorkersView } from '@fnloom/core';
@@ -13,6 +13,16 @@ import { WorkerBroker } from './broker.ts';
 import { HubTasks, WORKER_QUEUE } from './hub-tasks.ts';
 import type { WorkersServices } from './index.ts';
 import { ensureWorkerToken, workerChannel } from './paths.ts';
+
+/** How often the admin's switch is read again (another hub on the same data may have changed it). */
+export const WORKERS_OPTION_EVERY = 5_000;
+
+/** Read a setting now and again every `every` ms until stopped; a failed read keeps the value before. */
+export function followSetting(load: () => Promise<void>, every: number, onError: (error: unknown) => void): () => void {
+  const timer = setInterval(() => { load().catch(onError); }, every);
+  timer.unref();
+  return () => { clearInterval(timer); };
+}
 
 /** Builds the workers module. */
 export const workersModule: ModuleFactory<'workers'> = ({ hub, jobQueue, hubHost }) => {
@@ -40,6 +50,7 @@ export const workersModule: ModuleFactory<'workers'> = ({ hub, jobQueue, hubHost
     workers: broker?.views() ?? [], tasks: await tasks.view(), loop: loop.view(),
   });
   let stopCancels: (() => void) | undefined;
+  let stopFollowing: (() => void) | undefined;
   const services: WorkersServices = {
     tasks, loop,
     intake: { hold: () => { tasks.hold(); }, resume: () => { tasks.resume(); }, held: () => tasks.held },
@@ -60,6 +71,7 @@ export const workersModule: ModuleFactory<'workers'> = ({ hub, jobQueue, hubHost
         up: async () => {
           loop.start();
           await load();
+          stopFollowing = followSetting(load, WORKERS_OPTION_EVERY, (error) => { log.warn('workers.setting.read.failed', {}, error); });
           if (broker !== undefined) {
             const channel = workerChannel(data, settings.hubEnv.FNLOOM_PORT);
             try {
@@ -76,7 +88,7 @@ export const workersModule: ModuleFactory<'workers'> = ({ hub, jobQueue, hubHost
           });
           tasks.start();
         },
-        pre: () => { tasks.hold(); stopCancels?.(); return Promise.resolve(); },
+        pre: () => { tasks.hold(); stopCancels?.(); stopFollowing?.(); return Promise.resolve(); },
         post: async () => {
           await tasks.stop();
           await broker?.close();

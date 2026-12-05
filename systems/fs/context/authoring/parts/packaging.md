@@ -7,7 +7,7 @@ summary: "system.json, building, packing and installing, from the chat with fs/i
 question: "How do I build, pack and install a system?"
 when: "When writing system.json, or building, packing or installing a system from the chat or the CLI."
 askedBy: "system"
-lastModified: "2026-12-04"
+lastModified: "2026-12-05"
 parent: "fs/authoring.topics.begin"
 next: "fs/authoring.testing"
 fns: ["fs/read", "fs/write", "fs/edit", "fs/bash", "fs/install_system", "fs/system_status"]
@@ -168,7 +168,7 @@ Every command, read from the CLI itself:
 | `harness system store move <system> --to hub\|system\|external [--engine postgres\|sqlserver --url <url\|-> --schema <name>] [--instance <name>] [--cancel-runs \| --keep-waiting]` | Move a system’s store to the hub, the system, or an external database, and follow the move until it ends. |
 | `harness system store answer <system> cancel\|wait [--instance <name>]` | Answer a store move waiting on runs still going: cancel them, or keep waiting until they finish. |
 | `harness mcp <slug> [--hub <url>] (the secret in FNLOOM_MCP_SECRET)` | Bridge a hub MCP to stdin and stdout, for MCP clients that speak stdio only. |
-| `harness update [status\|check\|install\|rollback] [--dry-run]` | See, check for, install or roll back fnloom updates on a hub. |
+| `harness update [status\|check\|install\|rollback] [--dry-run] [--allow-data]` | See, check for, install or roll back fnloom updates on a hub. |
 | `harness system check --against <version> [folder] [--json] [--strict]` | Check a system folder against a fnloom release with that release’s own checker (no hub needed). |
 
 `harness system new` fills the name in everywhere the template has `template`: as is in strings and paths, in camel

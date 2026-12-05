@@ -23,6 +23,12 @@ describe('fnloom update', () => {
       '  waiting for an answer in Settings › Updates: Go?', '  0.9.0 → 1.0.0: done (Updated.)', 'Installing needs fnloom start.',
     ]);
     lines.length = 0;
+    const available = view.available;
+    if (available === undefined) throw new Error('no update in the fixture');
+    const { current: _running, ...idle } = view;
+    printUpdates({ ...idle, available: { ...available, destructive: [], extraCapabilities: ['db.read'], updaterWhy: 'It counts old notes.' }, asks: [], history: [], install: { ok: true }, rollback: { ok: false, version: '0.9.0', why: "Going back to 0.9.0 isn't possible here." } }, out);
+    expect(lines.slice(2)).toEqual(['available: 1.1.0 (Faster)', '  its installer reads your data directly: It counts old notes. (install with --allow-data)', "Going back to 0.9.0 isn't possible here."]);
+    lines.length = 0;
     const { available: _available, current: _current, ...rest } = view;
     printUpdates({ ...rest, lastCheck: { at: 0, ok: true }, asks: [], history: [], install: { ok: true } }, out);
     expect(lines).toEqual(['fnloom 1.0.0 (stable)', 'checked 1970-01-01T00:00:00.000Z', 'no update found']);

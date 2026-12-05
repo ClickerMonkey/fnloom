@@ -3,7 +3,8 @@
  * version A finds version B on a local update server (signed with a test key made here, never a real one), checks it,
  * downloads and verifies its runtime, asks the person who installs it through the app, backs up, stops briefly, and
  * comes back on B with its data intact. And the ways it must not go wrong, each leaving the hub on A: a bad signature,
- * a damaged download, a check that blocks, and a new version that doesn't start.
+ * a damaged download, a check that blocks, and a new version that doesn't start. Then going back: refused from B to A
+ * (B changed data A can't read), and done from C to B (C changed none), B's runtime starting again.
  *
  * The runtime bundles run this checkout's hub under another version number (`versioned-hub.ts`), so the test proves the
  * update's mechanics, not a real older release. Ports 4651–4652, a temporary data folder.
@@ -203,5 +204,33 @@ describe('an update through the product', () => {
     const identity = await call<{ name: string }>('identity');
     expect(identity.name).toBe('Kept through updates');
     expect(readdirSync(join(data, 'runtimes'))).toContain('0.1.0');
+  });
+
+  it('refuses to go back over a data change, and goes back from C to B when C changed none', async () => {
+    // B turned old notes into documents: A can't read that, so going back to A is refused with the reason
+    const onB = await call<UpdatesView>('updates');
+    expect(onB.rollback).toMatchObject({ ok: false, version: A });
+    expect(onB.rollback?.why).toContain('Old notes become documents.');
+    await expect(call('rollbackUpdate')).rejects.toThrow();
+    // C changes no data
+    await publish('0.2.0');
+    await call('checkUpdates');
+    await call('installUpdate', { version: '0.2.0' });
+    const onC = await waitFor('the hub to be on 0.2.0', async () => {
+      const seen = await call<UpdatesView>('updates').catch(() => undefined);
+      return seen?.version === '0.2.0' && seen.history[0]?.state === 'done' ? seen : undefined;
+    }, { timeout: 240_000, every: 2_000 });
+    expect(onC.runtime).toMatchObject({ version: '0.2.0', previous: { version: '0.1.0' } });
+    expect(onC.rollback).toEqual({ ok: true, version: '0.1.0' });
+    // going back answers at once; the launcher stops C and starts B's runtime again
+    await call('rollbackUpdate');
+    const back = await waitFor('the hub to be back on 0.1.0', async () => {
+      const seen = await call<UpdatesView>('updates').catch(() => undefined);
+      return seen?.version === '0.1.0' && seen.history[0]?.to === '0.1.0' && seen.history[0].state === 'done' ? seen : undefined;
+    }, { timeout: 240_000, every: 2_000 });
+    expect(back.history[0]?.outcome).toContain('Went back to 0.1.0');
+    expect(back.runtime).toMatchObject({ version: '0.1.0', previous: { version: '0.2.0' } });
+    const identity = await call<{ name: string }>('identity');
+    expect(identity.name).toBe('Kept through updates');
   });
 });

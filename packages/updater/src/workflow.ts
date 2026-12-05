@@ -9,9 +9,13 @@
  *   hold     the old hub takes no new work; what runs finishes (up to drainSoft, 1 hour)
  *   switch   the launcher stops the old hub and starts the new one; if it doesn't start and get ready, the launcher
  *            starts the old one again by itself
+ *   current  the new version becomes the one the launcher starts from now on (first, so a restart never runs the old
+ *            code on data the new one migrated)
  *   finish   the new hub records the update done
  *
- * Anything that fails before the switch releases the holds, so the old hub carries on.
+ * Anything that fails before the switch releases the holds, so the old hub carries on. Anything that fails after it
+ * leaves the new version running and ends as `done-with-problems`, never `failed`. What the hub and the launcher
+ * answer is read strictly: an answer that isn't what a step needs stops the update (it never goes on with a guess).
  */
 import { CheckReport } from '@fnloom/core';
 import { z } from 'zod';
@@ -33,21 +37,29 @@ export interface WorkflowOptions {
 
 /** What the workflow ended with. */
 export interface WorkflowOutcome {
-  readonly state: 'done' | 'failed' | 'cancelled';
+  readonly state: 'done' | 'failed' | 'cancelled' | 'done-with-problems';
   readonly outcome: string;
   readonly report?: CheckReport;
 }
 
-/** What staging, the drain and the switch answer (a dry run answers less). */
-const Staged = z.object({ path: z.string().optional() }).catch({});
-const Drain = z.object({ settled: z.boolean().optional(), left: z.number().optional() }).catch({});
-const Started = z.object({ ok: z.boolean().optional(), reason: z.string().optional() }).catch({});
+/** What staging, the drain and the switch answer (a dry run only describes, and isn't read). */
+const Staged = z.object({ path: z.string().min(1) });
+const Drain = z.object({ settled: z.boolean(), left: z.number().int().min(0) });
+const Started = z.object({ ok: z.boolean(), reason: z.string().optional(), restored: z.boolean().optional() });
+
+/** Read an answer a step needs; one that isn't stops the update. */
+function answer<T>(schema: z.ZodType<T>, value: unknown, what: string): T {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new UpdateStop('failed', `The update stopped: ${what} answered something it didn't expect.`);
+  return parsed.data;
+}
 
 /** Run the default workflow. */
 export async function defaultWorkflow(u: UpdaterContext, options: WorkflowOptions = {}): Promise<WorkflowOutcome> {
   const every = options.every ?? 2_000;
   const plan = u.plan;
   let switched = false;
+  let current = false;
   let held = false;
   let report: CheckReport | undefined;
   try {
@@ -77,7 +89,8 @@ export async function defaultWorkflow(u: UpdaterContext, options: WorkflowOption
       if (answer !== 'install') throw new UpdateStop('cancelled', 'Not installed: the person who started it chose not now.');
     }
 
-    const staged = Staged.parse(await u.step('stage', () => u.command('hub', 'runtime.stage', { version: plan.to })));
+    const stagedAnswer = await u.step('stage', () => u.command('hub', 'runtime.stage', { version: plan.to }));
+    const runtime = plan.dryRun ? '' : answer(Staged, stagedAnswer, 'getting the new version ready').path;
     await options.hooks?.beforeBackup?.(u);
     await u.step('backup', () => u.command('hub', 'backup.make', {}));
     await options.hooks?.beforeMigrate?.(u);
@@ -93,28 +106,47 @@ export async function defaultWorkflow(u: UpdaterContext, options: WorkflowOption
       if (plan.dryRun) return { settled: true };
       const until = u.now() + plan.timeouts.drainSoft;
       for (;;) {
-        const status = Drain.parse(await u.command('hub', 'drain.status', {}));
-        if (status.settled === true || u.now() >= until) return { settled: status.settled === true, left: status.left ?? 0 };
+        const status = answer(Drain, await u.command('hub', 'drain.status', {}), 'the old version, asked what it was still running,');
+        if (status.settled || u.now() >= until) return { settled: status.settled, left: status.left };
         await u.sleep(every);
       }
     });
 
-    const started = Started.parse(await u.step('switch', () => u.command('launcher', 'instance.start', {
-      runtime: staged.path ?? '', version: plan.to, mode: 'active', replace: 'active', start: plan.timeouts.start, ready: plan.timeouts.ready,
-    })));
-    if (started.ok === false) throw new UpdateStop('failed', `The new version didn't start, so fnloom is back on ${plan.from}: ${started.reason ?? 'no reason given'}`);
+    const startedAnswer = await u.step('switch', () => u.command('launcher', 'instance.start', {
+      runtime, version: plan.to, mode: 'active', replace: 'active', start: plan.timeouts.start, ready: plan.timeouts.ready,
+    }));
+    if (!plan.dryRun) {
+      const started = answer(Started, startedAnswer, 'the launcher, asked to start the new version,');
+      if (!started.ok) {
+        const reason = started.reason ?? 'no reason given';
+        throw new UpdateStop('failed', started.restored === false
+          ? `The new version didn't start, and fnloom ${plan.from} didn't start again by itself either: ${reason}. Start fnloom again (fnloom start, or the desktop app).`
+          : `The new version didn't start, so fnloom is back on ${plan.from}: ${reason}`);
+      }
+    }
     switched = true;
-    await options.hooks?.afterSwitch?.(u);
+    // the version that starts from now on, before anything else that might fail
     await u.step('current', () => u.command('launcher', 'runtime.current', { version: plan.to }));
+    current = true;
+    await options.hooks?.afterSwitch?.(u);
     const outcome = plan.dryRun ? `A dry run: nothing was changed. It would update to ${plan.to} with a short stop.` : `Updated to ${plan.to}.`;
     await u.step('finish', () => u.command('hub', 'update.finish', { state: 'done', outcome }));
     return { state: 'done', outcome, report };
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (switched) {
+      // the new version serves: make sure it is also the one that starts next, then say what didn't finish
+      if (!current) current = await u.command('launcher', 'runtime.current', { version: plan.to }).then(() => true, () => false);
+      const outcome = current
+        ? `fnloom ${plan.to} is running, but the update didn't finish cleanly: ${message}`
+        : `fnloom ${plan.to} is running, but it couldn't be made the version that starts next time (${message}): the next start may run ${plan.from} again.`;
+      await u.command('hub', 'update.finish', { state: 'done-with-problems', outcome }).catch(() => undefined);
+      return { state: 'done-with-problems', outcome, ...(report === undefined ? {} : { report }) };
+    }
     const state = error instanceof UpdateStop ? error.state : 'failed';
-    const outcome = error instanceof Error ? error.message : String(error);
     // before the switch the old hub carries on: its holds go (they would lapse by themselves too)
-    if (held && !switched) await u.command('hub', 'intake.resume', { what: 'work' }).catch(() => undefined);
-    await u.command('hub', 'update.finish', { state, outcome }).catch(() => undefined);
-    return { state, outcome, ...(report === undefined ? {} : { report }) };
+    if (held) await u.command('hub', 'intake.resume', { what: 'work' }).catch(() => undefined);
+    await u.command('hub', 'update.finish', { state, outcome: message }).catch(() => undefined);
+    return { state, outcome: message, ...(report === undefined ? {} : { report }) };
   }
 }

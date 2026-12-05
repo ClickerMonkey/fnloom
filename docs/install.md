@@ -406,8 +406,12 @@ To have them back, install fnloom Enterprise with its license: they sign in agai
   file that fails), makes a copy of your data, lets what is running finish (up to an hour; the page lists it, and you
   can stop any of it), then stops fnloom, starts the new version and comes back by itself. If the new version doesn't
   start, the old one starts again and nothing is lost. If an update asks you something, the question waits on the page
-  and in your inbox. **Go back** returns to the version before. Installing from the app needs the hub to run under
-  `fnloom start` or the desktop app; `fnloom update [status|check|install|rollback]` does the same from a terminal.
+  and in your inbox. An update whose installer reads or changes your data directly says so and why, and installs only
+  with **Allow and install now**. **Go back** returns to the version before, unless the update changed your data in a
+  way the version before can't read: then the page says so and where the copy made before it is. **Install updates
+  automatically** only saves your choice for now; automatic installs come in a later version. Installing from the app
+  needs the hub to run under `fnloom start` or the desktop app; `fnloom update [status|check|install|rollback]` does the
+  same from a terminal.
   The new version is kept in `runtimes` in your data folder, and `fnloom start` runs it from then on.
 - Check a system you made against a release before it comes out: `fnloom system check --against <version> [folder]`
   (`--json` for CI; exit code 1 when it wouldn't work, 2 for warnings with `--strict`).

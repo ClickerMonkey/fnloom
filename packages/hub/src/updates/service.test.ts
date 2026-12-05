@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -9,6 +9,7 @@ import type { NotificationInput } from '../chat/index.ts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { memoryLog, testStore } from '../testing.ts';
 import { UpdateService } from './service.ts';
+import { writeCurrent } from './stage.ts';
 import { packTarGz } from './tar.ts';
 import { callControl, serveControl } from './wire.ts';
 
@@ -19,7 +20,7 @@ const signedFile = (path: string, bytes: Buffer): void => { mkdirSync(join(path,
 const hashes = (bytes: Buffer) => ({ size: bytes.length, sha512: createHash('sha512').update(bytes).digest('base64') });
 
 /** A feed folder with one version, its runtime bundle and a stand-in installer. */
-function feed(version: string, extra: { destructive?: boolean } = {}): string {
+function feed(version: string, extra: { destructive?: boolean; updater?: Record<string, Json> } = {}): string {
   const dir = temp('svc-feed');
   const bundle = temp('svc-bundle');
   writeFileSync(join(bundle, 'runtime.json'), JSON.stringify({ format: 1, version }));
@@ -36,6 +37,7 @@ function feed(version: string, extra: { destructive?: boolean } = {}): string {
       fromAtLeast: '1.0.0', rolling: true, frontendRefresh: 'soft', apiEpoch: 1, apiAccepts: [1], schema: { epoch: 1, readsFrom: 0, minReader: 1 }, systems: { protocol: { min: 1, max: 2 } },
       runtime: { nodeRange: '>=22' }, actions: [{ id: 'after', when: 'after', who: 'admin', text: 'Look around.' }],
       destructive: extra.destructive === true ? [{ id: 'd', what: 'Something goes.' }] : [],
+      ...(extra.updater === undefined ? {} : { updater: extra.updater }),
     },
     artifacts,
   };
@@ -52,7 +54,7 @@ const Backup = z.object({ made: z.boolean(), file: z.string() });
 const closers: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of closers.splice(0)) await close(); });
 
-async function service(options: { feedUrl: string; launcher?: boolean }) {
+async function service(options: { feedUrl: string; launcher?: boolean; version?: string; answer?: (command: string, args: Record<string, Json>) => Json | Error }) {
   const data = temp('svc-data');
   const store = await testStore();
   const { log, records } = memoryLog();
@@ -65,7 +67,9 @@ async function service(options: { feedUrl: string; launcher?: boolean }) {
     const requests: Array<{ command: string; token: string; args: Record<string, Json> }> = [];
     const server = await serveControl(join(data, 'run', 'launcher.sock').length < 100 && process.platform !== 'win32' ? join(data, 'run', 'launcher.sock') : `\\\\.\\pipe\\fnloom-test-${String(Date.now())}-${String(Math.random()).slice(2)}`, (request) => {
       requests.push({ command: request.command, token: request.token, args: request.args });
-      return Promise.resolve({ id: request.id, ok: true, result: { started: true } });
+      // an installer it was asked to run is running; anything else answers as it is told
+      const answer = options.answer?.(request.command, request.args) ?? (request.command === 'updater.status' ? { running: true } : { started: true });
+      return Promise.resolve(answer instanceof Error ? { id: request.id, ok: false, error: { code: 'FAILED', message: answer.message } } : { id: request.id, ok: true, result: answer });
     });
     closers.push(() => server.close());
     launcher = { address: server.address, requests };
@@ -73,7 +77,7 @@ async function service(options: { feedUrl: string; launcher?: boolean }) {
   const admin: UserActor = { id: ADMIN, kind: 'user', name: 'Admin', about: '', email: 'a@example.com', role: 'admin', createdAt: 1, disabled: false };
   await store.table('actors').insert(admin);
   const updates = new UpdateService({
-    store, log, clock: () => Date.now(), data, version: '1.0.0', boot: 'boot_1', intake,
+    store, log, clock: () => Date.now(), data, version: options.version ?? '1.0.0', boot: 'boot_1', intake,
     settings: { baseUrl: options.feedUrl, keysFile: '', checkEvery: 60_000, drainSoft: 1_000, holdFor: 5_000, controlPath: '', launcher: launcher?.address ?? '' },
     notify: (input) => { notified.push(input); return Promise.resolve(); },
     checkType: (_type, value) => Promise.resolve(value === 'install' || value === 'cancel' ? [] : ['not one of the choices']),
@@ -85,6 +89,22 @@ async function service(options: { feedUrl: string; launcher?: boolean }) {
   await updates.start();
   closers.push(() => updates.stop());
   return { updates, store, data, notified, intake, cancelled, launcher, records, queued };
+}
+
+/** The installer's token the hub handed the launcher with `updater.run`. */
+function installerToken(request: { args: Record<string, Json> } | undefined): string {
+  const token = request?.args['token'];
+  return typeof token === 'string' ? token : '';
+}
+
+/** An update that brought this hub from `from` to `to`, with its plan's data changes, as a finished row. */
+async function pastUpdate(store: Awaited<ReturnType<typeof testStore>>, data: string, from: string, to: string, destructive: boolean): Promise<string> {
+  const id = `upd_past_${from}`;
+  mkdirSync(join(data, 'updates', id), { recursive: true });
+  const combined = { to, actions: [], destructive: destructive ? [{ id: 'd', what: 'Old notes became documents.', backupRequired: true }] : [], migrations: [] };
+  writeFileSync(join(data, 'updates', id, 'plan.json'), JSON.stringify({ update: id, from, to, combined, artifacts: [], manifestSha256: 'm', dryRun: false, timeouts: { drainSoft: 1, drainHard: 2, start: 1, ready: 1 } }));
+  await store.table('updates').insert({ id, from, to, path: [to], state: 'done', rolling: false, by: ADMIN, startedAt: 1, dryRun: false, log: [], backup: join(data, 'backups', 'before.sqlite') });
+  return id;
 }
 
 describe('the update service', () => {
@@ -114,7 +134,10 @@ describe('the update service', () => {
     const row = await updates.install({ version: '1.1.0', allowData: false, dryRun: false }, ADMIN);
     const run = launcher?.requests.find((r) => r.command === 'updater.run');
     expect(run?.args['update']).toBe(row.id);
-    const token = run?.token ?? '';
+    // the request names only the update, with the hub's own token; the installer's token goes with it
+    expect(Object.keys(run?.args ?? {}).sort()).toEqual(['token', 'update']);
+    const token = typeof run?.args['token'] === 'string' ? run.args['token'] : '';
+    expect(token).not.toBe(run?.token);
     const send = (command: string, args: Record<string, Json> = {}, key?: string): Promise<Json> => callControl(updates.address ?? '', { id: '1', token, command, args, ...(key === undefined ? {} : { key }) });
 
     expect(await send('plan.read')).toMatchObject({ update: row.id, to: '1.1.0' });
@@ -179,7 +202,7 @@ describe('the update service', () => {
     const { updates, launcher, intake } = await service({ feedUrl: feed('1.1.0'), launcher: true });
     await updates.check();
     await updates.install({ version: '1.1.0', allowData: false, dryRun: true }, ADMIN);
-    const token = launcher?.requests[0]?.token ?? '';
+    const token = installerToken(launcher?.requests[0]);
     expect(await callControl(updates.address ?? '', { id: '1', token, command: 'backup.make' })).toMatchObject({ dryRun: true, would: 'backup.make' });
     expect(intake.held()).toBe(false);
     const row2 = await updates.view();
@@ -190,7 +213,7 @@ describe('the update service', () => {
     const { updates: other, launcher: l2, intake: i2 } = await service({ feedUrl: feed('1.1.0'), launcher: true });
     await other.check();
     await other.install({ version: '1.1.0', allowData: false, dryRun: false }, ADMIN);
-    await callControl(other.address ?? '', { id: '1', token: l2?.requests[0]?.token ?? '', command: 'intake.hold', args: { what: 'work' } });
+    await callControl(other.address ?? '', { id: '1', token: installerToken(l2?.requests[0]), command: 'intake.hold', args: { what: 'work' } });
     expect(i2.held()).toBe(true);
     const realNow = Date.now;
     Date.now = () => realNow() + 10_000;
@@ -205,6 +228,88 @@ describe('the update service', () => {
     await expect(updates.install({ version: '1.1.0', allowData: false, dryRun: false }, ADMIN)).rejects.toThrow('fnloom start');
     await expect(updates.rollback(ADMIN)).rejects.toThrow('fnloom start');
     await expect(updates.checkCompatibility()).rejects.toThrow('no checker');
+  });
+
+  it('marks an update nobody runs any more as interrupted, so it never blocks the next one', async () => {
+    let running = true;
+    const { updates, store, launcher } = await service({ feedUrl: feed('1.1.0'), launcher: true, answer: (command) => (command === 'updater.status' ? { running } : null) });
+    await updates.check();
+    const first = await updates.install({ version: '1.1.0', allowData: false, dryRun: false }, ADMIN);
+    // its installer still runs: the next waits
+    await expect(updates.install({ version: '1.1.0', allowData: false, dryRun: false }, ADMIN)).rejects.toThrow('under way');
+    expect((await store.table('updates').get(first.id))?.state).toBe('approved');
+    // the launcher restarted (or the installer was killed): the row is finished, the next one starts
+    running = false;
+    const second = await updates.install({ version: '1.1.0', allowData: false, dryRun: false }, ADMIN);
+    expect((await store.table('updates').get(first.id))?.state).toBe('interrupted');
+    expect(second.id).not.toBe(first.id);
+    // asked with the hub's own token
+    expect(launcher?.requests.filter((r) => r.command === 'updater.status').length).toBeGreaterThan(0);
+
+    // with no launcher at all, open rows end at start
+    const { updates: alone, store: own } = await service({ feedUrl: feed('1.1.0') });
+    await own.table('updates').insert({ id: 'upd_left', from: '1.0.0', to: '1.1.0', path: ['1.1.0'], state: 'stopping', step: 'Letting running work finish', rolling: false, by: ADMIN, startedAt: 1, dryRun: false, log: [] });
+    await alone.reconcile();
+    expect((await own.table('updates').get('upd_left'))?.state).toBe('interrupted');
+  });
+
+  it('starts one install when two are asked for at once', async () => {
+    const { updates, store } = await service({ feedUrl: feed('1.1.0'), launcher: true });
+    await updates.check();
+    const results = await Promise.allSettled([
+      updates.install({ version: '1.1.0', allowData: false, dryRun: false }, ADMIN),
+      updates.install({ version: '1.1.0', allowData: false, dryRun: false }, ADMIN),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect((await store.table('updates').find({ limit: 10 })).items).toHaveLength(1);
+  });
+
+  it('gives the old version an hour to finish at most what the release says, never past the two-hour limit', async () => {
+    const { updates, data } = await service({ feedUrl: feed('1.1.0', { updater: { drainSoft: 600_000 } }), launcher: true });
+    await updates.check();
+    const row = await updates.install({ version: '1.1.0', allowData: false, dryRun: false }, ADMIN);
+    const plan = z.object({ timeouts: z.object({ drainSoft: z.number(), drainHard: z.number() }) }).parse(JSON.parse(readFileSync(join(data, 'updates', row.id, 'plan.json'), 'utf8')));
+    expect(plan.timeouts).toEqual({ drainSoft: 600_000, drainHard: 7_200_000 });
+    // this hub's own setting (1 s here) when the release says nothing; the hard limit doesn't follow it
+    const { updates: plain, data: d2 } = await service({ feedUrl: feed('1.1.0'), launcher: true });
+    await plain.check();
+    const r2 = await plain.install({ version: '1.1.0', allowData: false, dryRun: false }, ADMIN);
+    expect(JSON.parse(readFileSync(join(d2, 'updates', r2.id, 'plan.json'), 'utf8'))).toMatchObject({ timeouts: { drainSoft: 1_000, drainHard: 7_200_000 } });
+  });
+
+  it('installs an installer that works on data directly only with its reason and a yes', async () => {
+    const { updates } = await service({ feedUrl: feed('1.1.0', { updater: { capabilities: ['db.read'] } }), launcher: true });
+    await updates.check();
+    await expect(updates.install({ version: '1.1.0', allowData: true, dryRun: false }, ADMIN)).rejects.toThrow('without saying why');
+    const { updates: why } = await service({ feedUrl: feed('1.1.0', { updater: { capabilities: ['db.read'], why: 'It counts your old notes.' } }), launcher: true });
+    await why.check();
+    expect((await why.view()).available).toMatchObject({ extraCapabilities: ['db.read'], updaterWhy: 'It counts your old notes.' });
+    await expect(why.install({ version: '1.1.0', allowData: false, dryRun: false }, ADMIN)).rejects.toThrow('more than it may have');
+    expect((await why.install({ version: '1.1.0', allowData: true, dryRun: false }, ADMIN)).state).toBe('approved');
+  });
+
+  it('refuses to go back over a data change the version before cannot read, naming the copy', async () => {
+    const { updates, store, data, launcher } = await service({ feedUrl: feed('1.1.0'), launcher: true });
+    writeCurrent(data, { version: '1.0.0', path: join(data, 'runtimes', '1.0.0'), manifestSha256: 'm', since: 1, previous: { version: '0.9.0', path: '' } });
+    await pastUpdate(store, data, '0.9.0', '1.0.0', true);
+    const view = await updates.view();
+    expect(view.rollback).toMatchObject({ ok: false, version: '0.9.0' });
+    expect(view.rollback?.why).toContain('Old notes became documents.');
+    expect(view.rollback?.why).toContain('before.sqlite');
+    await expect(updates.rollback(ADMIN)).rejects.toThrow("isn't possible");
+    expect(launcher?.requests.some((r) => r.command === 'runtime.rollback')).toBe(false);
+  });
+
+  it('goes back when only additions were made, and records a refusal from the launcher', async () => {
+    const { updates, store, data, launcher } = await service({ feedUrl: feed('1.1.0'), launcher: true, answer: (command) => (command === 'runtime.rollback' ? new Error('there is no earlier version to go back to') : null) });
+    writeCurrent(data, { version: '1.0.0', path: join(data, 'runtimes', '1.0.0'), manifestSha256: 'm', since: 1, previous: { version: '0.9.0', path: '' } });
+    await pastUpdate(store, data, '0.9.0', '1.0.0', false);
+    expect((await updates.view()).rollback).toEqual({ ok: true, version: '0.9.0' });
+    await expect(updates.rollback(ADMIN)).rejects.toThrow("Couldn't go back");
+    const asked = launcher?.requests.find((r) => r.command === 'runtime.rollback');
+    expect(asked).toBeDefined();
+    const rows = (await store.table('updates').find({ limit: 10 })).items.filter((r) => r.to === '0.9.0');
+    expect(rows.map((r) => r.state)).toEqual(['failed']);
   });
 
   it('lists running runs and stops one, and marks actions done', async () => {
