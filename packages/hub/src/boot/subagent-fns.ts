@@ -256,6 +256,15 @@ async function stepLimit(deps: SubagentFnDeps, session: Session | undefined): Pr
 }
 
 /**
+ * An agent run's model calls and its steps (the distinct iterations they were made in), counted by the database: one
+ * total per iteration, never the calls with their whole prompts.
+ */
+export async function callsOf(store: HubStore, run: RunId): Promise<{ steps: number; calls: number }> {
+  const perStep = await store.table('llmInteractions').totals({ where: { run }, sum: [], by: 'iteration' });
+  return { steps: perStep.length, calls: perStep.reduce((sum, step) => sum + step.count, 0) };
+}
+
+/**
  * Show the subagent working on the `hub/subagent` run: each fn it calls (or waits on approval for) as the run's
  * progress, with its steps of its limit, and the text it writes as the run's stream. Returns the stop.
  */
@@ -266,7 +275,7 @@ function follow(deps: SubagentFnDeps, self: Run, at: { agent: RunId; chat: Sessi
   const report = async (message: string): Promise<void> => {
     const agent = await runs.get(at.agent);
     if (agent === undefined || isSettled(agent.status)) return;
-    step = Math.max(step, new Set((await allRows(deps.store().table('llmInteractions'), { where: { run: at.agent } })).map((call) => call.iteration)).size);
+    step = Math.max(step, (await callsOf(deps.store(), at.agent)).steps);
     await runs.progress(self.id, { fraction: Math.min(1, step / Math.max(1, at.steps)), message });
   };
   const offRuns = bus.subscribe('run.update', ({ run, fn, session, update }) => {
@@ -289,7 +298,7 @@ async function resultOf(
   if (agent === undefined) throw new Error(`the subagent's run ${at.agent} is gone`);
   const [children, made] = await Promise.all([
     allRows(store.table('runs'), { where: { parent: agent.id }, order: [['createdAt', 'asc']] }),
-    allRows(store.table('llmInteractions'), { where: { run: agent.id } }),
+    callsOf(store, agent.id),
   ]);
   const byFn = new Map<string, SubagentCall>();
   for (const child of children) {
@@ -300,7 +309,7 @@ async function resultOf(
   const { status, reason } = endOf(at.outcome);
   const answer = status === 'done' && at.outcome.status === 'done' ? answerOf(at.outcome.result) : await writtenSoFar(store, agent);
   return SubagentResult.parse({
-    answer, status, ...(reason === undefined ? {} : { reason }), calls: [...byFn.values()], steps: new Set(made.map((call) => call.iteration)).size, modelCalls: made.length, tokens: agent.tokens ?? 0,
+    answer, status, ...(reason === undefined ? {} : { reason }), calls: [...byFn.values()], steps: made.steps, modelCalls: made.calls, tokens: agent.tokens ?? 0,
     cost: agent.totalCost, time: Math.max(0, (agent.endedAt ?? agent.createdAt) - agent.createdAt), run: agent.id, session: at.chat, limits: at.scope.limits,
   });
 }

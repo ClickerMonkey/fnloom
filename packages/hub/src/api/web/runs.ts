@@ -37,15 +37,20 @@ export function buildTree(turn: Pick<Turn, 'root'>, runs: readonly Run[], calls:
 /**
  * A turn's runs and LLM calls for its tree, with its subagents' (`hub/subagent`): a subagent answers in a turn of its
  * own, but its agent run is a child of the `hub/subagent` run, so its runs hang under that run in this turn's tree.
+ * The tree shows each call's model, cost and status, so the calls' requests and responses (whole prompts and answers)
+ * are left in the database.
  */
 export async function treeRuns(store: HubStore, turn: TurnId): Promise<{ runs: Run[]; calls: LlmInteraction[] }> {
   const turns = [turn, ...await subagentTurns(store, turn)];
   const [runs, calls] = await Promise.all([
     allRows(store.table('runs'), { where: { turn: { in: turns } }, order: [['createdAt', 'asc']] }),
-    allRows(store.table('llmInteractions'), { where: { turn: { in: turns } }, order: [['queuedAt', 'asc']] }),
+    allRows(store.table('llmInteractions'), { where: { turn: { in: turns } }, order: [['queuedAt', 'asc']], unread: TREE_UNREAD }),
   ]);
   return { runs, calls };
 }
+
+/** What a turn's tree never shows of its LLM calls: their requests and responses. */
+const TREE_UNREAD: Partial<LlmInteraction> = { request: { messages: [] }, response: undefined };
 
 /** The runs plugin. */
 export function runsPlugin(hub: HubServices, auth: ReturnType<typeof authPlugin>, reads: HubReads) {
