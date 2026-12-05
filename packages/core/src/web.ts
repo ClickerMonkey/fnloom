@@ -5,7 +5,7 @@
  * `hubWebSpec` through ayepi client callers built from its manifest.
  */
 import { bearerAuth } from '@ayepi/auth';
-import { mergeSpecs, middleware, spec, use } from '@ayepi/core';
+import { mergeSpecs, middleware, spec, use, type MergedSpec } from '@ayepi/core';
 import { telemetry } from '@ayepi/otel';
 import { z } from 'zod';
 import { BudgetView, HubWorkSpend, IndexStatus, LlmSummary, ModelInfo, OutputLine, RuleRef, SettingView } from './admin.ts';
@@ -1403,8 +1403,26 @@ export const updatesSlice = spec({
   }),
 });
 
+/**
+ * The slices the web API joins, by type: written out so `hubWebSpec`'s declared type names each slice instead of
+ * spelling every endpoint out (the inferred type grew past what the compiler will write, TS7056).
+ */
+export type HubWebSlices = readonly [
+  typeof authSlice, typeof chatSlice, typeof runsSlice, typeof findSlice, typeof inboxSlice, typeof contentSlice,
+  typeof systemsSlice, typeof settingsSlice, typeof adminSlice, typeof eventsSlice, typeof resourcesSlice,
+  typeof contextSlice, typeof contextReviewSlice, typeof contextOwnersSlice, typeof contextPlanSlice,
+  typeof contextInsightSlice, typeof contextorSlice, typeof modelsSlice, typeof metricsSlice, typeof mcpsSlice,
+  typeof packagingSlice, typeof querySlice, typeof suggestionsSlice, typeof autoPairSlice,
+  typeof imageEmbeddingSlice, typeof embedderSlice, typeof outsideImagesSlice, typeof httpsSlice,
+  typeof compactionSlice, typeof accessSlice, typeof connectionsSlice, typeof pickerSlice, typeof approvalsSlice,
+  typeof registriesSlice, typeof fnsSlice, typeof explorerSlice, typeof reviewSlice, typeof graphSlice,
+  typeof injectionsSlice, typeof identitySlice, typeof versionsSlice, typeof dataSlice, typeof rowActionsSlice,
+  typeof exportSlice, typeof llmFnsSlice, typeof vaultSlice, typeof extensionsSlice, typeof updatesSlice,
+  typeof workersSlice,
+];
+
 /** The web API: every endpoint and event the browser uses, joined from the slices (a name used twice doesn't compile). */
-export const hubWebSpec = mergeSpecs(
+export const hubWebSpec: MergedSpec<HubWebSlices> = mergeSpecs(
   authSlice, chatSlice, runsSlice, findSlice, inboxSlice, contentSlice, systemsSlice, settingsSlice, adminSlice, eventsSlice,
   resourcesSlice, contextSlice, contextReviewSlice, contextOwnersSlice, contextPlanSlice, contextInsightSlice, contextorSlice, modelsSlice, metricsSlice, mcpsSlice, packagingSlice,
   querySlice, suggestionsSlice, autoPairSlice, imageEmbeddingSlice, embedderSlice, outsideImagesSlice, httpsSlice, compactionSlice,
