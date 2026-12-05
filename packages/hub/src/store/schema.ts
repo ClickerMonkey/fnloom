@@ -45,8 +45,11 @@ export const isTableName = (name: string): name is TableName => Object.hasOwn(HU
 /** Every table name, in declaration order. */
 export const TABLE_NAMES: readonly TableName[] = Object.keys(HUB_TABLES).filter(isTableName);
 
+/** The scalar fields of any of a row's shapes (a union's options each count: an actor's `email` is a person's). */
+type AnyScalarKey<Row> = Row extends unknown ? ScalarKey<Row> : never;
+
 /** The indexes of one table: each is an ordered list of its scalar fields. */
-export type IndexSpec<K extends TableName> = ReadonlyArray<readonly [ScalarKey<RowOf<K>>, ...Array<ScalarKey<RowOf<K>>>]>;
+export type IndexSpec<K extends TableName> = ReadonlyArray<readonly [AnyScalarKey<RowOf<K>>, ...Array<AnyScalarKey<RowOf<K>>>]>;
 
 /**
  * The secondary indexes, chosen for the reads the hub's modules make (a session's messages in order, a turn's runs,
@@ -54,30 +57,35 @@ export type IndexSpec<K extends TableName> = ReadonlyArray<readonly [ScalarKey<R
  */
 export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   memberships: [['user'], ['group']],
+  // people by email (sign-in, SSO), the people and groups lists by name, the seat count
+  actors: [['kind', 'email'], ['kind', 'name'], ['kind', 'disabled']],
   credentials: [['user']],
-  authSessions: [['user']],
+  // a person's sign-ins, and the expired ones the sweep removes
+  authSessions: [['user'], ['lastSeenAt']],
   actorSettings: [['actor']],
   policies: [['priority']],
   approvals: [['run'], ['status', 'createdAt']],
   pairings: [['name'], ['status', 'createdAt']],
   pairingTokens: [['expiresAt']],
-  types: [['system']],
+  types: [['system'], ['name']],
   kinds: [['system']],
-  fns: [['system']],
+  fns: [['system'], ['name']],
   access: [['scoped']],
   // the background job's and Review's selections (`store/derived.ts`)
   context: [['system'], ['updatedAt'], ['wantsMetadata', 'updatedAt'], ['wantsCheck', 'updatedAt'], ['inReview'], ['group'], ['owner']],
-  sessions: [['owner', 'updatedAt'], ['updatedAt']],
+  sessions: [['owner', 'updatedAt'], ['updatedAt'], ['forkOf']],
   sessionShares: [['user']],
   messages: [['session', 'createdAt'], ['turn']],
   turns: [['session', 'createdAt'], ['status']],
   compactions: [['session', 'createdAt']],
-  runs: [['turn', 'createdAt'], ['parent'], ['root'], ['session', 'createdAt'], ['status'], ['fn', 'createdAt']],
+  // and the runs list newest first, all or a person's own
+  runs: [['createdAt'], ['actor', 'createdAt'], ['turn', 'createdAt'], ['parent'], ['root'], ['session', 'createdAt'], ['status'], ['fn', 'createdAt']],
   handlerCalls: [['run'], ['status']],
   stateFields: [['session', 'system']],
   deliveries: [['session', 'createdAt'], ['status']],
-  llmInteractions: [['turn'], ['run'], ['session', 'queuedAt'], ['status']],
-  resources: [['system']],
+  llmInteractions: [['queuedAt'], ['turn'], ['run'], ['session', 'queuedAt'], ['status']],
+  // and the resources list newest first
+  resources: [['system'], ['seenAt']],
   sections: [['uri', 'version']],
   index: [['kind'], ['system'], ['embedder'], ['embedder', 'kind', 'parent']],
   notifications: [['user', 'createdAt'], ['user', 'read'], ['user', 'key', 'read']],
@@ -116,14 +124,20 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   vaultEntries: [['owner']],
   // context owners: a group's sub-groups, the open proposals of a group, an item's history and a run's changes
   contextGroups: [['parent']],
-  contextProposals: [['status', 'createdAt'], ['group', 'status']],
-  contextChanges: [['name', 'number'], ['run'], ['at']],
+  // the group tree: a group's steps, the groups under one, and the steps a visibility query must check (`context-tree.ts`)
+  contextGroupTree: [['group', 'depth'], ['ancestor'], ['open', 'ancestor']],
+  contextGroupGrants: [['who', 'rule', 'group'], ['group']],
+  // and Activity's and Contributors' proposals by when made or decided, and who made each item (its create or import)
+  contextProposals: [['status', 'createdAt'], ['group', 'status'], ['createdAt'], ['decidedAt']],
+  // and Activity's changes in a scope's groups, newest first
+  contextChanges: [['name', 'number'], ['run'], ['at'], ['action', 'name'], ['group', 'at']],
   // context sources: a group's sources and the due ones, a source's ledger by decision, import state and content, its syncs and audit
   contextSources: [['group'], ['nextSync']],
   sourceFiles: [['source', 'decision'], ['source', 'import'], ['source', 'hash'], ['import']],
-  sourceSyncs: [['source', 'number']],
+  sourceSyncs: [['source', 'number'], ['source', 'startedAt']],
   sourceAudit: [['source', 'at']],
-  extensionRows: [['extension', 'collection', 'at']],
+  // an extension's collection by time, and by entry id (the audit log's number order)
+  extensionRows: [['extension', 'collection', 'at'], ['extension', 'collection', 'id']],
   updates: [['startedAt']],
   updateCommands: [['update', 'at'], ['key']],
   updateAsks: [['update'], ['status']],
@@ -136,7 +150,50 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   contextTraces: [['at'], ['by', 'at'], ['run'], ['turn'], ['session', 'at'], ['group', 'at'], ['until']],
   contextUsageDaily: [['day'], ['item', 'day']],
   contextFeedback: [['turn'], ['at'], ['vote', 'at']],
+  // a scope's votes, through the items each used (the key is the vote's)
+  contextFeedbackItems: [['item']],
   contextTests: [['group']],
+};
+
+/** The JSON fields of any of a row's shapes: the ones stored as one JSON text column. */
+type AnyJsonKey<Row> = Row extends unknown ? Exclude<keyof Row & string, ScalarKey<Row>> : never;
+
+/** A JSON path an index (and a list's field) reads: `$` then dotted plain names, so a path stays a path. */
+export const JSON_PATH = /^\$(?:\.[A-Za-z_][A-Za-z0-9_]*)+$/;
+
+/**
+ * An index on a value inside a JSON column (`column` at `path`), after some scalar columns (`before`) and before others
+ * (`then`): the driver makes it on exactly the SQL its `StoreSql.jsonValue` writes for that path
+ * (`StoreSql.jsonIndexValue`), so a list's filter on that field (`is`, `in`, a bound) finds its rows through it. Only
+ * the rows that hold a value there are in it (a partial index, `where … is not null`), so a field few rows have costs
+ * little, and a read of the rows that have one at all (`notEmpty`) reads just them. A field read with an `absent` value
+ * (`coalesce`) or by `contains` can't use it.
+ */
+export interface JsonIndex<Column extends string = string, Scalar extends string = string> {
+  readonly column: Column;
+  readonly path: `$.${string}`;
+  /** Scalar columns ahead of the value: a read that always filters on them by equality (`system = hub`). */
+  readonly before?: readonly Scalar[];
+  /** Scalar columns after the value: a read's order within one value. */
+  readonly then?: readonly Scalar[];
+}
+
+/**
+ * The indexes on values inside JSON columns (`JsonIndex`), chosen for the lists that filter on them: the context the
+ * hub made (`resources/made.ts`: the hub's own items by origin type, those made from some resources, the `/commands`)
+ * and the items that inject (`catalog/injections.ts`). A driver without `StoreSql.jsonIndexValue` makes none (the
+ * lists still work, reading every row).
+ */
+export const TABLE_JSON_INDEXES: { readonly [K in TableName]?: ReadonlyArray<JsonIndex<AnyJsonKey<RowOf<K>>, AnyScalarKey<RowOf<K>>>> } = {
+  context: [
+    // the made reads always ask for the hub's own items (`system` first): a filter on the origin's uri, its type, or a
+    // `/command` then finds just those rows, whichever is fewer
+    { column: 'origin', path: '$.uri', before: ['system'] },
+    { column: 'origin', path: '$.type', before: ['system'] },
+    { column: 'decl', path: '$.command', before: ['system'] },
+    // the planner's injected items, of every system
+    { column: 'decl', path: '$.inject' },
+  ],
 };
 
 /** The columns of one table: field name → how it is stored. */
@@ -215,6 +272,11 @@ export const isScalarKind = (kind: ColumnKind): boolean => kind !== 'json';
 /** The declared indexes of a table, as plain column lists. */
 export function tableIndexes(name: TableName): ReadonlyArray<readonly string[]> {
   return TABLE_INDEXES[name] ?? [];
+}
+
+/** The declared indexes on values inside a table's JSON columns. */
+export function tableJsonIndexes(name: TableName): readonly JsonIndex[] {
+  return TABLE_JSON_INDEXES[name] ?? [];
 }
 
 /** The name of a secondary index: deterministic, so a migration can tell which ones it made. */

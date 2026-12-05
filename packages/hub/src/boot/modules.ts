@@ -61,6 +61,8 @@ import { registerTableFns, tableServiceOf } from '../tables/fns.ts';
 import type { TableService } from '../tables/index.ts';
 import { migrateWidgets } from '../tables/migrate.ts';
 import { dataStep, fnNamesStep, HUB_DATA_STEPS, runDataSteps } from '../store/data-steps.ts';
+import { rebuildGroupTree } from '../store/context-tree.ts';
+import { fillChangeGroups, fillFeedbackItems, fillSyncSpend } from '../store/column-fills.ts';
 import { connectionsModule } from '../connections/create.ts';
 import { fnsModule } from '../fns/create.ts';
 import { workersModule } from '../workers/create.ts';
@@ -115,8 +117,8 @@ function systemsModules(seams: ModuleSeams): Pick<HubModules, 'catalog' | 'link'
       vaultNeeds: (needs) => hub.vault.needProblems(needs),
       // a store move waits for the instance's running runs, and cancels them when the admin says so
       runs: () => ({
-        running: async (ref) => (await allRows(hub.store.table('runs'), { where: { status: 'running' } }))
-          .filter((run) => run.system === ref.system && run.instance === ref.instance).map((run) => run.id),
+        running: async (ref) => (await allRows(hub.store.table('runs'), { where: { status: 'running', system: ref.system } }))
+          .filter((run) => run.instance === ref.instance).map((run) => run.id),
         cancel: (run, by) => hub.execution.runs.cancel(run, by),
       }),
       // package zips and data exports are packed and unpacked by the hub's workers (in the hub when none answers)
@@ -139,6 +141,12 @@ function systemsModules(seams: ModuleSeams): Pick<HubModules, 'catalog' | 'link'
           dataStep(HUB_DATA_STEPS.widgets, () => migrateWidgets(store, log)),
           // the one fn name: stored tool calls and renamed fns, before anything reads them
           fnNamesStep(store, log),
+          // the context-group tree for groups stored before it (every write keeps it after)
+          dataStep(HUB_DATA_STEPS.contextGroupTree, () => rebuildGroupTree(store)),
+          // what changes, votes and syncs kept only inside JSON, copied to the columns and rows the database filters by
+          dataStep(HUB_DATA_STEPS.changeGroups, () => fillChangeGroups(store)),
+          dataStep(HUB_DATA_STEPS.feedbackItems, () => fillFeedbackItems(store)),
+          dataStep(HUB_DATA_STEPS.syncSpend, () => fillSyncSpend(store)),
         ], { version: HUB_INFO.version, clock });
         await catalog.indexStoredFns();
         await importHubContract(catalog, context.hub.log, context.extensionFns?.decls() ?? []);

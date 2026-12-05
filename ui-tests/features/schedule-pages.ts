@@ -14,6 +14,7 @@ const Firing = z.object({ schedule: z.string(), run: z.string().optional() });
 export default feature({
   id: 'schedule-pages', ref: 'schedule system, slice 8', title: 'Schedule pages',
   viewports: ['desktop', 'phone'],
+  realHubOnly: 'the schedule system live with schedules and a firing (scripts/schedule-live.ts --keep)',
   async run(ctx) {
     const { page } = ctx;
     for (const view of ['month', 'week', 'agenda'] as const) {

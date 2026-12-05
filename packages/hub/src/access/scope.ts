@@ -4,6 +4,7 @@
  */
 import { ADMIN_TAG, accessKey, seesOrigin, splitName, SystemName, type QualifiedName, type SessionId, type AccessRecord, type AccessTarget, type ActorId, type Sharing, type ShareRule, type Json } from '@fnloom/core';
 import type { AccessScope, ConnectionGate, ContextRef, FnConnection, FnRef, TypeRef } from './index.ts';
+import type { Viewer } from '../store/visibility.ts';
 
 /** Whether a sharing lets a person (in these groups) in. A rule with no owner (a type's audience) is private to nobody. */
 export function letsIn(sharing: Partial<Pick<Sharing, 'owner'>> & ShareRule, actor: ActorId, groups: ReadonlySet<ActorId>): boolean {
@@ -35,12 +36,15 @@ export interface ScopeParts {
    * viewed (a scope made without groups, in tests).
    */
   readonly contextGroups?: (record: ContextRef) => boolean;
+  /** The same rules for the database (`AccessScope.viewer`). */
+  readonly viewer?: Viewer | undefined;
 }
 
 /** A person's scope over the rows as they were when it was made. */
 export class ActorScope implements AccessScope {
   readonly actor: ActorId;
   readonly admin: boolean;
+  readonly viewer: Viewer | undefined;
   readonly #parts: ScopeParts;
   /** The root rows, longest URI first, so the closest root above a resource is found first. */
   readonly #roots: readonly AccessRecord[];
@@ -48,6 +52,7 @@ export class ActorScope implements AccessScope {
   constructor(parts: ScopeParts) {
     this.actor = parts.actor;
     this.admin = parts.admin;
+    this.viewer = parts.viewer;
     this.#parts = parts;
     this.#roots = [...parts.rows.values()]
       .filter((row) => row.target.kind === 'root')

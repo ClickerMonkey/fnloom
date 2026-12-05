@@ -11,6 +11,7 @@ import { RecordingBus, memoryLog, testStore } from '../testing.ts';
 import { HubLedger } from '../execution/ledger.ts';
 import { LedgerSpend } from '../execution/spend.ts';
 import { ALICE_INFO, testSettings } from '../execution/testing.ts';
+import { contextRecord } from '../contextor/testing.ts';
 import { ContextInsight } from './index.ts';
 import { topicOf } from './views.ts';
 
@@ -107,6 +108,13 @@ describe('usage, traces, activity, feedback and health', () => {
     expect(listed.items).toHaveLength(2);
     const vote = await insight.views.vote({ turn, vote: 'down', note: 'Wrong rate' }, { actor: ADA, admin: true });
     expect(vote.items).toEqual([ITEM]);
+    // the vote's items are kept a row each with it, so Review and Activity find it by the items' groups
+    expect((await store.table('contextFeedbackItems').find({ where: { feedback: vote.id }, limit: 5 })).items).toEqual([{ feedback: vote.id, item: ITEM }]);
+    // a second vote replaces the first, and its item rows
+    expect((await insight.views.vote({ turn, vote: 'down' }, { actor: ADA, admin: true })).id).toBe(vote.id);
+    expect(await store.table('contextFeedbackItems').count({ feedback: vote.id })).toBe(1);
+    await store.table('context').put({ ...contextRecord(ITEM), group: 'shared' });
+    expect((await insight.views.feedback({}, { actor: ADA, admin: true })).items.map((one) => one.id)).toEqual([vote.id]);
     expect((await insight.usage.of([ITEM], 90))[0]?.disliked).toBe(1);
     const health = await insight.views.health({ group: 'shared' }, { actor: ADA, admin: true });
     expect(health.gaps.map((gap) => gap.topic)).toEqual([topicOf('Where do visitors park?')]);

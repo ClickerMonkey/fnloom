@@ -13,8 +13,8 @@ import { PROPOSED_CHANGE, RESCAN_PREVIEW } from './mockDatabase.ts';
 import { existsSync } from 'node:fs';
 import { FS_CLIENT, INSTALL_PREVIEW, INSTALL_RESULT, MOCK_CLIENTS, WIDGETS_CLIENT } from './mockBuild6.ts';
 import {
-  splitName, Approval, ChatCapabilities, ChatMessage, LlmInteraction, ModelCallId, ResolvedLimits, Run, RunId, Session, mintId, type ActorId, type ApprovalId, Json, type MessagePart, type OutgoingPart,
-  QualifiedName, type RunUpdate, type SessionEvent, type SessionId, type SessionSummary, type TreeNode, type TurnId,
+  splitName, Approval, ChatCapabilities, WIDGET_KIND, ChatMessage, HandlerCall, isSettled, LlmInteraction, ModelCallId, ResolvedLimits, Run, RunId, Session, mintId, type ActorId, type ApprovalId, Json, type MessagePart, type OutgoingPart,
+  QualifiedName, type HandlerCallId, type RunUpdate, type SessionControlAction, type SessionControls, type SessionEvent, type SessionId, type SessionSummary, type TreeNode, type TurnId,
 } from '@fnloom/core';
 import type { z } from 'zod';
 import { summaryOf as summary } from '../src/chat/state/sessions.ts';
@@ -29,6 +29,60 @@ export type EmitSession = (session: SessionId, event: SessionEvent) => void;
 
 const AGENT = 'act_agent';
 const DAY = 86_400_000;
+/** How long a mock run takes when nothing says otherwise: four progress steps of this. */
+const STEP = 250;
+/** The fs system's shell fn, which the mock runs as a stand-in shell (`bashStandIn`). */
+const BASH = 'fs/bash';
+/** fs's whole-file write, which attaches the file's diff to the message that ran it. */
+const WRITE = 'fs/write';
+/** The fs system's actor, which posts what its `!` runs attach. */
+const FS_ACTOR = 'act_fs';
+
+/** Commands the stand-in shell runs without asking (anything else asks through fs/bash's confirm handler). */
+const SAFE_COMMANDS = new Set(['ls', 'echo', 'pwd', 'cat']);
+
+/** A command's text from fs/bash's args. */
+function commandOf(args: Json): string {
+  return typeof args === 'object' && args !== null && !Array.isArray(args) && typeof args['command'] === 'string' ? args['command'] : '';
+}
+
+/** The simple commands a line runs, in order, with `for v in a b; do …; done` loops spelled out and `$v` filled in. */
+function simpleCommands(command: string): string[] {
+  const split = (text: string): string[] => text.split(/;|&&/).map((p) => p.trim()).filter((p) => p !== '');
+  const out: string[] = [];
+  let rest = command;
+  for (;;) {
+    const loop = /for\s+(\w+)\s+in\s+([^;]*);\s*do\s+(.*?);?\s*done/.exec(rest);
+    out.push(...split(loop === null ? rest : rest.slice(0, loop.index)));
+    if (loop === null) { return out; }
+    const [whole, name = '', values = '', body = ''] = loop;
+    for (const value of values.trim().split(/\s+/)) { out.push(...split(body).map((p) => p.replaceAll(`$${name}`, value))); }
+    rest = rest.slice(loop.index + whole.length);
+  }
+}
+
+/**
+ * What an fs/bash command does in the mock, as a stand-in shell: `sleep N` takes N seconds, `echo` and `ls` print
+ * their words and `seq` its numbers (simple `for` loops spelled out), so a command's card and drawer show what it
+ * printed, a slow one runs long showing its latest line, and anything but a few safe commands asks first.
+ */
+function bashStandIn(args: Json): { took: number; lines: string[]; stdout: string; asks: boolean } {
+  const commands = simpleCommands(commandOf(args));
+  let took = 0;
+  const lines: string[] = [];
+  for (const part of commands) {
+    const [verb = '', ...words] = part.split(/\s+/).map((w) => w.replace(/^["']|["']$/g, ''));
+    if (verb === 'sleep') { took += Number(words[0] ?? 0) * 1_000; }
+    if (verb === 'echo') { lines.push(words.join(' ')); }
+    if (verb === 'ls') { lines.push(...words.filter((w) => !w.startsWith('-'))); }
+    if (verb === 'seq') {
+      const [from, to] = words.length === 1 ? [1, Number(words[0])] : [Number(words[0]), Number(words[1])];
+      lines.push(...Array.from({ length: Math.max(0, Math.min(10_000, to - from + 1)) }, (_, i) => String(from + i)));
+    }
+  }
+  const asks = commands.some((part) => !SAFE_COMMANDS.has(part.split(/\s+/)[0] ?? ''));
+  return { took, lines, stdout: lines.map((line) => `${line}\n`).join(''), asks };
+}
 
 const REPLY = [
   'I read **docs/harness.md**. In short:\n\n',
@@ -75,6 +129,8 @@ export class MockChat {
   readonly runs = new Map<RunId, Run>();
   readonly calls = new Map<string, LlmInteraction>();
   readonly approvals = new Map<ApprovalId, { approval: Approval; resume: () => void }>();
+  /** Handler questions runs wait on, with what answering does. */
+  readonly handlers = new Map<HandlerCallId, { call: HandlerCall; answer: (yes: boolean) => void }>();
   readonly #now: () => number;
 
   constructor(owner: () => ActorId, now: () => number = Date.now) {
@@ -105,6 +161,9 @@ export class MockChat {
           fn: 'fs/edit', description: 'Replace text in a file',
           args: { name: 'obj', props: { path: { type: { name: 'text', options: { minLength: 1 } } }, find: { type: { name: 'text' } }, replace: { type: { name: 'text' } }, all: { type: { name: 'optional', generic: { T: { name: 'bool' } } } } } },
         },
+        // the shell (a stand-in here: `bashStandIn`), and a whole-file write whose text is the hub's LongText
+        { fn: BASH, description: 'Run a bash command', args: { name: 'obj', props: { command: { type: { name: 'text', options: { minLength: 1 } } } } } },
+        { fn: WRITE, description: 'Write a whole file', args: { name: 'obj', props: { path: { type: { name: 'text', options: { minLength: 1 } } }, text: { type: { name: 'hub/LongText' } } } } },
       ],
       // fs's client build draws the install card, and the widgets system's draws every chart, when they have been built
       clients: [
@@ -140,28 +199,40 @@ export class MockChat {
     return made;
   }
 
-  update(id: SessionId, change: Partial<Pick<Session, 'title' | 'archived' | 'systems'>> & {
+  update(id: SessionId, change: Partial<Pick<Session, 'title' | 'archived' | 'systems' | 'agent'>> & {
     notify?: Session['participants'][number]['notify'];
-    /** The chat mode, contextor and fn mode here; `null` goes back to the agent's. */
+    /** The model, chat mode, contextor and fn mode here; `null` goes back to the agent's. */
+    model?: Session['model'] | null;
     mode?: Session['mode'] | null;
     contextor?: Session['contextor'] | null;
     fnMode?: Session['fnMode'] | null;
   }): Session {
     const current = this.session(id);
-    const { notify, mode, contextor, fnMode, ...rest } = change;
-    const { mode: _mode, contextor: _contextor, fnMode: _fnMode, ...kept } = current;
+    const { notify, model, mode, contextor, fnMode, ...rest } = change;
+    const { model: _model, mode: _mode, contextor: _contextor, fnMode: _fnMode, ...kept } = current;
+    const nextModel = model === undefined ? current.model : model ?? undefined;
     const nextMode = mode === undefined ? current.mode : mode ?? undefined;
     const nextContextor = contextor === undefined ? current.contextor : contextor ?? undefined;
     const nextFnMode = fnMode === undefined ? current.fnMode : fnMode ?? undefined;
     const next: Session = {
       ...kept, ...rest, updatedAt: this.#now(),
-      ...(nextMode === undefined ? {} : { mode: nextMode }), ...(nextContextor === undefined ? {} : { contextor: nextContextor }),
+      ...(nextModel === undefined ? {} : { model: nextModel }), ...(nextMode === undefined ? {} : { mode: nextMode }), ...(nextContextor === undefined ? {} : { contextor: nextContextor }),
       ...(nextFnMode === undefined ? {} : { fnMode: nextFnMode }),
       participants: notify === undefined ? current.participants : current.participants.map((p) => (p.actor === this.#owner() ? { ...p, notify } : p)),
     };
     this.sessions.set(id, next);
     this.#emit(id, { type: 'session', session: summary(next) });
     return next;
+  }
+
+  /** Delete a session for good, with its messages and runs; its work still going is cancelled first. */
+  remove(id: SessionId): { deleted: boolean } {
+    if (!this.sessions.has(id)) { return { deleted: false }; }
+    this.control(id, 'cancel');
+    this.sessions.delete(id);
+    this.messages.delete(id);
+    for (const [run, found] of this.runs) { if (found.session === id) { this.runs.delete(run); } }
+    return { deleted: true };
   }
 
   /** Messages newest first, paged backwards by index. */
@@ -192,17 +263,96 @@ export class MockChat {
     return { turn, message };
   }
 
+  /**
+   * Run a fn by hand: the chat runs while it does (unless it is moved to the background). fs/bash asks first through
+   * its confirm handler for a command the stand-in shell doesn't count safe, and waits on the answer.
+   */
   invoke(id: SessionId, fn: QualifiedName, args: Json): { turn: TurnId; run: RunId } {
     const turn = mintId('turn');
     const run = this.#run(id, turn, fn, args, this.#owner());
-    this.#add(id, { turn, author: this.#owner(), role: 'user', status: 'done', parts: [{ type: 'invocation', run: run.id, fn }], runs: [run.id] });
-    this.#progress(id, run.id, () => undefined);
+    const message = this.#add(id, { turn, author: this.#owner(), role: 'user', status: 'done', parts: [{ type: 'invocation', run: run.id, fn }], runs: [run.id] });
+    this.#setStatus(id, 'running');
+    const idle = (): void => {
+      // a whole-file write attaches its diff to the message that ran it, as fs does
+      if (fn === WRITE && this.runs.get(run.id)?.status === 'done') { this.#attachDiff(id, turn, message.id, args); }
+      this.#idleWhenDone(id);
+    };
+    if (fn === BASH && bashStandIn(args).asks) {
+      this.#update(id, run.id, { type: 'status', status: 'waiting' });
+      const call = fixture(HandlerCall, {
+        id: mintId('handlerCall'), run: run.id, handler: 'confirm', args: { command: commandOf(args), reason: 'Your shell setting asks before running it.' },
+        decl: { description: 'Run this command? Your shell setting asks first.', args: { name: 'obj', props: { command: { type: { name: 'text' } }, reason: { type: { name: 'text' } } } }, returns: { name: 'bool' } },
+        answerer: { user: this.#owner() }, status: 'pending', createdAt: this.#now(),
+      });
+      this.handlers.set(call.id, { call, answer: (yes) => { if (yes) { this.#progress(id, run.id, idle); } else { this.#settle(id, run.id, 'cancelled'); idle(); } } });
+      this.#emit(id, { type: 'handler', call });
+    } else {
+      this.#progress(id, run.id, idle);
+    }
+    this.#emit(id, { type: 'controls', controls: this.controls(id) });
     return { turn, run: run.id };
   }
 
-  /** What waits on the person in a session: its runs' pending approvals (the mock asks no handler questions). */
-  waiting(session: SessionId): { approvals: Approval[]; handlers: [] } {
-    return { approvals: [...this.approvals.values()].map((w) => w.approval).filter((a) => this.runs.get(a.run)?.session === session), handlers: [] };
+  /** Answer a handler a run asked the person (fs/bash's confirm: yes runs the command, no cancels it). */
+  answer(id: HandlerCallId, value: Json): void {
+    const asked = this.handlers.get(id);
+    if (asked === undefined) { throw new Error(`no handler call ${id}`); }
+    this.handlers.delete(id);
+    const session = this.runs.get(asked.call.run)?.session;
+    if (session !== undefined) { this.#emit(session, { type: 'handler', call: { ...asked.call, status: 'answered', result: value } }); }
+    asked.answer(value === true);
+  }
+
+  /** What waits on the person in a session: its runs' pending approvals and the handler questions they ask. */
+  waiting(session: SessionId): { approvals: Approval[]; handlers: HandlerCall[] } {
+    const mine = (run: RunId): boolean => this.runs.get(run)?.session === session;
+    return {
+      approvals: [...this.approvals.values()].map((w) => w.approval).filter((a) => mine(a.run)),
+      handlers: [...this.handlers.values()].map((h) => h.call).filter((h) => mine(h.run)),
+    };
+  }
+
+  /** What the session's controls can do now: cancel (or undo the last turn when nothing runs), each active run listed. */
+  controls(session: SessionId): SessionControls {
+    const active = this.#active(session);
+    return {
+      pause: false, cancel: active.length > 0, uncancellable: [], undoLastTurn: active.length === 0,
+      runs: active.map((run) => ({ run: run.id, fn: run.fn, status: run.status, pause: false, resume: false, cancel: true })),
+    };
+  }
+
+  /** Cancel the session's work (every active run, or only `runs`); the mock's runs can't pause. */
+  control(session: SessionId, action: SessionControlAction, runs?: readonly RunId[]): SessionControls {
+    if (action === 'cancel') {
+      for (const run of this.#active(session, true)) {
+        if (runs !== undefined && !runs.includes(run.id)) { continue; }
+        for (const [key, asked] of this.handlers) { if (asked.call.run === run.id) { this.handlers.delete(key); } }
+        this.#settle(session, run.id, 'cancelled');
+      }
+      this.#idleWhenDone(session);
+    }
+    return this.controls(session);
+  }
+
+  /** Move a run to the background: it leaves the turn, so the chat is idle once nothing else runs. */
+  background(run: RunId): { accepted: boolean } {
+    const found = this.runs.get(run);
+    const session = found?.session;
+    if (found === undefined || session === undefined || isSettled(found.status)) { return { accepted: false }; }
+    this.#update(session, run, { type: 'background' });
+    this.#idleWhenDone(session);
+    return { accepted: true };
+  }
+
+  /** A session's runs still going: those of its turns, and with `background` those moved aside too. */
+  #active(session: SessionId, background = false): Run[] {
+    return [...this.runs.values()].filter((run) => run.session === session && !isSettled(run.status) && run.status !== 'awaiting-approval' && (background || !run.background));
+  }
+
+  /** The chat goes idle once none of its turns' runs is still going. */
+  #idleWhenDone(session: SessionId): void {
+    if (this.#active(session).length === 0 && this.sessions.get(session)?.status === 'running') { this.#setStatus(session, 'idle'); }
+    this.#emit(session, { type: 'controls', controls: this.controls(session) });
   }
 
   /** The pending approvals of some runs, with their previews (the inbox's cards). */
@@ -263,9 +413,16 @@ export class MockChat {
     return files.filter((f) => f.toLowerCase().includes(query.toLowerCase())).map((f) => ({ label: f.split('/').at(-1) ?? f, hint: f, icon: 'file', target: { path: f } }));
   }
 
-  hover(target: Json): { hover: { title: string; subtitle: string; fields: { label: string; value: string }[]; body: string; open: { resource: `${string}://${string}` } } } {
+  /** A file's hover card, with the file as its value (an fs/Entry), so the card offers fs/Entry's methods on it. */
+  hover(target: Json): { hover: { title: string; subtitle: string; fields: { label: string; value: string }[]; body: string; open: { resource: `${string}://${string}` }; value: Json } } {
     const path = typeof target === 'object' && target !== null && !Array.isArray(target) && typeof target['path'] === 'string' ? target['path'] : 'file';
-    return { hover: { title: path.split('/').at(-1) ?? path, subtitle: path, fields: [{ label: 'Size', value: '12.4 KB' }, { label: 'Changed', value: 'Today' }], body: '# Harness\nA web-based agent harness.', open: { resource: `file:///${path}` } } };
+    const name = path.split('/').at(-1) ?? path;
+    return {
+      hover: {
+        title: name, subtitle: path, fields: [{ label: 'Size', value: '12.4 KB' }, { label: 'Changed', value: 'Today' }], body: '# Harness\nA web-based agent harness.', open: { resource: `file:///${path}` },
+        value: { path, name, type: 'file', size: 12_700 },
+      },
+    };
   }
 
   #answer(id: SessionId, turn: TurnId, script: Script, retried = false): void {
@@ -318,22 +475,30 @@ export class MockChat {
   #progress(id: SessionId, run: RunId, then: () => void): void {
     this.#update(id, run, { type: 'status', status: 'running' });
     let fraction = 0;
+    const current = this.runs.get(run);
+    // a shell command takes as long as it sleeps, and its latest line is its progress
+    const shell = current?.fn === BASH ? bashStandIn(current.args) : undefined;
+    const step = Math.max(STEP, (shell?.took ?? 0) / 4);
     const timer = setInterval(() => {
+      // a run cancelled meanwhile stays cancelled
+      if (this.runs.get(run)?.status === 'cancelled') { clearInterval(timer); return; }
       fraction = Math.min(1, fraction + 0.25);
-      this.#update(id, run, { type: 'progress', progress: { fraction, message: fraction < 1 ? 'Reading…' : 'Read 12.4 KB' } });
+      const line = shell?.lines[Math.ceil(fraction * shell.lines.length) - 1];
+      this.#update(id, run, { type: 'progress', progress: { fraction, message: shell !== undefined ? line ?? '' : fraction < 1 ? 'Reading…' : 'Read 12.4 KB' } });
       if (fraction >= 1) {
         clearInterval(timer);
         this.#update(id, run, { type: 'cost', cost: 0.0004, total: 0.0004 });
         this.#settle(id, run, 'done');
         then();
       }
-    }, 250);
+    }, step);
   }
 
   #settle(id: SessionId, run: RunId, status: 'done' | 'cancelled'): void {
     const current = this.runs.get(run);
     if (current !== undefined) {
-      const result = widgetRunOutput(current.fn, current.args) ?? '# Harness\n\nA web-based agent harness…';
+      const result = widgetRunOutput(current.fn, current.args)
+        ?? (current.fn === BASH ? Json.parse({ exitCode: 0, stdout: bashStandIn(current.args).stdout, stderr: '' }) : current.fn === WRITE ? { created: true } : '# Harness\n\nA web-based agent harness…');
       this.runs.set(run, { ...current, status, endedAt: this.#now(), ...(status === 'done' ? { outcome: { status: 'done', result } } : {}) });
     }
     this.#update(id, run, { type: 'status', status });
@@ -381,10 +546,11 @@ export class MockChat {
     return settled;
   }
 
+  /** A run of `fn`: native, but the saved notes widget's runs are of the widget kind, which the widgets client draws. */
   #run(session: SessionId, turn: TurnId, fn: QualifiedName, args: Json, caller: string, parent?: RunId, status: Run['status'] = 'queued'): Run {
     const id = mintId('run');
     const run = fixture(Run, {
-      id, fn, fnVersion: '1', kind: 'native', system: splitName(fn).system, root: parent ?? id, ...(parent === undefined ? {} : { parent }), turn, session, key: id,
+      id, fn, fnVersion: '1', kind: fn === NOTES_WIDGET ? WIDGET_KIND : 'native', system: splitName(fn).system, root: parent ?? id, ...(parent === undefined ? {} : { parent }), turn, session, key: id,
       actor: this.#owner(), caller, args, status, allowed: { cancel: true, pause: false, background: true }, cost: 0, totalCost: 0, priority: 'interactive',
       background: false, attempt: 1, errors: [], stateChanges: [], createdAt: this.#now(),
     });
@@ -417,6 +583,20 @@ export class MockChat {
     this.messages.set(id, [...(this.messages.get(id) ?? []), message]);
     this.#emit(id, { type: 'message', message });
     return message;
+  }
+
+  /**
+   * The diff of an fs/write (a new file: nothing before, its text after), as the hub posts what a `!` run attached:
+   * a message by the system replying to the message that ran it, which the thread shows under that message.
+   */
+  #attachDiff(id: SessionId, turn: TurnId, replyTo: ChatMessage['id'], args: Json): void {
+    const given = typeof args === 'object' && args !== null && !Array.isArray(args) ? args : {};
+    const path = typeof given['path'] === 'string' ? given['path'] : 'file';
+    const text = typeof given['text'] === 'string' ? given['text'] : '';
+    this.#add(id, {
+      turn, author: FS_ACTOR, role: 'assistant', status: 'done', replyTo,
+      parts: [{ type: 'attachment', attachment: 'fs/diff', title: `Wrote ${path}`, data: { path, before: '', after: text } }],
+    });
   }
 
   #patchMessage(id: SessionId, message: ChatMessage['id'], change: (m: ChatMessage) => ChatMessage): void {

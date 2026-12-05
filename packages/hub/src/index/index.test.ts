@@ -293,6 +293,75 @@ describe('indexing', () => {
     expect(await vectorKeys()).toEqual(['context:shop/guide', 'fn:shop/get', 'fn:shop/list']);
   });
 
+  // regression: a backfill read every waiting row (text and all) before it embedded the first, so after an embedder
+  // change the whole index sat in memory at once
+  it('backfills a page at a time, without the text, embedding each page before reading the next', async () => {
+    const { indexer, store, embedders } = ctx;
+    await indexer.upsert(Array.from({ length: 501 }, (_, i) => ({ kind: 'fn' as const, key: `shop/fn${String(i).padStart(3, '0')}`, text: `Fn ${i} lists products` })));
+    embedders.connect();
+    // the backfill's index reads and the embedder's calls, in the order they happened
+    const events: Array<{ find: { limit: number; unread: string[]; rows: number } } | 'embed'> = [];
+    const embed = embedders.document.embed.bind(embedders.document);
+    embedders.document.embed = (texts) => { events.push('embed'); return embed(texts); };
+    const table = store.table.bind(store);
+    const spy = vi.spyOn(store, 'table').mockImplementation((name: TableName) => {
+      if (name !== 'index') { return table(name); }
+      const real = table('index');
+      const find = real.find.bind(real);
+      real.find = async (query) => {
+        const page = await find(query);
+        events.push({ find: { limit: query.limit, unread: Object.keys(query.unread ?? {}), rows: page.items.length } });
+        return page;
+      };
+      return real;
+    });
+    try {
+      await indexer.backfill();
+    } finally {
+      spy.mockRestore();
+    }
+    const finds = events.flatMap((e) => (e === 'embed' ? [] : [e.find]));
+    expect(finds.map((f) => f.rows)).toEqual([500, 1]);
+    expect(finds.every((f) => f.unread.includes('text'))).toBe(true);
+    // the first page was embedded before the second was read
+    expect(events.indexOf('embed')).toBeLessThan(events.findLastIndex((e) => e !== 'embed'));
+    expect(await store.table('index').count({ embedder: DOCUMENT, vectorHash: { differsFrom: 'hash' } })).toBe(0);
+  });
+
+  // regression: a resize read every row of the space, also those that had no vector to drop
+  it('on a resize, reads only the rows that had a vector', async () => {
+    const { indexer, store, embedders } = ctx;
+    indexer.start();
+    embedders.connect();
+    await indexer.upsert([{ kind: 'fn', key: 'shop/get', text: 'Get a product' }, { kind: 'fn', key: 'shop/list', text: 'List products' }]);
+    await indexer.idle();
+    // pictures no image space embeds: rows without a vector, which neither a resize nor a backfill has anything to do with
+    for (let i = 0; i < 600; i++) {
+      await store.table('index').put({ kind: 'image', key: `pic${i}`, text: `Picture ${i}`, hash: `h${i}`, embedder: DOCUMENT, updatedAt: 1, image: `https://example.com/${i}.png` });
+    }
+    let read = 0;
+    const table = store.table.bind(store);
+    const spy = vi.spyOn(store, 'table').mockImplementation((name: TableName) => {
+      if (name !== 'index') { return table(name); }
+      const real = table('index');
+      const find = real.find.bind(real);
+      real.find = async (query) => { const page = await find(query); read += page.items.length; return page; };
+      return real;
+    });
+    try {
+      embedders.document = new WordEmbedder(DOCUMENT, 4);
+      embedders.query = new WordEmbedder(QUERY, 4);
+      embedders.connect();
+      await indexer.idle();
+      await indexer.idle();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await vectorKeys(4)).toEqual(['fn:shop/get', 'fn:shop/list']);
+    // the two rows with a vector, read to drop it and again to embed them
+    expect(read).toBeLessThan(10);
+  });
+
   it('saves each chunk of a backfill as it is embedded, keeps them when a later chunk fails, and tries again on its own', async () => {
     const { indexer, embedders, records } = ctx;
     const items = Array.from({ length: 10 }, (_, i) => ({ kind: 'fn' as const, key: `shop/fn${i}`, text: `Fn ${i} lists products` }));

@@ -184,6 +184,8 @@ interface StoreSql {
   concat(a, b): RawBuilder;                               // a || b; a + b or concat()
   upsert(db, { table, key, rows, conflict }): Promise<bigint>;  // on conflict do nothing / do update; merge
   generatedKey(column): ColumnDefinitionBuilder;          // integer primary key; generated always as identity; identity(1,1)
+  jsonIndexValue?(column, path): RawBuilder;              // optional: jsonValue as an index expression, constants only (SQLite: json_extract("col", '$.path'))
+  indexColumn?(value): RawBuilder;                        // optional: one index column as the store's order walks it (Postgres: nulls first)
 }
 interface StoreConnection {
   readonly root: Scope;                        // the connection and transaction model: its Kysely dialect, transactions,
@@ -193,6 +195,7 @@ interface StoreConnection {
   ports(scope): AyepiPorts;                    // the work queue, key/value, pub/sub and rate store; `bus` too, when several
                                                // hubs can share the database (their live events cross on it)
   migrateIndexes(scope): Promise<{ embedders; rebuiltVectors }>;   // the indexes' own tables (FTS5's virtual table, vec0 tables)
+  optimize?(): Promise<void>;                  // optional: the planner's statistics after migrate (SQLite: PRAGMA optimize)
   backup?(file): Promise<void>;                // optional: copy the whole database to a file while it runs (SQLite: VACUUM INTO)
   close(): Promise<void>;
 }
@@ -215,6 +218,14 @@ migrations (`store/migrate.ts`: tables, columns and indexes from the row schemas
 bookkeeping tables' DDL (`store/auxTables.ts`). SQLite's own parts are the driver's: its connection, the
 immediate-transaction dialect and the gate (`store/sqlite-connection.ts`), its SQL (`store/sqlite-sql.ts`), FTS5
 (`store/text.ts`) and sqlite-vec (`store/vectors.ts`).
+
+**Indexes on values inside JSON.** Some lists filter on a field inside a JSON column (a context item's origin,
+`/command`, `inject`). The store declares those paths (`TABLE_JSON_INDEXES` in `store/schema.ts`, and an extension
+table's `jsonIndexes`), and `migrate` makes each as a partial index (`where … is not null`) on the expression the driver's
+`jsonIndexValue` gives, named with a hash of its definition. The planner uses it only when the filter's expression is
+the index's: SQLite writes the path into both as a constant; Postgres matches its bound values when planning. A driver
+without `jsonIndexValue` makes none, and those filters read every row. Equality, `in`, bounds and "has a value" use
+them; `contains` (any case, anywhere in the text) and a field read with an `absent` value (`coalesce`) can't.
 
 SQLite (`store/sqlite.ts`, `sqliteDriver`) is the public driver. The store's tests open their stores through
 `openTestStore` (`store/fixtures.ts`), which uses the driver `FNLOOM_TEST_STORE_DRIVER` names among the ones
@@ -321,15 +332,42 @@ prefix may not start with `ey` (every JWT does). Keys are never read from a URL,
 no live events. Making, hashing, showing once, revoking, last-used
 times and seats are the extension's.
 
+### Tables of its own (`tables`)
+
+An extension declares its own tables with `extensionTable(extension, table, { row, key, indexes?, jsonIndexes? })`
+(`store/extension-tables.ts`, from `@fnloom/hub/extend`) and lists them in `tables`. Each is made like a hub table:
+`migrate` makes it on start, adds a column for a new field and makes or drops indexes as the declaration changes, on
+every driver (SQLite, or the one `FNLOOM_STORE` names). Its name in the database is `x_<extension>_<table>` (no hub
+table starts with `x_`); the load refuses a table named for another extension.
+
+```ts
+const WordRow = z.object({ word: z.string(), entry: z.number().int() });
+export const WORDS = extensionTable('example-audit', 'words', { row: WordRow, key: ['word', 'entry'], indexes: [['entry']] });
+export const extension: HubExtension = { name: 'example-audit', version: '1.0.0', tables: [WORDS] /* … */ };
+
+// in a module or a job: a Table, as `store.table(name)` gives for the hub's tables
+await context.hub.store.tx(async (tx) => {
+  await tx.extensionTable(WORDS).putAll(words.map((word) => ({ word, entry })));
+});
+const page = await store.extensionTable(WORDS).find({ where: { entry: { gte: 100 } }, order: [['entry', 'desc']], limit: 50 });
+```
+
+`store.extensionTable(table)` is a `Table` with the hub's own semantics: `get` by key (a one-field key's value, or the
+key fields by name), `find` with filters, an order and a cursor, `count`, `totals`, `insert`/`put`/`putAll`/`update`,
+`remove` and `removeWhere`. Every row is parsed with the row schema on the way in and out. Inside `store.tx` it commits
+or rolls back with everything else. Its rows are in the hub's backups and on the database every hub of a cluster shares.
+Changing a field's kind (a string to an object) is refused while the table holds rows, as for the hub's tables.
+
 ### Rows in the hub's database (`extensionRows`)
 
-There is no point for an extension's own tables. Instead the hub has one table extensions share, `extensionRows`
-(core's `extension-rows.ts`): `{ extension, collection, id, at, data }`, keyed by extension, collection and id and
-indexed by extension, collection and time, with `data` a JSON object. Read and write it through `context.hub.store`
-like any table (`table('extensionRows')`, inside `store.tx` to commit with other changes), and list it with
-`store.lists.find` naming fields inside `data` by path (`{ column: 'data', path: '$.event' }`) to filter, sort and
-search in the database. Rows live in the hub's store, so they are in its backups and on the database every hub of a
-cluster shares (Postgres); keep to your extension's name in `extension`. Example: an audit log, one row per entry.
+For a few rows that need no columns of their own (a state mark, settings) the hub has one table extensions share,
+`extensionRows` (core's `extension-rows.ts`): `{ extension, collection, id, at, data }`, keyed by extension, collection
+and id and indexed by extension, collection and time (and id), with `data` a JSON object. Read and write it through
+`context.hub.store` like any table (`table('extensionRows')`, inside `store.tx` to commit with other changes), and list
+it with `store.lists.find` naming fields inside `data` by path (`{ column: 'data', path: '$.event' }`) to filter, sort
+and search in the database. Keep to your extension's name in `extension`. A collection that grows large, or that is
+filtered on its fields, belongs in a table of its own: each field is a column there, filters and orders use its
+indexes, and its rows don't carry the extension's and collection's names in every row and index entry.
 
 ### Auditable events (`events`)
 

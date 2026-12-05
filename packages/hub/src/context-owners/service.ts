@@ -23,9 +23,10 @@ import { contextIndexItems } from '../index/indexer.ts';
 import { sha256Hex } from '../link/keys.ts';
 import type { Asking } from '../resources/index.ts';
 import { estimateTokens } from '../resources/rules.ts';
-import type { HubStore } from '../store/index.ts';
+import type { HubStore, Where } from '../store/index.ts';
 import type { PeopleRules } from '../access/people.ts';
-import { allRows } from '../store/rows.ts';
+import { activeAdmins } from '../api/events.ts';
+import { allRows, firstRow, rows } from '../store/rows.ts';
 import { ContextHistory, type ChangeMeta } from './history.ts';
 import type { PairRule } from '../questions/duplicates.ts';
 import { changeMode, decidersOf, manages, maySee, modelOutside, ownerAsker, ownGroup, owns, placed, textEditable, type OwnerAsker } from './rights.ts';
@@ -33,8 +34,17 @@ import type { ContextDecision } from '../bus.ts';
 
 /** How many proposals a page holds when the query doesn't say. */
 const PROPOSAL_PAGE = 50;
+/** What a read that only matches proposals leaves out of each: what they change and why. */
+const MATCH_ONLY = { changes: [], parts: undefined, evidence: undefined, reason: '' } as const;
 /** One day. */
 const DAY = 86_400_000;
+
+/** What makes two proposals the same: their kind and the items they touch. */
+const proposalKey = (one: { readonly kind: ContextProposalRecord['kind']; readonly items: readonly string[] }): string => `${one.kind}:${[...one.items].sort().join(',')}`;
+
+/** The proposals list's order: newest first, then by id. */
+const newestFirst = (a: Pick<ContextProposalRecord, 'createdAt' | 'id'>, b: Pick<ContextProposalRecord, 'createdAt' | 'id'>): number =>
+  b.createdAt - a.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 /** The longest text a proposal shows of an item. */
 const DETAIL_TEXT = 4_000;
 
@@ -453,7 +463,9 @@ export class ContextOwnership {
     const ids = new Set<ContextGroupId>([...Object.values(WELL_KNOWN_GROUPS), ...rows.keys(), personGroupId(who.actor)]);
     ids.add('systems/hub');
     for (const system of await allRows(store.table('systems'))) ids.add(`systems/${system.name}`);
-    const proposals = await this.#openProposals();
+    // the open proposals (they expire, so they stay few), without their changes and evidence: only who decides them counts here
+    await this.#expireProposals();
+    const proposals = await allRows(store.table('contextProposals'), { where: { status: 'open' }, unread: { changes: [], evidence: undefined } });
     // a person's group is named after them while it keeps its default name (their id)
     const named = async (group: ContextGroupRecord): Promise<ContextGroupRecord> => {
       const person = personOfGroup(group.id);
@@ -654,8 +666,8 @@ export class ContextOwnership {
       items += 1;
     }
     let proposals = 0;
-    for (const proposal of await this.#openProposals()) {
-      if (proposal.run !== run) continue;
+    await this.#expireProposals();
+    for (const proposal of await allRows(this.#deps.store.table('contextProposals'), { where: { status: 'open', run } })) {
       await this.#deps.store.table('contextProposals').put({ ...proposal, status: 'expired', note: 'Undone.', decidedAt: this.#deps.clock() });
       proposals += 1;
     }
@@ -664,15 +676,21 @@ export class ContextOwnership {
 
   // ─── Proposals ──────────────────────────────────────────────────────────────
 
-  /** The open proposals (expiring any past their time). */
-  async #openProposals(): Promise<ContextProposalRecord[]> {
-    const now = this.#deps.clock();
-    const open: ContextProposalRecord[] = [];
-    for (const proposal of await allRows(this.#deps.store.table('contextProposals'), { where: { status: 'open' } })) {
-      if (proposal.expiresAt !== undefined && proposal.expiresAt < now) { await this.#deps.store.table('contextProposals').put({ ...proposal, status: 'expired' }); continue; }
-      open.push(proposal);
-    }
-    return open;
+  /** Expire the open proposals past their time: only those are read (`status`, `createdAt` index, then `expiresAt`). */
+  async #expireProposals(): Promise<void> {
+    const table = this.#deps.store.table('contextProposals');
+    for (const proposal of await allRows(table, { where: { status: 'open', expiresAt: { lt: this.#deps.clock() } } })) await table.put({ ...proposal, status: 'expired' });
+  }
+
+  /**
+   * The proposal with this status of this kind about exactly these items: the database keeps the read to the status and
+   * the kind, page by page without what each changes, stopping at the first match; the items are matched here.
+   */
+  async #sameProposal(status: ContextProposalRecord['status'], kind: ContextProposalRecord['kind'], items: readonly QualifiedName[]): Promise<ContextProposalRecord | undefined> {
+    const wanted = proposalKey({ kind, items });
+    const table = this.#deps.store.table('contextProposals');
+    const same = await firstRow(table, { where: { status, kind }, unread: MATCH_ONLY }, (one) => proposalKey(one) === wanted);
+    return same === undefined ? undefined : table.get(same.id);
   }
 
   /**
@@ -692,10 +710,8 @@ export class ContextOwnership {
       ...input.changes.flatMap((change) => (change.patch.link === undefined ? [] : [change.patch.link.to])), ...(input.merge === undefined ? [] : [input.merge.keep, input.merge.drop]),
     ];
     const items = [...new Set(touched)];
-    const key = (one: Pick<ContextProposalRecord, 'kind' | 'items'>): string => `${one.kind}:${[...one.items].sort().join(',')}`;
-    const wanted = key({ kind: input.kind, items });
-    const same = (await allRows(store.table('contextProposals'), { where: { status: 'open' } })).find((one) => key(one) === wanted)
-      ?? (input.sweep === true || input.run !== undefined ? (await allRows(store.table('contextProposals'), { where: { status: 'rejected' } })).find((one) => key(one) === wanted) : undefined);
+    const same = await this.#sameProposal('open', input.kind, items)
+      ?? (input.sweep === true || input.run !== undefined ? await this.#sameProposal('rejected', input.kind, items) : undefined);
     if (same !== undefined) return { proposal: same, made: false };
     const deciders = decidersOf(about, hubActor);
     const at = clock();
@@ -747,7 +763,7 @@ export class ContextOwnership {
       if (actor?.kind === 'user') people.add(who);
       else if (actor?.kind === 'group') for (const member of await allRows(store.table('memberships'), { where: { group: who } })) people.add(member.user);
     }
-    for (const admin of await allRows(store.table('actors'), { where: { kind: 'user' } })) if (admin.kind === 'user' && admin.role === 'admin' && !admin.disabled) people.add(admin.id);
+    for (const admin of await activeAdmins(store)) people.add(admin);
     return [...people];
   }
 
@@ -800,24 +816,52 @@ export class ContextOwnership {
   async proposals(query: ContextProposalsQuery, who: Asking): Promise<ContextProposalsPage> {
     const asker = await this.asker(who);
     const statuses = new Set<ContextProposalRecord['status']>(query.status ?? ['open']);
-    await this.#openProposals();
-    const all: ContextProposalRecord[] = [];
-    for (const status of statuses) all.push(...(await allRows(this.#deps.store.table('contextProposals'), { where: { status } })));
+    await this.#expireProposals();
     const kinds = query.kinds === undefined ? undefined : new Set(query.kinds);
-    const views: ContextProposalView[] = [];
-    const counts: Record<string, number> = {};
-    for (const proposal of all.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))) {
-      if (query.group !== undefined && proposal.group !== query.group) continue;
-      if (query.name !== undefined && !proposal.items.includes(query.name)) continue;
-      const view = await this.#view(proposal, asker);
-      if (view === undefined || (query.mine === true && !view.mayDecide)) continue;
-      if (view.mayDecide && proposal.status === 'open') counts[proposal.kind] = (counts[proposal.kind] ?? 0) + 1;
-      if (kinds !== undefined && !kinds.has(proposal.kind)) continue;
-      views.push(view);
-    }
     const offset = Number.parseInt(query.cursor ?? '0', 10) || 0;
     const limit = query.limit ?? PROPOSAL_PAGE;
-    return { items: views.slice(offset, offset + limit), counts, ...(views.length > offset + limit ? { next: String(offset + limit) } : {}) };
+    // the group is filtered in the database; the item (in a list of items) here
+    const group = query.group === undefined ? {} : { group: query.group };
+    const shown = async (proposal: ContextProposalRecord): Promise<ContextProposalView | undefined> => {
+      if (query.name !== undefined && !proposal.items.includes(query.name)) return undefined;
+      const view = await this.#view(proposal, asker);
+      return view === undefined || (query.mine === true && !view.mayDecide) ? undefined : view;
+    };
+    // the open ones are read whole (they expire, so they stay few): the counts are of every open one this person may decide
+    const open: ContextProposalView[] = [];
+    const counts: Record<string, number> = {};
+    if (statuses.has('open')) {
+      for await (const proposal of rows(this.#deps.store.table('contextProposals'), { where: { ...group, status: 'open' } })) {
+        const view = await shown(proposal);
+        if (view === undefined) continue;
+        if (view.mayDecide) counts[proposal.kind] = (counts[proposal.kind] ?? 0) + 1;
+        if (kinds === undefined || kinds.has(proposal.kind)) open.push(view);
+      }
+      open.sort(newestFirst);
+    }
+    // the decided ones only fill the page: read newest first, and no further than the page needs
+    const decided = [...statuses].filter((status) => status !== 'open');
+    const closed = decided.length === 0 ? undefined : this.#shownRows({ ...group, status: { in: decided }, ...(query.kinds === undefined ? {} : { kind: { in: [...query.kinds] } }) }, shown);
+    const views: ContextProposalView[] = [];
+    let next = await closed?.next();
+    for (let at = 0; views.length <= offset + limit;) {
+      const mine = open[at];
+      const theirs = next === undefined || next.done === true ? undefined : next.value;
+      if (mine === undefined && theirs === undefined) break;
+      if (theirs === undefined || (mine !== undefined && newestFirst(mine, theirs) <= 0)) { if (mine !== undefined) views.push(mine); at += 1; }
+      else { views.push(theirs); next = await closed?.next(); }
+    }
+    await closed?.return(undefined);
+    return { items: views.slice(offset, offset + limit), counts, ...(views.length > offset + limit ? { cursor: String(offset + limit) } : {}) };
+  }
+
+  /** The views of the proposals a where matches that this person sees, newest first (then by id), a page at a time. */
+  async *#shownRows(where: Where<ContextProposalRecord>, shown: (proposal: ContextProposalRecord) => Promise<ContextProposalView | undefined>): AsyncGenerator<ContextProposalView, undefined> {
+    for await (const proposal of rows(this.#deps.store.table('contextProposals'), { where, order: [['createdAt', 'desc']] })) {
+      const view = await shown(proposal);
+      if (view !== undefined) yield view;
+    }
+    return undefined;
   }
 
   /** `hub/ctx_decide`: accept (whole, some fields, or edited first) or reject proposals. */

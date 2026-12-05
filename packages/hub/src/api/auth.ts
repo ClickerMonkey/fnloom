@@ -315,6 +315,23 @@ class LinkRefused extends Error {}
 /** How many random bytes a setup code has (written as hex, twice as many characters). */
 const SETUP_CODE_BYTES = 10;
 
+/** How many expired sign-ins one statement of the sweep removes at most. */
+const SWEEP_STEP = 10_000;
+
+/**
+ * Remove the sign-ins whose refresh token has expired (last seen longer ago than the refresh lifetime): nobody can use
+ * them again, and nothing else removes one that is never refreshed. In bounded steps, never read into the hub. Returns
+ * how many went.
+ */
+export async function sweepAuthSessions(store: Pick<HubStore, 'table'>, now: number, refreshTtl: number): Promise<number> {
+  let removed = 0;
+  for (;;) {
+    const step = await store.table('authSessions').removeWhere({ lastSeenAt: { lt: now - refreshTtl } }, { limit: SWEEP_STEP });
+    removed += step;
+    if (step < SWEEP_STEP) return removed;
+  }
+}
+
 /** The file in the data folder the setup code is written to while the hub has no one. */
 export const SETUP_FILE = 'setup-code.txt';
 

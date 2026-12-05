@@ -1,43 +1,47 @@
 /**
  * What a context group or source budget has used (`LimitScope` `contextGroup`, `source`): within a window, the share
  * rows since its start (a group's own and every group under it, by the tree as it is now); all time, the daily rollup
- * (which outlives pruned shares). A share row counts as a call when it is the first share of its line.
+ * (which outlives pruned shares). A line counts as one call however many of its shares the budget covers.
+ *
+ * A budget is checked before every model call it covers, so everything here is added up by the database: the group's
+ * subtree is read from the tree (its rows only), and the shares and rollup rows are never read into the hub.
  */
-import type { LimitScope } from '@fnloom/core';
-import type { HubStore } from '../store/index.ts';
-import { rows } from '../store/rows.ts';
+import type { LimitScope, ModelCallShare } from '@fnloom/core';
+import { selectOf, type HubStore, type Where } from '../store/index.ts';
 import type { SpendUse } from '../execution/spend.ts';
-import { groupReader, underGroup } from './scope.ts';
+import { groupReader, subtreeGroups, underGroup } from './scope.ts';
 
 type ContextTarget = Extract<LimitScope, { scope: 'contextGroup' | 'source' }>;
 
 /** The spend a context budget counts since `since` (all time when absent). */
 export async function contextUsed(store: HubStore, target: ContextTarget, since: number | undefined): Promise<SpendUse> {
-  const groupOf = target.scope === 'contextGroup' ? await groupReader(store) : undefined;
-  const memo = new Map<string, boolean>();
-  const counts = (row: { readonly group: string; readonly source: string }): boolean => (target.scope === 'source'
-    ? row.source === target.source
-    : groupOf !== undefined && underGroup(row.group, target.group, groupOf, memo));
-  let cost = 0;
-  let tokens = 0;
-  let calls = 0;
+  const groups = target.scope === 'contextGroup' ? await coveredGroups(store, target.group, since) : undefined;
+  if (groups !== undefined && groups.length === 0) return { cost: 0, tokens: 0, calls: 0 };
+  const match = target.scope === 'source' ? { source: target.source } : { group: { in: groups ?? [] } };
   if (since === undefined) {
-    const where = target.scope === 'source' ? { source: target.source } : {};
-    for await (const day of rows(store.table('contextSpendDaily'), { where })) {
-      if (!counts(day)) continue;
-      cost += day.cost;
-      tokens += day.tokens;
-      calls += day.calls;
-    }
-    return { cost, tokens, calls };
+    const [total] = await store.table('contextSpendDaily').totals({ where: match, sum: ['cost', 'tokens', 'calls'] });
+    return { cost: total?.sums['cost'] ?? 0, tokens: total?.sums['tokens'] ?? 0, calls: total?.sums['calls'] ?? 0 };
   }
-  const where = target.scope === 'source' ? { source: target.source, at: { gt: since } } : { at: { gt: since } };
-  const lines = new Set<string>();
-  for await (const share of rows(store.table('modelCallShares'), { where })) {
-    if (!counts(share)) continue;
-    cost += share.cost;
-    tokens += share.tokens;
-    if (share.call !== undefined && !lines.has(share.ledger)) { lines.add(share.ledger); calls += 1; }
-  }
-  return { cost, tokens, calls };
+  const shares: Where<ModelCallShare> = { ...match, at: { gt: since } };
+  const [total] = await store.table('modelCallShares').totals({ where: shares, sum: ['cost', 'tokens'] });
+  // each model-call line once, however many of its shares count: the lines are matched against the shares in the same statement
+  const calls = await store.table('ledger').count({ at: { gt: since }, modelCall: { exists: true }, id: selectOf('modelCallShares', 'ledger', shares) });
+  return { cost: total?.sums['cost'] ?? 0, tokens: total?.sums['tokens'] ?? 0, calls };
+}
+
+/**
+ * The group ids a group budget counts: the group's subtree from the tree's rows; when it holds a well-known parent whose
+ * children need no row, every group the spend names is checked against the tree instead (one row per group, added up
+ * by the database).
+ */
+async function coveredGroups(store: HubStore, group: string, since: number | undefined): Promise<string[]> {
+  const { ids, open } = await subtreeGroups(store, group);
+  if (!open) return [...ids];
+  const named = since === undefined
+    ? await store.table('contextSpendDaily').totals({ sum: [], by: 'group' })
+    : await store.table('modelCallShares').totals({ where: { at: { gt: since } }, sum: [], by: 'group' });
+  const seen = named.map((one) => String(one.group ?? '')).filter((id) => id !== '');
+  const groupOf = await groupReader(store, seen);
+  const memo = new Map<string, boolean>();
+  return seen.filter((id) => ids.has(id) || underGroup(id, group, groupOf, memo));
 }

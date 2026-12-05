@@ -213,5 +213,19 @@ describe('the alwaysFor step of the store migration', () => {
     expect(stored !== undefined && 'alwaysFor' in stored.decl).toBe(false);
     expect(await migrateAlwaysFor(store, log)).toBe(0);
   });
+
+  it('reads only the rows that still have the field, an empty one too', async () => {
+    const base = await testStore();
+    const { log } = memoryLog();
+    await base.table('context').putAll(Array.from({ length: 1_200 }, (_, i) => ({ ...record(memory, undefined), name: q(`hub/memory.plain${String(i)}`) })));
+    await base.table('context').put(record(memory, ['hub/chat']));
+    await base.table('context').put({ ...record(memory, []), name: q('hub/memory.empty') });
+    const store = new ReadCountingStore(base);
+    expect(await migrateAlwaysFor(store, log)).toBe(2);
+    expect(store.read('context')).toBe(2);
+    store.reset();
+    expect(await migrateAlwaysFor(store, log)).toBe(0);
+    expect(store.read('context')).toBe(0);
+  });
 });
 

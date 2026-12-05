@@ -4,8 +4,7 @@
  * group, one session, system, fn or model.
  */
 import type { ActorId, BudgetRule, HubWorkPurpose, HubWorkSpend, LedgerEntry, LimitScope, Usd } from '@fnloom/core';
-import type { HubStore, Where } from '../store/index.ts';
-import { allRows } from '../store/rows.ts';
+import { selectOf, type HubStore, type Where } from '../store/index.ts';
 import { contextUsed } from '../context-costs/budgets.ts';
 
 
@@ -45,7 +44,7 @@ export class LedgerSpend implements SpendReader {
   async used(rule: BudgetRule, input: { actor?: ActorId | undefined; now: number }): Promise<SpendUse> {
     if (rule.period === 'per-turn') return NO_USE;
     if (rule.target.scope === 'contextGroup' || rule.target.scope === 'source') return contextUsed(this.#store, rule.target, rule.period === 'all-time' ? undefined : input.now - rule.period.window);
-    const scope = await this.#where(rule.target, rule.share, input.actor);
+    const scope = this.#where(rule.target, rule.share, input.actor);
     if (scope === undefined) return NO_USE;
     const where: Where<LedgerEntry> = rule.period === 'all-time' ? scope : { ...scope, at: { gt: input.now - rule.period.window } };
     // added up by the database: a budget is checked before every model call, and the ledger grows with each
@@ -53,8 +52,8 @@ export class LedgerSpend implements SpendReader {
     return total === undefined ? NO_USE : { cost: total.sums['cost'] ?? 0, tokens: total.sums['tokens'] ?? 0, calls: total.count };
   }
 
-  /** The ledger lines a scope counts; undefined when it counts none (a group with no members, a turn-scoped window). */
-  async #where(target: LimitScope, share: BudgetRule['share'], actor: ActorId | undefined): Promise<Where<LedgerEntry> | undefined> {
+  /** The ledger lines a scope counts; undefined when it counts none (an each-member allowance without its member, a turn-scoped window). */
+  #where(target: LimitScope, share: BudgetRule['share'], actor: ActorId | undefined): Where<LedgerEntry> | undefined {
     switch (target.scope) {
       case 'hub': return {};
       case 'work': return { run: { exists: false } };
@@ -66,14 +65,10 @@ export class LedgerSpend implements SpendReader {
       case 'turn': case 'contextGroup': case 'source': return undefined;
       case 'group': {
         if (share === 'each') return actor === undefined ? undefined : { actor };
-        const members = await this.#members(target.group);
-        return members.length === 0 ? undefined : { actor: { in: members } };
+        // the members are read by the database in the same statement, never listed into the hub
+        return { actor: selectOf('memberships', 'user', { group: target.group }) };
       }
     }
-  }
-
-  async #members(group: ActorId): Promise<ActorId[]> {
-    return (await allRows(this.#store.table('memberships'), { where: { group } })).map((m) => m.user);
   }
 }
 

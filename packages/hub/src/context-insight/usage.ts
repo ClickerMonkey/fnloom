@@ -4,9 +4,9 @@
  * answers that used it, per day, in the group it was in that day. They feed the Items rows, cost per useful item, the
  * contributor measures and the `unused` count.
  */
-import { contextHomeGroup, spendDay, type ContextRecord, type ContextUsage, type ContextUsageDay, type QualifiedName, type UsageKind } from '@fnloom/core';
+import { contextHomeGroup, spendDay, type ContextRecord, type ContextUsage, type ContextUsageDay, QualifiedName, type UsageKind } from '@fnloom/core';
 import type { Logger } from '@ayepi/log';
-import type { HubStore } from '../store/index.ts';
+import type { HubStore, Where } from '../store/index.ts';
 import { rows } from '../store/rows.ts';
 
 const DAY = 86_400_000;
@@ -54,29 +54,43 @@ export class ContextUsageCounter {
     }
   }
 
-  /** Some items' uses over the last `days`, each item once (none for an item never used). */
+  /** Some items' uses over the last `days`, each item once (none for an item never used): one read of their days' rows. */
   async of(names: readonly QualifiedName[], days: number): Promise<ContextUsage[]> {
     const since = spendDay(this.#deps.clock() - days * DAY);
-    const totals = new Map<string, ContextUsage>();
-    for (const name of new Set(names)) {
-      let sum: ContextUsage = none(name);
-      for await (const row of rows(this.#deps.store.table('contextUsageDaily'), { where: { item: name, day: { gte: since } } })) {
-        sum = add(sum, row);
+    const unique = [...new Set(names)];
+    const totals = new Map<string, ContextUsage>(unique.map((name) => [name, none(name)]));
+    for (let at = 0; at < unique.length; at += CHUNK) {
+      for await (const row of rows(this.#deps.store.table('contextUsageDaily'), { where: { item: { in: unique.slice(at, at + CHUNK) }, day: { gte: since } } })) {
+        totals.set(row.item, add(totals.get(row.item) ?? none(row.item), row));
       }
-      totals.set(name, sum);
     }
     return [...totals.values()];
   }
 
-  /** Every item used in a window, with its uses, by name (for cost per useful item and the contributor measures). */
-  async used(since: number): Promise<Map<string, ContextUsage>> {
+  /**
+   * Every item used in a window, with its uses, by name (for cost per useful item, health and the contributor
+   * measures), added up per item by the database; `items` narrows it (a scope's items, as a semi-join). No `lastAt`.
+   */
+  async used(since: number, items?: Where<ContextUsageDay>['item']): Promise<Map<string, ContextUsage>> {
+    const totals = await this.#deps.store.table('contextUsageDaily').totals({
+      where: { day: { gte: spendDay(since) }, ...(items === undefined ? {} : { item: items }) }, sum: USAGE_KINDS, by: 'item',
+    });
     const out = new Map<string, ContextUsage>();
-    for await (const row of rows(this.#deps.store.table('contextUsageDaily'), { where: { day: { gte: spendDay(since) } } })) {
-      out.set(row.item, add(out.get(row.item) ?? none(row.item), row));
+    for (const total of totals) {
+      const item = QualifiedName.safeParse(total.group);
+      if (!item.success) continue;
+      const sum = (kind: (typeof USAGE_KINDS)[number]): number => total.sums[kind] ?? 0;
+      out.set(item.data, { item: item.data, searched: sum('searched'), loaded: sum('loaded'), crawled: sum('crawled'), injected: sum('injected'), cited: sum('cited'), liked: sum('liked'), disliked: sum('disliked') });
     }
     return out;
   }
 }
+
+/** The counted kinds of use, as `contextUsageDaily` columns. */
+const USAGE_KINDS = ['searched', 'loaded', 'crawled', 'injected', 'cited', 'liked', 'disliked'] as const;
+
+/** How many names one `in` filter binds. */
+const CHUNK = 500;
 
 /** Two counts added. */
 function add(sum: ContextUsage, row: Omit<ContextUsageDay, 'day' | 'group'>): ContextUsage {

@@ -12,8 +12,9 @@
  * Changing one: raise its `rev`, so every hub runs it again. A test fingerprints each step's code
  * (`data-steps.lock.json`) and fails when the code changed and the rev didn't.
  *
- * The fn-names migration (`migrate-fn-names.ts`) runs at every start, as it always has: an older hub running on the same
- * data (an update rolled back, two versions side by side) may write the old names again after it ran.
+ * The fn-names migration (`migrate-fn-names.ts`) runs again whenever another version has started on the data since it
+ * last ran (`onVersionChange`): an older hub running on the same data (an update rolled back, two versions side by side)
+ * may write the old names again after it ran. Starts of the same version skip it.
  */
 import { createHash } from 'node:crypto';
 import type { Logger } from '@ayepi/log';
@@ -25,6 +26,8 @@ import { migrateWidgets, upgradedWidgetDecl } from '../tables/migrate.ts';
 import { HubMeta, type DataStep } from './hub-meta.ts';
 import type { HubStore } from './index.ts';
 import { migrateFnNames } from './migrate-fn-names.ts';
+import { rebuildGroupTree, syncGroupTree } from './context-tree.ts';
+import { fillChangeGroups, fillFeedbackItems, fillSyncSpend } from './column-fills.ts';
 
 /**
  * The headers of the hub's data steps, the one list (the release tooling snapshots it, `scripts/release/flags.ts`).
@@ -37,8 +40,16 @@ export const HUB_DATA_STEPS = {
   widgets: { id: 'tables.widgets-to-widgets-system', rev: 1, kind: 'data', since: '0.0.0' },
   /** Build 1's single-instance system rows onto instances; per-service api instances onto services. */
   legacyInstances: { id: 'link.legacy-instances', rev: 1, kind: 'data', since: '0.0.0' },
-  /** Stored tool calls and renamed fns under their one name: at every start (see above). */
-  fnNames: { id: 'store.fn-names', rev: 1, kind: 'data', since: '0.0.0', everyStart: true },
+  /** The context-group tree and grants (`context-tree.ts`), made from the groups stored before them; kept with every write after. */
+  contextGroupTree: { id: 'store.context-group-tree', rev: 1, kind: 'expand', since: '0.9.0' },
+  /** Changes stored before they kept their item's group (`column-fills.ts`), so Activity picks a scope's changes in SQL. */
+  changeGroups: { id: 'store.context-change-groups', rev: 1, kind: 'data', since: '0.9.0' },
+  /** Votes stored before their items had a row each, so Review and Activity pick a scope's votes in SQL. */
+  feedbackItems: { id: 'store.context-feedback-items', rev: 1, kind: 'data', since: '0.9.0' },
+  /** Syncs stored before they kept their spend as columns, so a source's budget is added up in SQL. */
+  syncSpend: { id: 'store.source-sync-spend', rev: 1, kind: 'data', since: '0.9.0' },
+  /** Stored tool calls and renamed fns under their one name: again after any other version started on the data (see above). */
+  fnNames: { id: 'store.fn-names', rev: 1, kind: 'data', since: '0.0.0', onVersionChange: true },
 } as const satisfies Record<string, DataStepHeader>;
 
 /** The code each recorded step runs, fingerprinted by the test that checks a changed step raised its rev. */
@@ -46,6 +57,10 @@ export const DATA_STEP_SOURCES: Readonly<Record<string, ReadonlyArray<(...args: 
   [HUB_DATA_STEPS.fnVersions.id]: [migrateOldVersions],
   [HUB_DATA_STEPS.widgets.id]: [migrateWidgets, upgradedWidgetDecl],
   [HUB_DATA_STEPS.legacyInstances.id]: [migrateLegacyInstances, migrateApiServices],
+  [HUB_DATA_STEPS.contextGroupTree.id]: [rebuildGroupTree, syncGroupTree],
+  [HUB_DATA_STEPS.changeGroups.id]: [fillChangeGroups],
+  [HUB_DATA_STEPS.feedbackItems.id]: [fillFeedbackItems],
+  [HUB_DATA_STEPS.syncSpend.id]: [fillSyncSpend],
 };
 
 /** A step's code fingerprint: its functions' text, whitespace collapsed (a reformat doesn't count, a change does). */
@@ -55,7 +70,8 @@ export function stepFingerprint(fns: ReadonlyArray<(...args: never[]) => unknown
 
 /** Every data step header the hub has. */
 export function hubDataStepHeaders(): DataStepHeader[] {
-  return [HUB_DATA_STEPS.fnVersions, HUB_DATA_STEPS.widgets, HUB_DATA_STEPS.fnNames, HUB_DATA_STEPS.legacyInstances];
+  return [HUB_DATA_STEPS.fnVersions, HUB_DATA_STEPS.widgets, HUB_DATA_STEPS.fnNames, HUB_DATA_STEPS.legacyInstances, HUB_DATA_STEPS.contextGroupTree, HUB_DATA_STEPS.changeGroups, HUB_DATA_STEPS.feedbackItems,
+    HUB_DATA_STEPS.syncSpend];
 }
 
 /** Run data steps against a store: recorded in its `_hub` when it keeps one, else all of them. */
@@ -73,7 +89,7 @@ export function dataStep(header: DataStepHeaderInput, run: () => Promise<number>
   return { header, run };
 }
 
-/** The fn-names migration as a data step, run at every start. */
+/** The fn-names migration as a data step, run again after any other version started. */
 export function fnNamesStep(store: HubStore, log: Logger): DataStep {
   return dataStep(HUB_DATA_STEPS.fnNames, async () => {
     const report = await migrateFnNames(store, log);

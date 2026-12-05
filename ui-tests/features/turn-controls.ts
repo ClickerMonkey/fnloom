@@ -43,27 +43,27 @@ export default feature({
     const { page } = ctx;
     const session = await newChat(ctx);
 
-    // Stop: its menu offers what the run allows; Cancel ends the run and the card says so
+    // Stop: its panel offers what the run allows (the verbs it can't do are disabled); Cancel ends the run and the card says so
     const first = await runCommand(page, 'sleep 20; echo never');
     const stop = await find(page, 'stop');
     await show(page, tid('stop'));
     await ctx.shot('running');
     await stop.click();
-    await page.waitForSelector('[role="menu"] [role="menuitem"]', { timeout: 5_000 });
-    const offered = await page.$$eval('[role="menu"] [role="menuitem"]', (items) => items.map((i) => i.textContent.trim()));
+    await page.waitForSelector('[data-testid="run-control"] [data-verb]:not([disabled])', { timeout: 5_000 });
+    const offered = await page.$$eval('[data-testid="run-control"] [data-verb]:not([disabled])', (items) => items.map((i) => i.textContent.trim()));
     check(offered.some((o) => o.startsWith('Cancel')), `Stop offers Cancel (saw ${offered.join(', ')})`);
     await settle(page, 300);
     await ctx.shot('stop-menu');
     if (offered.some((o) => o.startsWith('Pause'))) {
-      await page.click('[role="menu"] ::-p-text(Pause)');
+      await page.click('[data-testid="run-control"] [data-verb="pause"]');
       await find(page, 'resume', 15_000);
       await ctx.shot('paused');
       await page.click(tid('resume'));
       await find(page, 'stop', 15_000);
       await page.click(tid('stop'));
-      await page.waitForSelector('[role="menu"] [role="menuitem"]', { timeout: 5_000 });
+      await page.waitForSelector('[data-testid="run-control"] [data-verb]:not([disabled])', { timeout: 5_000 });
     }
-    await page.click('[role="menu"] ::-p-text(Cancel)');
+    await page.click('[data-testid="run-control"] [data-verb="cancel"]');
     await page.waitForSelector(`[data-testid="run-card"][data-run="${first}"][data-status="cancelled"]`, { timeout: 45_000 });
     await page.waitForFunction(() => document.querySelector('[data-testid="stop"]') === null, { timeout: 30_000 });
     await show(page, `[data-run="${first}"]`);

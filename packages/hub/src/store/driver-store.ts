@@ -2,9 +2,10 @@
  * The hub's store on any `StoreDriver` (`driver.ts`): the tables (`table.ts`), list and record queries (`lists.ts`,
  * `records.ts`) and migrations (`migrate.ts`) are Kysely over the driver's connection, with the dialect's own SQL from
  * `StoreSql`; the text and vector indexes and the ayepi ports are the driver's. `storeOn` is the `StoreFactory` of a
- * driver; call `migrate()` once on start before using the store.
+ * driver; call `migrate()` once on start before using the store. The extensions' own tables (`extension-tables.ts`,
+ * given in `StoreOptions.tables`) are migrated with the hub's and read through the same `DriverTable`.
  */
-import { type KeyOf, type RowOf, type TableName } from '@fnloom/core';
+import { type KeyOf, type Page, type RowOf, type TableName } from '@fnloom/core';
 import { type Logger, logger as defaultLogger } from '@ayepi/log';
 import { RowCodec } from './codec.ts';
 import { derivedOf } from './derived.ts';
@@ -13,10 +14,12 @@ import type { StoreConnection, StoreDriver, StoreSql } from './driver.ts';
 import { type StoreTuning, storeEnv } from './env.ts';
 import { StoreError } from './errors.ts';
 import { HybridSearch } from './hybrid.ts';
-import type { AyepiPorts, HubStore, StoreFactory, StoreOptions, HubTable, TextIndex, VectorIndex } from './index.ts';
+import type { AyepiPorts, HubStore, StoreFactory, StoreOptions, HubTable, ScalarPatch, Table, TableQuery, TextIndex, Totals, TotalsQuery, VectorIndex, Where } from './index.ts';
+import { EXTENSION_TABLE_PREFIX, type ExtensionTable, type ExtensionTableInfo } from './extension-tables.ts';
 import { type TableChange, ensureMeta, isChange, migrateTable } from './migrate.ts';
-import { TABLE_DEFS, TABLE_NAMES, tableIndexes, tableLayout } from './schema.ts';
+import { TABLE_DEFS, TABLE_NAMES, tableIndexes, tableJsonIndexes, tableLayout } from './schema.ts';
 import { DriverTable } from './table.ts';
+import { bumpAccessGeneration, rebuildGroupTree, syncGroupTree } from './context-tree.ts';
 import { SqlRecordQueries, type RecordQueries } from './records.ts';
 import { SqlListQueries, type ListQueries } from './lists.ts';
 import { createAuxTable } from './auxTables.ts';
@@ -69,11 +72,76 @@ interface Shared {
   readonly sql: StoreSql;
   readonly tuning: StoreTuning;
   readonly log: Logger;
+  /** The extensions' own tables, by their name in the database. */
+  readonly tables: ReadonlyMap<string, ExtensionTableInfo>;
+}
+
+/** The extensions' tables by name, each once (two declarations of one name are refused). */
+function declaredTables(tables: readonly ExtensionTableInfo[]): ReadonlyMap<string, ExtensionTableInfo> {
+  const byName = new Map<string, ExtensionTableInfo>();
+  for (const table of tables) {
+    if (!table.name.startsWith(EXTENSION_TABLE_PREFIX)) throw new StoreError('migration', `an extension table's name starts with ${EXTENSION_TABLE_PREFIX}, not ${table.name}`);
+    if (byName.has(table.name)) throw new StoreError('migration', `the extension table ${table.name} is declared twice`);
+    byName.set(table.name, table);
+  }
+  return byName;
 }
 
 /** The codec of a table, typed by its row schema. */
 function codecOf<K extends TableName>(name: K): RowCodec<RowOf<K>, KeyOf<K>> {
   return new RowCodec(name, TABLE_DEFS[name], tableLayout(name), derivedOf(name));
+}
+
+/**
+ * What a write of a table keeps up to date in other tables, in the write's transaction: given the stored keys written
+ * or removed, or `all` when a bulk removal doesn't say which.
+ */
+type WriteHook = (store: HubStore, keys: readonly string[] | 'all') => Promise<unknown>;
+
+/** The tables whose writes keep others up to date: a group's tree and grants (`context-tree.ts`). */
+const WRITE_HOOKS: { readonly [K in TableName]?: WriteHook } = {
+  contextGroups: (store, keys) => (keys === 'all' ? rebuildGroupTree(store) : syncGroupTree(store, keys)),
+  // who sees what may have changed: a person's kept scope is read again (`AccessService.scope`)
+  memberships: (store) => bumpAccessGeneration(store),
+  access: (store) => bumpAccessGeneration(store),
+};
+
+/** A table whose writes run a hook in the same transaction; reads go straight to the table. */
+class HookedTable<Row, Key> implements Table<Row, Key> {
+  readonly #scope: Scope;
+  readonly #codec: RowCodec<Row, Key>;
+  readonly #sql: StoreSql;
+  readonly #hook: (scope: Scope, keys: readonly string[] | 'all') => Promise<unknown>;
+  readonly #table: DriverTable<Row, Key>;
+
+  constructor(scope: Scope, codec: RowCodec<Row, Key>, dialect: StoreSql, hook: (scope: Scope, keys: readonly string[] | 'all') => Promise<unknown>) {
+    this.#scope = scope;
+    this.#codec = codec;
+    this.#sql = dialect;
+    this.#hook = hook;
+    this.#table = new DriverTable(scope, codec, dialect);
+  }
+
+  get(key: Key): Promise<Row | undefined> { return this.#table.get(key); }
+  find(query: TableQuery<Row>): Promise<Page<Row>> { return this.#table.find(query); }
+  count(where?: Where<Row>): Promise<number> { return this.#table.count(where); }
+  totals(query: TotalsQuery<Row>): Promise<Totals[]> { return this.#table.totals(query); }
+
+  #write<T>(keys: readonly string[] | 'all', write: (table: DriverTable<Row, Key>) => Promise<T>): Promise<T> {
+    return this.#scope.atomic(async (scope) => {
+      const result = await write(new DriverTable(scope, this.#codec, this.#sql));
+      await this.#hook(scope, keys);
+      return result;
+    });
+  }
+
+  insert(row: Row): Promise<Row> { return this.#write([this.#codec.encode(row).key], (t) => t.insert(row)); }
+  put(row: Row): Promise<Row> { return this.#write([this.#codec.encode(row).key], (t) => t.put(row)); }
+  putAll(rows: readonly Row[]): Promise<void> { return this.#write(rows.map((row) => this.#codec.encode(row).key), (t) => t.putAll(rows)); }
+  update(key: Key, patch: Partial<Row>): Promise<Row> { return this.#write([this.#codec.storedKey(key)], (t) => t.update(key, patch)); }
+  remove(key: Key): Promise<boolean> { return this.#write([this.#codec.storedKey(key)], (t) => t.remove(key)); }
+  removeWhere(where: Where<Row>, options?: { readonly limit?: number }): Promise<number> { return this.#write('all', (t) => t.removeWhere(where, options)); }
+  updateWhere(where: Where<Row>, set: ScalarPatch<Row>): Promise<number> { return this.#write('all', (t) => t.updateWhere(where, set)); }
 }
 
 /** The hub's store on a driver's connection, in a scope: the whole store, or one transaction (see `tx`). */
@@ -102,9 +170,9 @@ export class DriverStore implements HubStore {
   }
 
   /** The store on an open connection. Tables are made by `migrate()`. */
-  static on(connection: StoreConnection, sql: StoreSql, options: Pick<StoreOptions, 'log' | 'tuning'> = {}): DriverStore {
+  static on(connection: StoreConnection, sql: StoreSql, options: Pick<StoreOptions, 'log' | 'tuning' | 'tables'> = {}): DriverStore {
     const tuning: StoreTuning = { ...storeEnv.parse(), ...options.tuning };
-    return new DriverStore({ connection, sql, tuning, log: options.log ?? defaultLogger }, connection.root);
+    return new DriverStore({ connection, sql, tuning, log: options.log ?? defaultLogger, tables: declaredTables(options.tables ?? []) }, connection.root);
   }
 
   /** Whether this is a transaction's store. */
@@ -113,7 +181,16 @@ export class DriverStore implements HubStore {
   }
 
   table<K extends TableName>(name: K): HubTable<K> {
-    return new DriverTable(this.#scope, codecOf(name), this.#shared.sql);
+    const hook = WRITE_HOOKS[name];
+    if (hook === undefined) return new DriverTable(this.#scope, codecOf(name), this.#shared.sql);
+    return new HookedTable(this.#scope, codecOf(name), this.#shared.sql, (scope, keys) => hook(new DriverStore(this.#shared, scope), keys));
+  }
+
+  extensionTable<Row, Key>(table: ExtensionTable<Row, Key>): Table<Row, Key> {
+    if (this.#shared.tables.get(table.name) === undefined) {
+      throw new StoreError('bad-query', `the extension table ${table.name} isn't declared: list it in ${table.extension}'s \`tables\` so the store makes it`);
+    }
+    return new DriverTable(this.#scope, new RowCodec(table.name, table.def, table.layout), this.#shared.sql);
   }
 
   async tx<T>(fn: (store: HubStore) => Promise<T>): Promise<T> {
@@ -121,22 +198,26 @@ export class DriverStore implements HubStore {
   }
 
   async migrate(): Promise<void> {
-    const { log, sql, connection } = this.#shared;
+    const { log, sql, connection, tables } = this.#shared;
     const { changes, indexes } = await this.#scope.atomic(async (scope) => {
       await ensureMeta(scope.db, sql);
       const changes: TableChange[] = [];
       for (const name of TABLE_NAMES) {
-        changes.push(await migrateTable(scope.db, { name, layout: tableLayout(name), indexes: tableIndexes(name) }, sql));
+        changes.push(await migrateTable(scope.db, { name, layout: tableLayout(name), indexes: tableIndexes(name), jsonIndexes: tableJsonIndexes(name) }, sql));
+      }
+      for (const table of tables.values()) {
+        changes.push(await migrateTable(scope.db, { name: table.name, layout: table.layout, indexes: table.indexes, jsonIndexes: table.jsonIndexes, byKey: true }, sql));
       }
       return { changes: changes.filter(isChange), indexes: await connection.migrateIndexes(scope) };
     });
+    await connection.optimize?.();
     for (const change of changes) {
       log.info('store.table.migrated', {
         table: change.table, created: change.created, rebuilt: change.rebuilt, added: change.added, retired: change.retired,
         indexesCreated: change.indexesCreated, indexesDropped: change.indexesDropped,
       });
     }
-    log.info('store.migrated', { tables: TABLE_NAMES.length, changed: changes.length, embedders: indexes.embedders, rebuiltVectors: indexes.rebuiltVectors });
+    log.info('store.migrated', { tables: TABLE_NAMES.length, extensionTables: tables.size, changed: changes.length, embedders: indexes.embedders, rebuiltVectors: indexes.rebuiltVectors });
   }
 
   /** Copy the whole database to a file while it runs, when the driver can (SQLite's `VACUUM INTO`); false when it can't. */

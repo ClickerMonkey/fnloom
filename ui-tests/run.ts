@@ -86,7 +86,11 @@ async function runOne(feature: Feature, viewport: ViewportName, context: Browser
 
 const settings = uiEnv.parse();
 const only = new Set(settings.FNLOOM_UI_ONLY.split(',').map((s) => s.trim()).filter((s) => s !== ''));
-const chosen = FEATURES.filter((f) => only.size === 0 || only.has(f.id));
+const picked = FEATURES.filter((f) => only.size === 0 || only.has(f.id));
+// against the mock hub, the features that need a live system it has no stand-in for are left out, each said why
+const skipped = settings.FNLOOM_UI_MOCK ? picked.filter((f) => f.realHubOnly !== undefined) : [];
+for (const f of skipped) { console.info(`skip   ${f.id.padEnd(36)} ${f.realHubOnly ?? ''}`); }
+const chosen = picked.filter((f) => !skipped.includes(f));
 const screens = new Set(settings.FNLOOM_UI_VIEWPORTS.split(',').map((s) => s.trim()).filter((s) => s !== ''));
 const base = settings.FNLOOM_UI_URL;
 
@@ -119,5 +123,5 @@ try {
 
 writeFileSync(join(SHOTS, 'report.json'), JSON.stringify(results, null, 2));
 const failed = results.filter((r) => r.error !== undefined || r.problems.length > 0);
-console.info('ui.done', { features: chosen.length, runs: results.length, failed: failed.length, report: join(SHOTS, 'report.json') });
+console.info('ui.done', { features: chosen.length, skipped: skipped.map((f) => f.id), runs: results.length, failed: failed.length, report: join(SHOTS, 'report.json') });
 process.exitCode = failed.length > 0 ? 1 : 0;

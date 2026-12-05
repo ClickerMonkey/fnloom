@@ -9,9 +9,8 @@
  */
 import type { Logger } from '@ayepi/log';
 import { AgentTargetDecl, InjectDecl, type ContextRecord } from '@fnloom/core';
-import type { HubStore } from './index.ts';
+import type { HubStore, ListColumn } from './index.ts';
 import type { FnNameMigrationStep } from './migrate-fn-names.ts';
-import { rows } from './rows.ts';
 
 /** Whether a record was made by the hub (a memory, or context made from a resource), not declared by a system. */
 const hubMade = (record: ContextRecord): boolean => record.origin?.type === 'memory' || record.origin?.type === 'resource';
@@ -29,12 +28,24 @@ export function alwaysForToInject(record: ContextRecord): ContextRecord | undefi
   return { ...record, decl: { ...decl, ...(inject === undefined ? {} : { inject }) } };
 }
 
-/** Move every stored `alwaysFor` (see the module). Returns how many records changed. */
+/** The legacy field as a list field, read in the database from inside the declaration. */
+const ALWAYS_FOR_COLUMNS: Readonly<Record<string, ListColumn>> = { alwaysFor: { column: 'decl', path: '$.alwaysFor' } };
+/** How many rows one read takes. */
+const ALWAYS_FOR_PAGE = 500;
+
+/**
+ * Move every stored `alwaysFor` (see the module). Returns how many records changed. It runs at every start, so the
+ * database finds the rows that still have the field: the others are never read.
+ */
 export async function migrateAlwaysFor(store: HubStore, log: Logger): Promise<number> {
   const changed: ContextRecord[] = [];
-  for await (const record of rows(store.table('context'))) {
-    const next = alwaysForToInject(record);
-    if (next !== undefined) { changed.push(next); }
+  for (let offset = 0; ; offset += ALWAYS_FOR_PAGE) {
+    const { items } = await store.lists.find({ table: 'context', fields: ALWAYS_FOR_COLUMNS, filters: [{ field: 'alwaysFor', op: 'notEmpty' }], sort: [], offset, limit: ALWAYS_FOR_PAGE, count: false });
+    for (const record of items) {
+      const next = alwaysForToInject(record);
+      if (next !== undefined) { changed.push(next); }
+    }
+    if (items.length < ALWAYS_FOR_PAGE) break;
   }
   if (changed.length === 0) { return 0; }
   await store.tx(async (tx) => { for (const record of changed) { await tx.table('context').put(record); } });

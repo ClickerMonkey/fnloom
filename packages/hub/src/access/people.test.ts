@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ActorId, CapabilitySet, HUB_OWNER_OPTION, IDS, personalCapabilities, type CapabilityName } from '@fnloom/core';
-import { RecordingBus, testStore } from '../testing.ts';
+import { ReadCountingStore, RecordingBus, testStore } from '../testing.ts';
 import { hubOwner, PeopleRules } from './people.ts';
 
 const ADA = ActorId.parse('act_ada');
@@ -99,6 +99,21 @@ describe('a hub for one person', () => {
     expect(bus.of('access.ended')).toEqual([{ user: BO, session: 'aus_bo' }]);
     await expect(store.table('authSessions').get(IDS.authSession.parse('aus_bo'))).resolves.toBeUndefined();
     await expect(store.table('authSessions').get(IDS.authSession.parse('aus_ada'))).resolves.toBeDefined();
+  });
+
+  it('never reads the owner\'s own sign-ins to end the others\' (the user index, before and after the owner)', async () => {
+    const base = await people();
+    const at = (n: number) => ({ version: 1, refreshHash: 'h', device: 'd', createdAt: n, lastSeenAt: n });
+    await base.table('authSessions').putAll(Array.from({ length: 1_200 }, (_, i) => ({ id: IDS.authSession.parse(`aus_ada${String(i)}`), user: ADA, ...at(i) })));
+    // people before and after the owner by id, more than a page of them
+    const kept = [ActorId.parse('act_aaa'), BO];
+    await base.table('authSessions').putAll(Array.from({ length: 700 }, (_, i) => ({ id: IDS.authSession.parse(`aus_k${String(i)}`), user: kept[i % 2] ?? BO, ...at(i) })));
+    const store = new ReadCountingStore(base);
+    const bus = new RecordingBus();
+    await expect(new PeopleRules({ store, capabilities: personalCapabilities() }).endKeptSessions(bus)).resolves.toBe(700);
+    expect(bus.of('access.ended')).toHaveLength(700);
+    expect(store.read('authSessions')).toBe(700);
+    await expect(base.table('authSessions').count()).resolves.toBe(1_200);
   });
 
   it('shows only the owner of the people, no groups, and every other actor, in what anyone reads', async () => {

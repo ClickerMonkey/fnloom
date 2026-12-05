@@ -3,6 +3,7 @@
  * (`?role=dictate`), switching dictation to a model and seeing the composer's mic follow, then back to the browser,
  * and each model's limits. The hub's own roles are put back as they were.
  */
+import { MODEL_ROLES } from '@fnloom/core';
 import { BUILD_2_VIEWPORTS, check, feature, find, inEachScheme, open, openSession, settle, tid } from '../kit.ts';
 
 export default feature({
@@ -13,7 +14,7 @@ export default feature({
     try {
       await inEachScheme(ctx, async (shot) => {
         await open(ctx, '/admin/models/roles', tid('roles'));
-        check(await page.$$eval(`${tid('roles')} [data-role]`, (rows) => rows.length) === 6, 'the roles tab lists every role');
+        check(await page.$$eval(`${tid('roles')} [data-role]`, (rows) => rows.length) === MODEL_ROLES.length, 'the roles tab lists every role');
         await shot('roles');
         // the decision model for suggestions (build 3): its setting and a try-out
         await open(ctx, '/admin/models/roles?decision=1', tid('decision-form'));

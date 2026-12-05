@@ -15,6 +15,10 @@ export type { FileRoute } from './api/serve.ts';
 export type { HubServices, ModuleBuild, ModuleContext } from './boot/index.ts';
 export type { HubSettings } from './boot/env.ts';
 export type { HubStore } from './store/index.ts';
+// an extension's own tables (`HubExtension.tables`), read and written as `Table`s (`store.extensionTable`)
+export { extensionTable, EXTENSION_TABLE_PREFIX } from './store/extension-tables.ts';
+export type { ExtensionTable, ExtensionTableInfo, ExtensionTableSpec, KeyField, KeyOfFields } from './store/extension-tables.ts';
+export type { JsonIndex, Order, Table, TableQuery, Totals, TotalsQuery, Where } from './store/index.ts';
 export type { FullHandlers } from './api/web/access.ts';
 export type { ModelCallHook, ModelCallView, ModelCallEnd, ModelCallVerdict } from './execution/model-hooks.ts';
 export type { DefaultChoice, ModelDefault, ModelDefaultAsk, ModelPin } from './execution/model-defaults.ts';
@@ -48,6 +52,7 @@ export { HUB_GROUP_NAMES } from './boot/hub-groups.ts';
 // writing a store driver (`HubExtension.storeDrivers`, docs/extending.md): the seam's types, and the store's helpers a
 // driver shares with SQLite's so both index and search alike
 export type { ColumnType, FilterCell, StoreConnection, StoreSql } from './store/driver.ts';
+export { JSON_PATH } from './store/schema.ts';
 export type { Cell, Db, Scope, StoredDb, StoredRow } from './store/db.ts';
 export type {
   AyepiPorts, HubKeyValue, HubPubSub, HubQueue, HubRateStore, IndexedItem, IndexWhere, StoreOptions, TextIndex, TextQuery, VectorIndex,

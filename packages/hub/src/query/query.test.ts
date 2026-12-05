@@ -10,6 +10,7 @@ import { evaluate, passes } from './evaluate.ts';
 import { HubQuery } from './service.ts';
 import { listSources } from './sources.ts';
 import { openScope } from '../access/index.ts';
+import { StoreAccessService } from '../access/service.ts';
 import { NO_FN_SEARCH, contextItem, wordsFnSearch, wordsIndex } from '../index/testing.ts';
 
 const stops: Array<() => Promise<void>> = [];
@@ -161,7 +162,9 @@ describe('the lists', () => {
     const counting = new ReadCountingStore(w.store);
     const counted = new HubQuery(listSources({ ...w, store: counting, access: w.deps.access, fns: NO_FN_SEARCH }, queryEnv.parse()));
     expect((await counted.page('llmCalls', {}, admin)).items.map((c) => c.id)).toEqual(['llm_1']);
-    expect(counting.finds.filter((f) => f.table === 'llmInteractions').map((f) => f.unread)).toEqual([['request', 'response']]);
+    const llmReads = counting.finds.filter((f) => f.table === 'llmInteractions');
+    expect(llmReads.length).toBeGreaterThan(0);
+    expect(llmReads.every((f) => f.unread.join() === 'request,response')).toBe(true);
     for (const list of ['resources', 'fns', 'runs', 'modelCalls', 'llmCalls', 'sessions', 'contexts', 'notifications', 'systems', 'types'] as const) {
       const all = (await lists.page(list, {}, admin)).items.length;
       for (const [field, decl] of Object.entries<FieldDecl>(LIST_FIELDS[list].fields)) {
@@ -224,5 +227,40 @@ describe('the lists', () => {
     expect(await systems({ filters: [{ field: 'instances', op: 'gt', value: 0 }] })).toEqual(['fs']);
     expect(await systems({ filters: [{ field: 'version', op: 'is', value: '1.0.0' }, { field: 'fns', op: 'gte', value: 0 }, { field: 'name', op: 'contains', value: 'w' }] })).toEqual(['web']);
     await expect(withSystems.page('systems', {}, member)).rejects.toSatisfy((e) => e instanceof ApiError && e.status === 403);
+  });
+});
+
+describe('lists a member sees little of', () => {
+  it('fills a member\'s page of resources and types with what they may see, however many rows kept from them come first', async () => {
+    const store = await testStore();
+    const ada = IDS.actor.parse('act_ada');
+    for (const id of [ada, member.id]) {
+      await store.table('actors').insert({ id, kind: 'user', name: id, email: `${id}@x`, role: id === ada ? 'admin' : 'member', about: '', createdAt: 0, disabled: false });
+    }
+    const access = new StoreAccessService({
+      store, bus: new RecordingBus(), clock: () => 5, catalog: new FixtureCatalog(), hubActor: IDS.actor.parse('act_hub'), gate: () => Promise.resolve({ fn: () => undefined }),
+      systemOf: (uri) => (uri.startsWith('file://') ? 'fs' : undefined),
+    });
+    // a root kept from the member, holding the 60 newest resources; 3 older ones elsewhere
+    await store.table('access').put({ key: 'root:file:///private', target: { kind: 'root', uri: 'file:///private' }, sharing: { owner: ada, visibility: 'private', with: [] }, scoped: true, setBy: ada, updatedAt: 0 });
+    for (let i = 0; i < 63; i++) {
+      const uri = ResourceUri.parse(i < 3 ? `file:///open/f${i}.md` : `file:///private/f${i}.md`);
+      await store.table('resources').insert({ uri, system: SystemName.parse('fs'), stat: { uri, name: `f${i}.md`, type: 'file', version: 'v1' }, links: [], seenAt: i });
+    }
+    // 60 types for an audience without the member, 2 for everyone
+    for (let i = 0; i < 62; i++) {
+      await store.table('types').insert(TypeRecord.parse({
+        name: QualifiedName.parse(`db/T${String(i).padStart(2, '0')}`), system: SystemName.parse('db'), description: 'A table.', def: { name: 'text' }, display: { label: `T${i}` }, references: [], updatedAt: i,
+        audience: i >= 60 ? { visibility: 'public', with: [] } : { owner: ada, visibility: 'private', with: [] },
+      }));
+    }
+    // the scan bound well below the rows kept from them
+    const lists = new HubQuery(listSources({ store, catalog: new FixtureCatalog(), access, fns: NO_FN_SEARCH }, { ...queryEnv.parse(), FNLOOM_QUERY_SCAN: 20 }));
+    const resources = await lists.page('resources', { limit: 10 }, member);
+    expect(resources.items.map((r) => r.uri)).toEqual(['file:///open/f2.md', 'file:///open/f1.md', 'file:///open/f0.md']);
+    expect(resources).toMatchObject({ total: 3 });
+    expect((await lists.page('types', { limit: 10 }, member)).items.map((t) => t.name)).toEqual(['db/T60', 'db/T61']);
+    // an admin sees them all, counted up to the bound
+    expect(await lists.page('resources', { limit: 10 }, { id: ada, role: 'admin' })).toMatchObject({ total: 20, partial: true });
   });
 });

@@ -118,6 +118,11 @@ export const Session = z.object({
   /** This chat's own compaction settings (each left out comes from the person, the admin, then the hub). */
   compactionSettings: CompactionSettings.optional(),
   /**
+   * How far the hub index holds this compacted chat's exchanges (`hub/chat_search`): the person's message that starts
+   * the newest exchange indexed, and when it was written. The next pass reads the chat from there on, not from its start.
+   */
+  messagesIndexed: z.object({ message: MessageId, at: Timestamp }).optional(),
+  /**
    * "Only answer when someone addresses it" (its owner's switch, off unless set): the agent answers only a message that
    * replies to one of its messages, is sent with Reply all, or names it with `@` (`addressesAgent`).
    */

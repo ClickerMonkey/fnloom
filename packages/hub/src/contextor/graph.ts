@@ -25,7 +25,7 @@ export async function writeDerivedLinks(store: HubStore, record: Pick<ContextRec
 /** Remove every edge out of an item that is gone (the catalog calls this when it removes context). */
 export async function removeLinksFrom(store: HubStore, from: QualifiedName): Promise<void> {
   const table = store.table('contextLinks');
-  for (const edge of await allRows(table, { where: { from } })) await table.remove({ from: edge.from, toKey: edge.toKey, relation: edge.relation });
+  await table.removeWhere({ from });
 }
 
 /** What the graph needs. */
@@ -83,7 +83,7 @@ export class StoreContextGraph implements ContextGraph {
     const at = this.#deps.clock();
     await this.#deps.store.tx(async (tx) => {
       const table = tx.table('contextLinks');
-      for (const edge of await allRows(table, { where: { from, source: 'resource' } })) await table.remove({ from, toKey: edge.toKey, relation: edge.relation });
+      await table.removeWhere({ from, source: 'resource' });
       for (const edge of links) await table.put(link(from, edge.to, edge.relation, edge.weight, 'resource', at));
     });
   }

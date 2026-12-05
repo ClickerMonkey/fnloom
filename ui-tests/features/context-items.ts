@@ -30,8 +30,9 @@ export default feature({
         await shot('list');
 
         await open(ctx, '/context?q=origin:memory', tid('context-row'));
-        const origins = await page.$$eval(tid('context-row'), (rows) => rows.map((row) => row.getAttribute('data-context') ?? ''));
-        check(origins.length > 0 && origins.every((name) => name.startsWith('memory/')), `the memory filter shows only memories (got ${origins.join(', ')})`);
+        // a memory is named by where it was kept (memory/…, or a group's folder), so its row's origin mark says what it is
+        const origins = await page.$$eval(tid('context-row'), (rows) => rows.map((row) => `${row.getAttribute('data-context') ?? ''} (${row.querySelector('[data-origin]')?.getAttribute('data-origin') ?? 'none'})`));
+        check(origins.length > 0 && origins.every((row) => row.endsWith('(memory)')), `the memory filter shows only memories (got ${origins.join(', ')})`);
         await shot('memories');
 
         await open(ctx, pathOf(made.name), tid('context-item'));
@@ -57,7 +58,9 @@ export default feature({
       await ctx.shot('add-link');
       await page.click(tid('link-save'));
       await page.waitForFunction((n: number) => document.querySelectorAll('[data-testid="links-out"] [data-testid="context-link"]').length > n, { timeout: 15_000 }, before);
-      check(!new URL(page.url()).searchParams.has('link'), 'saving closes the dialog (and its URL key)');
+      // the new link can show a moment before the dialog's close reaches the URL
+      const closed = await page.waitForFunction(() => !new URL(location.href).searchParams.has('link'), { timeout: 5_000 }).then(() => true, () => false);
+      check(closed, 'saving closes the dialog (and its URL key)');
       await settle(page);
       await ctx.shot('linked');
 

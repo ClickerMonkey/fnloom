@@ -28,13 +28,16 @@ import type { NotificationInput } from '../chat/index.ts';
 import type { EventBus } from '../bus.ts';
 import type { HubStore } from '../store/index.ts';
 import type { PeopleRules } from '../access/people.ts';
-import { allRows } from '../store/rows.ts';
+import { activeAdmins } from '../api/events.ts';
+import { allRows, rows } from '../store/rows.ts';
 import type { VaultEnv } from './env.ts';
 import type { VaultGuard } from './guard.ts';
 import { VaultRefused, type VaultAsker, type VaultDeclarer, type VaultFn, type VaultRead, type VaultService } from './index.ts';
 
 /** One day. */
 const DAY = 86_400_000;
+/** How many old audit rows one delete of the sweep takes at most. */
+const SWEEP_STEP = 10_000;
 /** The text type a need without one has. */
 const TEXT: GinTypeDef = { name: 'text' };
 /** Nobody beyond the owner (and admins). */
@@ -129,7 +132,8 @@ export class StoreVaultService implements VaultService {
       if (done.resealed > 0 || done.unopened > 0) log.info('vault.keys.resealed', { resealed: done.resealed, unopened: done.unopened });
     }
     let held = 0;
-    for (const value of await allRows(store.table('vaultValues'))) {
+    // every sealed value is held by the guard, by design; read page by page so the rows themselves aren't all held too
+    for await (const value of rows(store.table('vaultValues'))) {
       if (value.sealed === undefined) continue;
       const plain = await this.#open(value);
       if (plain === undefined) { log.warn('vault.value.unopened', { entry: value.entry, scope: value.scope }); continue; }
@@ -436,8 +440,7 @@ export class StoreVaultService implements VaultService {
   }
 
   async #admins(): Promise<ActorId[]> {
-    const actors = await allRows(this.#deps.store.table('actors'), { where: { kind: 'user', disabled: false } });
-    return actors.filter((actor) => actor.kind === 'user' && actor.role === 'admin').map((actor) => actor.id);
+    return activeAdmins(this.#deps.store);
   }
 
   async #tell(input: { user: ActorId; title: string; body: string; link: NotificationLink; key: string; tone?: 'ok' | 'failed' | 'info' }): Promise<void> {
@@ -743,13 +746,14 @@ export class StoreVaultService implements VaultService {
   async sweep(): Promise<void> {
     const { store, clock, settings, log } = this.#deps;
     const before = clock() - settings.FNLOOM_VAULT_AUDIT_DAYS * DAY;
+    // old audit rows go in bounded deletes, none of them read, so a first sweep of a long-kept log doesn't hold the store
     let dropped = 0;
-    for (const row of await allRows(store.table('vaultUses'), { where: { at: { lt: before } } })) {
-      await store.table('vaultUses').remove(row.id);
-      dropped++;
+    for (let step = SWEEP_STEP; step === SWEEP_STEP;) {
+      step = await store.table('vaultUses').removeWhere({ at: { lt: before } }, { limit: SWEEP_STEP });
+      dropped += step;
     }
     if (dropped > 0) log.info('vault.audit.swept', { dropped });
-    for (const entry of await allRows(store.table('vaultEntries'))) {
+    for await (const entry of rows(store.table('vaultEntries'), { where: { rotateEvery: { exists: true } } })) {
       if (entry.rotateEvery === undefined) continue;
       const due = (await this.#values(entry.name)).filter((value) => value.setAt + (entry.rotateEvery ?? 0) * DAY < clock());
       if (due.length === 0) continue;

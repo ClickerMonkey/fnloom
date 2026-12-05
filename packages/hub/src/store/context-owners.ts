@@ -17,11 +17,25 @@
  */
 import type { Logger } from '@ayepi/log';
 import {
-  contextHomeGroup, defaultGroup, mintId, personOfGroup, secureRandom, type AccessRecord, type ActorId, type ContextGroupId, type ContextGroupRecord, type ContextRecord, type ShareRule,
+  contextHomeGroup, defaultGroup, mintId, personOfGroup, secureRandom, type AccessRecord, type ActorId, type ContextGroupId, type ContextGroupRecord, type ContextRecord, type Filter, type RowOf, type ShareRule,
 } from '@fnloom/core';
-import type { HubStore } from './index.ts';
+import type { HubStore, ListColumn } from './index.ts';
 import type { FnNameMigrationStep } from './migrate-fn-names.ts';
 import { allRows, firstRow, rows } from './rows.ts';
+
+/** The access rule fields the step filters on: the kind of thing a rule is about. */
+const ACCESS_COLUMNS: Readonly<Record<string, ListColumn>> = { kind: { column: 'target', path: '$.kind' } };
+/** How many rows one read takes. */
+const READ_PAGE = 500;
+
+/** Every row of a table these filters match, found by the database a page at a time. */
+async function* listed<K extends 'access'>(store: HubStore, table: K, fields: Readonly<Record<string, ListColumn>>, filters: readonly Filter[]): AsyncGenerator<RowOf<K>> {
+  for (let offset = 0; ; offset += READ_PAGE) {
+    const { items } = await store.lists.find({ table, fields, filters, sort: [], offset, limit: READ_PAGE, count: false });
+    yield* items;
+    if (items.length < READ_PAGE) return;
+  }
+}
 
 /** The hub's own actor, or undefined on a store that has none yet (nothing to migrate). */
 async function hubActorOf(store: HubStore): Promise<ActorId | undefined> {
@@ -62,8 +76,15 @@ export async function migrateContextOwners(store: HubStore, log: Logger, options
   };
 
   // 1. owners and groups
+  // only the items still missing an owner or a group are read (the step runs at every start)
   const changed: ContextRecord[] = [];
-  for await (const record of rows(store.table('context'))) {
+  const unplaced = async function* (): AsyncGenerator<ContextRecord> {
+    const seen = new Set<string>();
+    for (const where of [{ owner: { exists: false } }, { group: { exists: false } }] as const) {
+      for await (const record of rows(store.table('context'), { where })) if (!seen.has(record.name)) { seen.add(record.name); yield record; }
+    }
+  };
+  for await (const record of unplaced()) {
     const owner = record.owner ?? (record.origin?.type === 'memory' ? record.origin.author : record.origin === undefined && record.system !== 'hub' ? installers.get(record.system) ?? hub : record.createdBy ?? hub);
     const group = contextHomeGroup(record);
     await ensure(group);
@@ -75,7 +96,9 @@ export async function migrateContextOwners(store: HubStore, log: Logger, options
 
   // 2. per-item visibility becomes sub-groups
   const subGroups = new Map<string, ContextGroupId>();
-  const access = (await allRows(store.table('access'))).filter((row): row is AccessRecord & { target: { kind: 'context' } } => row.target.kind === 'context');
+  // read whole before any goes (each is removed below), and only the rules about context items
+  const access: Array<AccessRecord & { target: { kind: 'context' } }> = [];
+  for await (const row of listed(store, 'access', ACCESS_COLUMNS, [{ field: 'kind', op: 'is', value: 'context' }])) if (row.target.kind === 'context') access.push({ ...row, target: row.target });
   let folded = 0;
   for (const row of access) {
     const record = await store.table('context').get(row.target.context);
@@ -135,7 +158,7 @@ export async function migrateContextOwners(store: HubStore, log: Logger, options
     for (const change of history) {
       number += 1;
       await store.table('contextChanges').put({
-        id: mintId('contextChange'), name: record.name, action: 'status', by: change.by, number, at: change.at,
+        id: mintId('contextChange'), name: record.name, action: 'status', by: change.by, number, at: change.at, group: contextHomeGroup(record),
         ...(change.reason === undefined ? {} : { reason: change.reason }),
       });
       written += 1;

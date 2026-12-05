@@ -1,6 +1,6 @@
 /**
  * A system's review, rendered (build 7): an installed system's fns with their switches and one opened (instructions,
- * signature, facts, examples, test call), its install checks, and a live system's pending changes with one diff open,
+ * signature, facts, examples, test call), its install checks, and a live system's pending changes with one raw diff open,
  * then the refusals the hub logged. The systems list marks the installed system. Against the mock hub (`notes` is
  * installed, `fs` has changes waiting), or a real stack with the same.
  */
@@ -29,7 +29,10 @@ export default feature({
 
     await open(ctx, '/admin/systems/fs/review/pending', tid('review-changes'));
     check(await page.$(tid('approve-review')) !== null && await page.$(tid('reject-review')) !== null, 'pending changes can be approved or rejected');
-    await page.click(tid('review-change'));
+    // a change shows what it changes in words; its raw diff is one toggle away (a change with no other view shows it at once)
+    await find(page, 'review-change');
+    const raw = await page.$(`${tid('review-change')} ${tid('toggle-raw-diff')}`);
+    if (raw !== null) { await raw.click(); }
     await find(page, 'review-diff');
     await settle(page);
     await ctx.shot('pending');

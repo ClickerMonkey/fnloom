@@ -7,12 +7,12 @@
 import { reject } from '@ayepi/core';
 import { plugin } from '@ayepi/plugin';
 import { runsSlice, compact, RunSummary, type LlmInteraction, type Run, type RunId, type SessionId, type TreeNode, type Turn, type TurnId } from '@fnloom/core';
-import type { HubStore } from '../../store/index.ts';
+import { selectOf, type HubStore } from '../../store/index.ts';
 import { subagentTurns } from '../../chat/subagents.ts';
 import type { HubServices } from '../../boot/index.ts';
 import { personOperations } from '../person-ops.ts';
 import { visibleRun, visibleSession, visibleTurn, type FullHandlers } from './access.ts';
-import { allRows } from '../../store/rows.ts';
+import { allRows, someRows } from '../../store/rows.ts';
 import type { authPlugin } from './auth.ts';
 import type { HubReads } from '../reads.ts';
 
@@ -37,15 +37,40 @@ export function buildTree(turn: Pick<Turn, 'root'>, runs: readonly Run[], calls:
 /**
  * A turn's runs and LLM calls for its tree, with its subagents' (`hub/subagent`): a subagent answers in a turn of its
  * own, but its agent run is a child of the `hub/subagent` run, so its runs hang under that run in this turn's tree.
+ * The tree shows each call's model, cost and status, so the calls' requests and responses (whole prompts and answers)
+ * are left in the database.
  */
 export async function treeRuns(store: HubStore, turn: TurnId): Promise<{ runs: Run[]; calls: LlmInteraction[] }> {
   const turns = [turn, ...await subagentTurns(store, turn)];
+  // at most a bound of each: a runaway turn (a loop of fns, a subagent that never stops) draws its first ones
   const [runs, calls] = await Promise.all([
-    allRows(store.table('runs'), { where: { turn: { in: turns } }, order: [['createdAt', 'asc']] }),
-    allRows(store.table('llmInteractions'), { where: { turn: { in: turns } }, order: [['queuedAt', 'asc']] }),
+    someRows(store.table('runs'), { where: { turn: { in: turns } }, order: [['createdAt', 'asc']] }, TREE_MAX),
+    someRows(store.table('llmInteractions'), { where: { turn: { in: turns } }, order: [['queuedAt', 'asc']], unread: TREE_UNREAD }, TREE_MAX),
   ]);
   return { runs, calls };
 }
+
+/** The most runs, and the most LLM calls, one turn's tree reads. */
+export const TREE_MAX = 2_000;
+
+/** The chats whose runs ask in a chat: itself, and its subagents' chats (`Session.subagent.chat`), a page at a time. */
+async function askingChats(store: HubStore, session: SessionId): Promise<SessionId[]> {
+  const out: SessionId[] = [session];
+  for (let offset = 0; ; offset += CHAT_PAGE) {
+    const page = await store.lists.find({ table: 'sessions', fields: SUBAGENT_CHAT, filters: [{ field: 'chat', op: 'is', value: session }], sort: [], offset, limit: CHAT_PAGE, count: false });
+    out.push(...page.items.map((row) => row.id));
+    if (page.items.length < CHAT_PAGE) return out;
+  }
+}
+
+/** Where a subagent's chat names the chat it was started from. */
+const SUBAGENT_CHAT = { chat: { column: 'subagent', path: '$.chat' } } as const;
+
+/** How many subagent chats one read takes. */
+const CHAT_PAGE = 500;
+
+/** What a turn's tree never shows of its LLM calls: their requests and responses. */
+const TREE_UNREAD: Partial<LlmInteraction> = { request: { messages: [] }, response: undefined };
 
 /** The runs plugin. */
 export function runsPlugin(hub: HubServices, auth: ReturnType<typeof authPlugin>, reads: HubReads) {
@@ -64,25 +89,17 @@ export function runsPlugin(hub: HubServices, auth: ReturnType<typeof authPlugin>
       llmCall: ({ data, user }) => reads.llm_call(data, user),
       waiting: async ({ data, user }) => {
         await visibleSession(hub, data.session, user);
+        // only what the runs of this chat and its subagents' chats asked, found by the database (never every pending
+        // approval of the hub)
+        const chats = await askingChats(store, data.session);
+        const run = selectOf('runs', 'id', { session: { in: chats } });
         const [approvals, calls] = await Promise.all([
-          allRows(store.table('approvals'), { where: { status: 'pending' }, order: [['createdAt', 'asc']] }),
-          allRows(store.table('handlerCalls'), { where: { status: 'pending' } }),
+          allRows(store.table('approvals'), { where: { status: 'pending', run }, order: [['createdAt', 'asc']] }),
+          allRows(store.table('handlerCalls'), { where: { status: 'pending', run } }),
         ]);
-        const runs = await Promise.all([...new Set([...approvals.map((a) => a.run), ...calls.map((c) => c.run)])].map((id) => store.table('runs').get(id)));
-        // a subagent's runs ask in the chat it was started from (`Session.subagent.chat`)
-        const chats = new Map<SessionId, SessionId | undefined>();
-        const chatOf = async (session: SessionId): Promise<SessionId | undefined> => {
-          if (!chats.has(session)) { chats.set(session, (await store.table('sessions').get(session))?.subagent?.chat); }
-          return chats.get(session);
-        };
-        const here = new Set<RunId>();
-        for (const run of runs) {
-          if (run?.session === undefined) { continue; }
-          if (run.session === data.session || await chatOf(run.session) === data.session) { here.add(run.id); }
-        }
         return {
-          approvals: approvals.filter((a) => here.has(a.run)),
-          handlers: calls.filter((c) => here.has(c.run) && 'user' in c.answerer && c.answerer.user === user.id),
+          approvals,
+          handlers: calls.filter((c) => 'user' in c.answerer && c.answerer.user === user.id),
         };
       },
       approve: async ({ data: { approval, ...answer }, user }) => {

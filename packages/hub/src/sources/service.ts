@@ -24,7 +24,7 @@ import { reject } from '@ayepi/core';
 import type { Logger } from '@ayepi/log';
 import {
   byModel, byPerson, ContextReceiptId, ContextSourceAddArgs, ContextSourceUpdateArgs, contextLevels, DEFAULT_SOURCE_RULES, extensionOf, fileFamilyOf, groupLineage, levelReaches, LISTING_PAGE_MAX, mintId,
-  NO_COUNTS, normalSourcePath, SOURCE_LLM_BATCH, parentDirs, ruledOutBy, scheduleMinutes, SOURCE_FILE_VERSIONS, SOURCE_KINDS, SourceDecide, SourceRules, type SourceSyncId, type SourceRulesPatch, underDir, defaultGroup,
+  NO_COUNTS, normalSourcePath, sourceCostColumns, SOURCE_LLM_BATCH, parentDirs, ruledOutBy, scheduleMinutes, SOURCE_FILE_VERSIONS, SOURCE_KINDS, SourceDecide, SourceRules, type SourceSyncId, type SourceRulesPatch, underDir, defaultGroup,
   type ActorId, type ContentRef, type ContextGroupId, type ContextGroupRecord, type ContextSourceId, type ContextSourceRecord, type ContextSourceRemoved, type ContextSourcesQuery,
   type ContextSourceUpdated, type ContextSourceView, type IdRandom, type ListedFile, type ModelInfo, type QualifiedName, type SourceAuditPage, type SourceAuditRecord,
   type SourceChange, type SourceCounts, type SourceDecideArgs, type SourceDecideResult, type SourceDecision, type SourceFileReadyArgs, type SourceFileRecord, type SourceFilesPage,
@@ -82,6 +82,16 @@ export interface SourcesDeps {
   readonly ledger?: Pick<Ledger, 'record'>;
   readonly settings: { readonly maxFiles: number; readonly maxBytes: number };
   readonly random?: IdRandom;
+}
+
+/**
+ * What a source spent in its budget's period (checked before every batch it decides): its period's syncs' `spent`,
+ * added up by the database, no sync read.
+ */
+export async function sourceSpent(store: HubStore, source: Pick<ContextSourceRecord, 'id' | 'budget'>, now: number): Promise<Usd> {
+  const from = periodStart(source.budget?.period ?? 'total', now);
+  const [total] = await store.table('sourceSyncs').totals({ where: { source: source.id, startedAt: { gte: from } }, sum: ['spent'] });
+  return total?.sums['spent'] ?? 0;
 }
 
 /** The start of a budget's period. */
@@ -270,8 +280,8 @@ export class ContextSources {
     const items = files.flatMap((row) => row.items);
     const resources = files.flatMap((row) => (row.resource === undefined ? [] : [row.resource]));
     const removed = await this.#deps.removal.remove({ items, resources, by: who.actor, why: `the source "${source.name}" was removed` });
-    for (const row of files) await this.#deps.store.table('sourceFiles').remove(row);
-    for (const sync of await allRows(this.#deps.store.table('sourceSyncs'), { where: { source: source.id } })) await this.#deps.store.table('sourceSyncs').remove(sync.id);
+    await this.#deps.store.table('sourceFiles').removeWhere({ source: source.id });
+    await this.#deps.store.table('sourceSyncs').removeWhere({ source: source.id });
     await this.#deps.store.table('contextSources').remove(source.id);
     await this.#audit(source, who.actor, 'removed', `Removed "${source.name}" with its ${String(files.length)} files' ledger: ${String(removed.items)} context items and ${String(removed.resources)} files' content deleted.`);
     await this.#tell(source, { type: 'removed' });
@@ -624,7 +634,7 @@ export class ContextSources {
     });
     const sync: SourceSyncRecord = {
       id: mintId('sourceSync', this.#deps.random), source: source.id, number, mode, by, startedAt: now, status: 'running', counts: NO_COUNTS, cost: { decide: 0, llm: 0, convert: 0, calls: 0 },
-      listed: false, receipt, ...(upload === undefined ? {} : { upload }),
+      spent: 0, askSpent: 0, calls: 0, listed: false, receipt, ...(upload === undefined ? {} : { upload }),
     };
     await this.#deps.store.table('sourceSyncs').put(sync);
     const { error: _error, ...rest } = source;
@@ -975,9 +985,7 @@ export class ContextSources {
 
   /** What a source spent in its budget's period. */
   async #spent(source: ContextSourceRecord): Promise<Usd> {
-    const from = periodStart(source.budget?.period ?? 'total', this.#deps.clock());
-    const syncs = await allRows(this.#deps.store.table('sourceSyncs'), { where: { source: source.id } });
-    return syncs.filter((sync) => sync.startedAt >= from).reduce((sum, sync) => sum + sync.cost.decide + sync.cost.llm + sync.cost.convert, 0);
+    return sourceSpent(this.#deps.store, source, this.#deps.clock());
   }
 
   /** One file's import: kept as a hub resource, checked for personal data, made into context in the source's group. */
@@ -1194,9 +1202,10 @@ export class ContextSources {
 
   /** What one decision call costs this source, about: its own calls so far, else the model's price for a call's words. */
   async #costPerCall(source: ContextSourceRecord, choice: Exclude<PickerChoice, { problem: string }>): Promise<Usd | undefined> {
-    const syncs = await allRows(this.#deps.store.table('sourceSyncs'), { where: { source: source.id } });
-    const calls = syncs.reduce((sum, sync) => sum + sync.cost.calls, 0);
-    if (calls > 0) return syncs.reduce((sum, sync) => sum + sync.cost.decide + sync.cost.llm, 0) / calls;
+    // its syncs' calls and what they spent, added up by the database
+    const [total] = await this.#deps.store.table('sourceSyncs').totals({ where: { source: source.id }, sum: ['askSpent', 'calls'] });
+    const calls = total?.sums['calls'] ?? 0;
+    if (calls > 0) return (total?.sums['askSpent'] ?? 0) / calls;
     const models = await this.#deps.models?.().catch(() => []) ?? [];
     const model = models.find((one) => one.id === choice.model.model);
     if (model?.pricing === undefined) return undefined;
@@ -1295,9 +1304,9 @@ export class ContextSources {
   async #cost(id: SourceSyncId, cost: { decide?: Usd; llm?: Usd; convert?: Usd }, calls: number): Promise<void> {
     const sync = await this.#deps.store.table('sourceSyncs').get(id);
     if (sync === undefined) return;
-    await this.#deps.store.table('sourceSyncs').put({
-      ...sync, cost: { decide: sync.cost.decide + (cost.decide ?? 0), llm: sync.cost.llm + (cost.llm ?? 0), convert: sync.cost.convert + (cost.convert ?? 0), calls: sync.cost.calls + calls },
-    });
+    const next = { decide: sync.cost.decide + (cost.decide ?? 0), llm: sync.cost.llm + (cost.llm ?? 0), convert: sync.cost.convert + (cost.convert ?? 0), calls: sync.cost.calls + calls };
+    // the totals a budget and a cost per call add up in the database, kept with the cost
+    await this.#deps.store.table('sourceSyncs').put({ ...sync, cost: next, ...sourceCostColumns(next) });
   }
 
   async #audit(source: Pick<ContextSourceRecord, 'id'>, by: ActorId, action: SourceAuditRecord['action'], note: string, path?: string): Promise<void> {

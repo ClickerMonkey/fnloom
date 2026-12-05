@@ -8,7 +8,7 @@ import { createLogger, type Logger, type LogRecord } from '@ayepi/log';
 import type { LinkSession, Page, TableName } from '@fnloom/core';
 import type { HubEventName, HubEvents } from './bus.ts';
 import { MemoryEventBus } from './bus/memory.ts';
-import type { AyepiPorts, HubStore, ListQueries, RecordQueries, HubTable, StoreOptions, Table, TableQuery, TextIndex, Totals, TotalsQuery, VectorIndex, Where } from './store/index.ts';
+import type { AyepiPorts, ExtensionTable, HubStore, ListQueries, RecordQueries, HubTable, ScalarPatch, StoreOptions, Table, TableQuery, TextIndex, Totals, TotalsQuery, VectorIndex, Where } from './store/index.ts';
 import { SqliteStore } from './store/sqlite.ts';
 import { DriverStore } from './store/driver-store.ts';
 import { testDriver, testDriverBusy } from './store/fixtures.ts';
@@ -71,6 +71,8 @@ class FaultyTable<Row, Key> implements Table<Row, Key> {
   put(row: Row): Promise<Row> { return this.#table.put(row); }
   putAll(rows: readonly Row[]): Promise<void> { return this.#table.putAll(rows); }
   remove(key: Key): Promise<boolean> { return this.#table.remove(key); }
+  removeWhere(where: Where<Row>, options?: { readonly limit?: number }): Promise<number> { return this.#table.removeWhere(where, options); }
+  updateWhere(where: Where<Row>, set: ScalarPatch<Row>): Promise<number> { return this.#table.updateWhere(where, set); }
 
   update(key: Key, patch: Partial<Row>): Promise<Row> {
     return this.#fail() ? Promise.reject(new Error('The update failed (on purpose).')) : this.#table.update(key, patch);
@@ -104,6 +106,10 @@ export class FaultyStore implements HubStore {
 
   table<K extends TableName>(name: K): HubTable<K> {
     return new FaultyTable(this.#store.table(name), () => this.#failing.delete(name));
+  }
+
+  extensionTable<Row, Key>(table: ExtensionTable<Row, Key>): Table<Row, Key> {
+    return this.#store.extensionTable(table);
   }
 
   tx<T>(fn: (store: HubStore) => Promise<T>): Promise<T> {
@@ -143,11 +149,14 @@ class CountingTable<Row, Key> implements Table<Row, Key> {
   putAll(rows: readonly Row[]): Promise<void> { return this.#table.putAll(rows); }
   update(key: Key, patch: Partial<Row>): Promise<Row> { return this.#table.update(key, patch); }
   remove(key: Key): Promise<boolean> { return this.#table.remove(key); }
+  removeWhere(where: Where<Row>, options?: { readonly limit?: number }): Promise<number> { return this.#table.removeWhere(where, options); }
+  updateWhere(where: Where<Row>, set: ScalarPatch<Row>): Promise<number> { return this.#table.updateWhere(where, set); }
 }
 
 /** One table `find` a `ReadCountingStore` saw: its table, its limit, and the fields it left unread. */
 export interface ReadFind {
-  readonly table: TableName;
+  /** A hub table, or an extension's (by its name in the database). */
+  readonly table: string;
   readonly limit: number;
   readonly unread: readonly string[];
 }
@@ -160,18 +169,18 @@ export interface ReadFind {
 export class ReadCountingStore implements HubStore {
   readonly #store: HubStore;
   /** Rows read so far, by table. */
-  readonly reads: Map<TableName, number>;
+  readonly reads: Map<string, number>;
   /** Each table `find` asked, in order. */
   readonly finds: Array<ReadFind>;
 
-  constructor(store: HubStore, reads: Map<TableName, number> = new Map(), finds: Array<ReadFind> = []) {
+  constructor(store: HubStore, reads: Map<string, number> = new Map(), finds: Array<ReadFind> = []) {
     this.#store = store;
     this.reads = reads;
     this.finds = finds;
   }
 
   /** Rows read from a table so far. */
-  read(table: TableName): number {
+  read(table: string): number {
     return this.reads.get(table) ?? 0;
   }
 
@@ -181,7 +190,7 @@ export class ReadCountingStore implements HubStore {
     this.finds.length = 0;
   }
 
-  #add(table: TableName, rows: number): void {
+  #add(table: string, rows: number): void {
     this.reads.set(table, this.read(table) + rows);
   }
 
@@ -194,15 +203,27 @@ export class ReadCountingStore implements HubStore {
       find: async (query) => {
         const found = await lists.find(query);
         this.#add(query.table, found.items.length);
+        this.finds.push({ table: query.table, limit: query.limit, unread: query.unread === undefined ? [] : Object.keys(query.unread) });
         return found;
       },
+      // counted by the database: no rows come into the hub
+      values: (query) => lists.values(query),
     };
   }
   get ports(): AyepiPorts { return this.#store.ports; }
   get meta(): HubStore['meta'] { return this.#store.meta; }
 
   table<K extends TableName>(name: K): HubTable<K> {
-    return new CountingTable(this.#store.table(name), (rows, query) => {
+    return this.#counting(name, this.#store.table(name));
+  }
+
+  /** An extension's table, its reads counted under its name in the database (`x_<extension>_<table>`). */
+  extensionTable<Row, Key>(table: ExtensionTable<Row, Key>): Table<Row, Key> {
+    return this.#counting(table.name, this.#store.extensionTable(table));
+  }
+
+  #counting<Row, Key>(name: string, table: Table<Row, Key>): Table<Row, Key> {
+    return new CountingTable(table, (rows, query) => {
       this.#add(name, rows);
       if (query !== undefined) this.finds.push({ table: name, limit: query.limit, unread: query.unread === undefined ? [] : Object.keys(query.unread) });
     });

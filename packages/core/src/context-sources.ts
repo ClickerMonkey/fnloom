@@ -378,6 +378,11 @@ export const SourceCost = z.object({
 });
 export type SourceCost = z.infer<typeof SourceCost>;
 
+/** A sync's cost as the columns the database adds up (`SourceSyncRecord.spent`, `askSpent` and `calls`). */
+export function sourceCostColumns(cost: SourceCost): { spent: Usd; askSpent: Usd; calls: number } {
+  return { spent: cost.decide + cost.llm + cost.convert, askSpent: cost.decide + cost.llm, calls: cost.calls };
+}
+
 /** A sync: one version of the source, and its receipt (`sourceSyncs`). */
 export const SourceSyncRecord = z.object({
   id: SourceSyncId,
@@ -392,6 +397,11 @@ export const SourceSyncRecord = z.object({
   status: z.enum(['running', 'done', 'failed', 'cancelled']),
   counts: SourceCounts,
   cost: SourceCost,
+  /** What it spent in all (`cost`'s decide, llm and convert added up), kept with `cost` so a budget's period is summed by the database. */
+  spent: Usd.optional(),
+  /** What its deciding calls spent (`cost`'s decide and llm) and how many calls it made, for a cost per call summed the same way. */
+  askSpent: Usd.optional(),
+  calls: z.number().int().min(0).optional(),
   /** Rollback: the version it went back to. */
   to: z.number().int().min(0).optional(),
   /** A zip sync: the archive it was uploaded as (a file a person includes later is read from it). */

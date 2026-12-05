@@ -17,11 +17,13 @@ import type { ScalarKey } from './schema.ts';
 import type { RecordQueries } from './records.ts';
 import type { ListQueries } from './lists.ts';
 import type { HubMetaPort } from './hub-meta.ts';
+import type { ExtensionTable, ExtensionTableInfo } from './extension-tables.ts';
 
 export type { RecordCount, RecordFind, RecordFound, RecordQueries } from './records.ts';
-export type { ListColumn, ListFind, ListFound, ListQueries } from './lists.ts';
+export type { ListColumn, ListCondition, ListFind, ListFound, ListQueries, ListValue, ListValues } from './lists.ts';
 
-export type { ScalarKey } from './schema.ts';
+export type { JsonIndex, ScalarKey } from './schema.ts';
+export type { ExtensionTable, ExtensionTableInfo, ExtensionTableSpec, KeyField, KeyOfFields } from './extension-tables.ts';
 
 /**
  * A filter on one column: equal to a value, one of some values, a bound (`gt`, `gte`, `lt`, `lte`), or whether the
@@ -34,7 +36,26 @@ export type ColumnFilter<V> =
   | { gte: V }
   | { lt: V }
   | { lte: V }
-  | { exists: boolean };
+  | { exists: boolean }
+  | { inSelect: SubSelect }
+  /** Both ends of a range at once (`{ gte: 'ab', lt: 'ac' }`: a prefix's rows on an index). */
+  | { readonly gt?: V; readonly gte?: V; readonly lt?: V; readonly lte?: V };
+
+/**
+ * The values of one column of another table's rows, as the database reads them inside the same statement
+ * (`column in (select …)`, a semi-join): a group's members, a person's own sessions, without reading them into the hub
+ * first. Make one with `selectOf`, which checks the table, the column and the where at compile time.
+ */
+export interface SubSelect {
+  readonly from: TableName;
+  readonly select: string;
+  readonly where?: Readonly<Record<string, unknown>> | undefined;
+}
+
+/** A semi-join filter (`SubSelect`): the `select` column of the `from` rows that `where` matches. */
+export function selectOf<K extends TableName>(from: K, select: ScalarKey<RowOf<K>>, where?: Where<RowOf<K>>): { inSelect: SubSelect } {
+  return { inSelect: { from, select, ...(where === undefined ? {} : { where }) } };
+}
 
 /**
  * A filter comparing a column with another column of the same row, in the database: true where the column differs from
@@ -50,7 +71,10 @@ export interface ColumnCompare<Row> {
  * A filter on columns. All given columns must match. Only scalar fields (strings, numbers, booleans, enums) are
  * columns that can be filtered; objects, arrays and JSON fields can't, and naming one doesn't compile.
  */
-export type Where<Row> = { [K in ScalarKey<Row>]?: ColumnFilter<Exclude<Row[K], undefined>> | ColumnCompare<Row> };
+export type Where<Row> = { [K in ScalarKey<Row>]?: ColumnFilter<Exclude<Row[K], undefined>> | ColumnCompare<Row> } & {
+  /** Any one of these must match too (an or), beside the columns given: a person's own chats or those shared with them. */
+  readonly $or?: ReadonlyArray<Where<Row>> | undefined;
+};
 
 /** An order: scalar fields, each ascending or descending. Absent fields sort first ascending, last descending. */
 export type Order<Row> = ReadonlyArray<readonly [ScalarKey<Row>, 'asc' | 'desc']>;
@@ -113,7 +137,20 @@ export interface Table<Row, Key> {
   /** Change some fields; refused when the key doesn't exist. The result is parsed with the row schema. */
   update(key: Key, patch: Partial<Row>): Promise<Row>;
   remove(key: Key): Promise<boolean>;
+  /**
+   * Remove every row a where matches in one statement, never reading them into the hub (retention, a chat's rows). With
+   * `limit`, at most that many (the first by key), so a large backlog can go in bounded steps. Answers how many went.
+   */
+  removeWhere(where: Where<Row>, options?: { readonly limit?: number }): Promise<number>;
+  /**
+   * Set scalar columns of every row a where matches in one statement (`undefined` clears an optional one), never reading
+   * them into the hub. Only scalar columns: a JSON field is changed row by row (`update`). Answers how many rows changed.
+   */
+  updateWhere(where: Where<Row>, set: ScalarPatch<Row>): Promise<number>;
 }
+
+/** Values for a row's scalar columns (`Table.updateWhere`); `undefined` clears an optional one. */
+export type ScalarPatch<Row> = { readonly [K in ScalarKey<Row>]?: Row[K] | undefined };
 
 /** The table of one hub table name. */
 export type HubTable<K extends TableName> = Table<RowOf<K>, KeyOf<K>>;
@@ -246,6 +283,11 @@ export interface AyepiPorts {
 export interface HubStore {
   table<K extends TableName>(name: K): HubTable<K>;
   /**
+   * One of an extension's own tables (`extensionTable`), in this store's scope (inside `tx`, the transaction's). It must
+   * be declared (`StoreOptions.tables`, from the extensions' `tables`) so `migrate` made it; refused (`bad-query`) if not.
+   */
+  extensionTable<Row, Key>(table: ExtensionTable<Row, Key>): Table<Row, Key>;
+  /**
    * Run `fn` in one transaction; everything it does through `store` (tables, indexes and ports) commits or rolls back
    * together. Nested `tx` on that store is a savepoint. Inside `fn`, use only `store`: the outer store waits for the
    * transaction to finish, so awaiting it there never returns.
@@ -287,6 +329,8 @@ export interface StoreOptions {
   log?: Logger;
   /** Tunables; the defaults come from the `storeEnv` slice. */
   tuning?: Partial<StoreTuning>;
+  /** The extensions' own tables (`HubExtension.tables`): `migrate` makes and upgrades them with the hub's. */
+  tables?: readonly ExtensionTableInfo[];
 }
 
 /** Opens a store. The SQLite implementation is the default; tests use `:memory:`. */

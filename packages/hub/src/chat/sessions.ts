@@ -16,7 +16,8 @@ import type { PresenceTracker, SessionService } from './index.ts';
 import type { People } from './people.ts';
 import type { StreamBuffer } from './streams.ts';
 import { agentActorId, participantOf, peopleOf, refuseViewer } from './support.ts';
-import { allRows, filteredPage } from '../store/rows.ts';
+import { allRows } from '../store/rows.ts';
+import { selectOf } from '../store/index.ts';
 import { AGENT_KIND } from '../execution/index.ts';
 import { continuable } from '../execution/agent.ts';
 
@@ -47,16 +48,6 @@ export function sessionPriorityRule(session: SessionId): PriorityRule['id'] {
 /** The people (not agents) of a session, who hear about it. */
 export function audienceOf(session: Session): ActorId[] {
   return peopleOf(session).map((p) => p.actor);
-}
-
-/** How many chats shared with one person a list reads at most. */
-export const MAX_SHARED_SESSIONS = 500;
-
-/** The chats shared with a person that they are still in (a compare's forks never), at most `max`. */
-export async function sharedSessions(store: ChatDeps['store'], viewer: ActorId, max = MAX_SHARED_SESSIONS): Promise<Session[]> {
-  const shares = await store.table('sessionShares').find({ where: { user: viewer }, limit: max });
-  const rows = await Promise.all(shares.items.map((share) => store.table('sessions').get(share.session)));
-  return rows.filter((row): row is Session => row !== undefined && row.forkOf === undefined && participantOf(row, viewer) !== undefined);
 }
 
 /** Sessions on the store. */
@@ -108,15 +99,15 @@ export class StoreSessionService implements SessionService {
   }
 
   async list(viewer: ActorId, query: Compact<SessionListQuery>): Promise<Page<SessionSummary>> {
-    const page = await filteredPage(
-      this.#deps.store.table('sessions'),
-      { where: { owner: viewer, archived: false, forkOf: { exists: false }, subagentOf: { exists: false } }, order: [['updatedAt', 'desc']], limit: query.limit ?? this.#deps.settings.chat.FNLOOM_SESSION_PAGE, cursor: query.cursor },
-      () => true,
-    );
-    // the chats shared with them go on the first page, among their own by time
-    const shared = query.cursor === undefined ? (await sharedSessions(this.#deps.store, viewer)).filter((s) => !s.archived) : [];
-    const items = [...page.items, ...shared].sort((a, b) => b.updatedAt - a.updatedAt);
-    return { items: items.map((s) => SessionSummary.parse(s)), ...(page.cursor === undefined ? {} : { cursor: page.cursor }) };
+    // their own chats and those shared with them, newest first, in one query: the shares are read by the database
+    const page = await this.#deps.store.table('sessions').find({
+      where: {
+        archived: false, forkOf: { exists: false }, subagentOf: { exists: false },
+        $or: [{ owner: viewer }, { id: selectOf('sessionShares', 'session', { user: viewer }) }],
+      },
+      order: [['updatedAt', 'desc']], limit: query.limit ?? this.#deps.settings.chat.FNLOOM_SESSION_PAGE, cursor: query.cursor,
+    });
+    return { items: page.items.map((s) => SessionSummary.parse(s)), ...(page.cursor === undefined ? {} : { cursor: page.cursor }) };
   }
 
   async share(id: SessionId, user: ActorId, access: ChatAccess | 'none', by: ActorId): Promise<Session> {
@@ -206,11 +197,11 @@ export class StoreSessionService implements SessionService {
       // its A/B compares' forks go with it (`Session.forkOf`)
       const forks = (await allRows(tx.table('sessions'), { where: { forkOf: id } })).map((fork) => fork.id);
       for (const gone of [id, ...forks]) {
-        for (const message of await allRows(tx.table('messages'), { where: { session: gone } })) { if (await tx.table('messages').remove(message.id) && gone === id) { count++; } }
-        for (const delivery of await allRows(tx.table('deliveries'), { where: { session: gone } })) { await tx.table('deliveries').remove(delivery.id); }
-        for (const field of await allRows(tx.table('stateFields'), { where: { session: gone } })) {
-          await tx.table('stateFields').remove(field);
-        }
+        // one statement each: a long chat's messages are never read to be deleted
+        const messages = await tx.table('messages').removeWhere({ session: gone });
+        if (gone === id) { count = messages; }
+        await tx.table('deliveries').removeWhere({ session: gone });
+        await tx.table('stateFields').removeWhere({ session: gone });
         await tx.table('sessions').remove(gone);
       }
       // the people it was shared with stop finding it

@@ -7,6 +7,7 @@
  * Owner: the hub lane. `StoreAccessService` (`access/service.ts`) implements `AccessService`; `ActorScope`
  * (`access/scope.ts`) implements `AccessScope`.
  */
+import type { Viewer } from '../store/visibility.ts';
 import type {
   AccessInfo, AccessTarget, AccessView, ActorId, ConnectionFnOption, ContextRecord, FnConnectKey, FnRecord, FnRouting, Json, FnShare, FnUsable, Sharing, ShareRule, SystemName, UserConnection,
 } from '@fnloom/core';
@@ -75,6 +76,12 @@ export interface AccessScope {
   seesUri(uri: string): boolean;
   /** How a per-person fn stands for this person (with a call's args, `ConnectionGate.fn`); undefined for any other fn. */
   connection(record: FnRef, args?: Json): FnConnection | undefined;
+  /**
+   * The same rules for the database (`store/visibility.ts`): who the person is, their groups and the few rules read for
+   * them, so a list filters what they may see in SQL. Absent on a scope made without the store (tests, `openScope`): such
+   * a list checks each row here instead.
+   */
+  readonly viewer?: Viewer | undefined;
 }
 
 /** Visibility: the stored rows, scopes for people, and the web slice's answers. */

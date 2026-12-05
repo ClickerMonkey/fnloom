@@ -5,12 +5,13 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ActorId, BudgetId, ContextReceiptId, ModelCallId, QualifiedName, type ContextGroupRecord, type LedgerEntry } from '@fnloom/core';
-import { RecordingBus, testStore } from '../testing.ts';
+import { ReadCountingStore, RecordingBus, testStore } from '../testing.ts';
 import { HubLedger } from '../execution/ledger.ts';
 import { LedgerSpend } from '../execution/spend.ts';
 import { testSettings } from '../execution/testing.ts';
 import { shareRows } from './spend.ts';
 import { contextReach, coversContext, groupReader } from './scope.ts';
+import { contextUsed } from './budgets.ts';
 
 const ALICE = ActorId.parse('act_alice');
 const CALL = ModelCallId.parse('mdl_1');
@@ -72,7 +73,7 @@ describe('context spend', () => {
 
   it('covers a group budget for work in the group or under it, and a source budget for its source', async () => {
     const { store } = await rig();
-    const groupOf = await groupReader(store);
+    const groupOf = await groupReader(store, ['grp_sub']);
     const reach = contextReach({ op: 'crawl' }, [{ group: 'grp_sub', weight: 1 }, { source: 'src_zip', weight: 1 }], groupOf);
     expect([...reach.groups].sort()).toEqual(['grp_sub', 'grp_team', 'shared']);
     expect(coversContext({ scope: 'contextGroup', group: 'grp_team' }, reach)).toBe(true);
@@ -96,5 +97,48 @@ describe('context spend', () => {
     // all time: read from the daily rollup
     await store.table('budgets').put({ ...rule, period: 'all-time' });
     expect((await ledger.used({ ...rule, period: 'all-time' }, { now: AT + 1 })).cost).toBeCloseTo(0.9);
+  });
+
+  it("adds up a group budget in the database: no share or rollup rows read, only the subtree's groups, each line once", async () => {
+    const { store, ledger } = await rig();
+    // groups elsewhere in the tree, and spend in them
+    await store.table('contextGroups').putAll(Array.from({ length: 300 }, (_, i) => group(`grp_other${String(i)}`, 'documents')));
+    for (let i = 0; i < 40; i++) await ledger.record(line({ cost: 1, attribution: { op: 'crawl', group: `grp_other${String(i)}` } }));
+    // one line split over two groups under grp_team: its cost once in all, one call
+    await ledger.record(line({ cost: 0.6, attribution: { op: 'crawl' } }), [{ group: 'grp_team', weight: 1 }, { group: 'grp_sub', weight: 2 }]);
+    await ledger.record(line({ cost: 0.2, attribution: { op: 'wording', group: 'grp_sub' } }));
+    const counting = new ReadCountingStore(store);
+    const windowed = await contextUsed(counting, { scope: 'contextGroup', group: 'grp_team' }, AT - DAY);
+    expect(windowed.cost).toBeCloseTo(0.8);
+    expect(windowed.calls).toBe(2);
+    expect(windowed.tokens).toBeCloseTo(600);
+    const allTime = await contextUsed(counting, { scope: 'contextGroup', group: 'grp_team' }, undefined);
+    expect(allTime.cost).toBeCloseTo(0.8);
+    expect(allTime.calls).toBe(3);
+    expect(counting.read('modelCallShares')).toBe(0);
+    expect(counting.read('contextSpendDaily')).toBe(0);
+    expect(counting.read('ledger')).toBe(0);
+    // the subtree, one level at a time: grp_team's one child, for each of the two reads
+    expect(counting.read('contextGroups')).toBe(2);
+    const source = await contextUsed(counting, { scope: 'source', source: 'src_none' }, AT - DAY);
+    expect(source).toEqual({ cost: 0, tokens: 0, calls: 0 });
+  });
+
+  it("counts a well-known group's children that have no row (a person's own group) under it", async () => {
+    const { store, ledger } = await rig();
+    await ledger.record(line({ cost: 0.4, attribution: { op: 'wording', group: 'people/act_alice' } }));
+    await ledger.record(line({ cost: 0.1, attribution: { op: 'wording', group: 'grp_team' } }));
+    expect((await contextUsed(store, { scope: 'contextGroup', group: 'people' }, AT - DAY)).cost).toBeCloseTo(0.4);
+    expect((await contextUsed(store, { scope: 'contextGroup', group: 'people' }, undefined)).cost).toBeCloseTo(0.4);
+    expect((await contextUsed(store, { scope: 'contextGroup', group: 'people/act_alice' }, AT - DAY)).calls).toBe(1);
+  });
+
+  it("reads only the groups on a call's line up the tree to see which budgets cover it", async () => {
+    const { store } = await rig();
+    await store.table('contextGroups').putAll(Array.from({ length: 300 }, (_, i) => group(`grp_other${String(i)}`, 'documents')));
+    const counting = new ReadCountingStore(store);
+    const reach = contextReach({ op: 'crawl', group: 'grp_sub' }, undefined, await groupReader(counting, ['grp_sub']));
+    expect([...reach.groups].sort()).toEqual(['grp_sub', 'grp_team', 'shared']);
+    expect(counting.read('contextGroups')).toBe(3);
   });
 });

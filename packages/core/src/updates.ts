@@ -517,6 +517,11 @@ export const DataStepHeader = z.object({
   costPerRow: z.number().min(0).optional(),
   /** Run it at every start anyway (its work depends on more than the data, such as which systems are installed). */
   everyStart: z.boolean().optional(),
+  /**
+   * Run it again whenever a version other than the one that last ran it has started on the data since (an update, or a
+   * rolled-back or side-by-side older hub writing the old shapes again); otherwise once, like any step.
+   */
+  onVersionChange: z.boolean().optional(),
 });
 export type DataStepHeader = z.infer<typeof DataStepHeader>;
 /** A data step header as written (`rev` defaults to 1). */

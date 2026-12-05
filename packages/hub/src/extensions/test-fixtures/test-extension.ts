@@ -1,6 +1,6 @@
 /**
  * A test extension that uses every extension point, recording what the hub did with each, so the tests prove
- * registration: an extra module, a replaced module, a store driver, a files store, a job queue backend, an identity
+ * registration: an extra module, a replaced module, a table of its own, a store driver, a files store, a job queue backend, an identity
  * provider, a model-call hook, audit listeners, a metrics exporter and a log transport, a scheduled job, a web API
  * slice, an HTTP route, a marketplace source, hub fns, its own settings and a web bundle. Only tests import it; it never ships.
  */
@@ -17,9 +17,17 @@ import type { HubEvents } from '../../bus.ts';
 import { storeQueueBackend } from '../../execution/queue-backends.ts';
 import { fsFilesBackend } from '../../resources/storage.ts';
 import { sqliteDriver } from '../../store/sqlite.ts';
+import { extensionTable } from '../../store/extension-tables.ts';
 import type { Telemetry } from '../../telemetry/index.ts';
 import type { ExtensionHubFn } from '../hub-fns.ts';
 import type { HubExtension } from '../index.ts';
+
+/** The test extension's own table: notes by id, newest first by time. */
+export const TEST_NOTES = extensionTable('test-extension', 'notes', {
+  row: z.object({ id: z.string(), at: z.number().int(), text: z.string() }),
+  key: ['id'],
+  indexes: [['at']],
+});
 
 /** What the hub did with the extension's points. */
 export interface Recorded {
@@ -98,6 +106,7 @@ export function testExtension(publicKey: string, record: Recorded, options: { re
       },
     },
     ...(options.replace === undefined ? {} : { replaceModules: options.replace }),
+    tables: [TEST_NOTES],
     storeDrivers: [{
       ...sqliteDriver, name: 'test-driver', capability: 'store.test-driver',
       connect: (storeOptions) => { record.storeOpened += 1; return sqliteDriver.connect(storeOptions); },

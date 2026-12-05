@@ -5,7 +5,7 @@
  * so that change can be reverted too. Older rows keep their audit line and drop their version.
  */
 import {
-  CONTEXT_VERSIONS_KEPT, mintId, type ActorId, type ContextChangeAction, type ContextChangeId, type ContextChangeRecord, type ContextHistoryPage,
+  CONTEXT_VERSIONS_KEPT, contextHomeGroup, mintId, type ActorId, type ContextChangeAction, type ContextChangeId, type ContextChangeRecord, type ContextHistoryPage,
   type ContextHistoryQuery, type ContextProposalId, type ContextRecord, type ContextSnapshot, type IdRandom, type QualifiedName, type RunId,
 } from '@fnloom/core';
 import type { HubStore } from '../store/index.ts';
@@ -66,13 +66,15 @@ export class ContextHistory {
     let number = (rows.at(-1)?.number ?? 0) + 1;
     const at = this.#clock();
     if (rows.length === 0 && before !== undefined) {
-      const baseline: ContextChangeRecord = { id: mintId('contextChange', this.#random), name, action: 'baseline', by: meta.by, number, snapshot: snapshotOf(before), at };
+      const baseline: ContextChangeRecord = { id: mintId('contextChange', this.#random), name, action: 'baseline', by: meta.by, number, snapshot: snapshotOf(before), group: contextHomeGroup(before), at };
       await table.put(baseline);
       rows.push(baseline);
       number += 1;
     }
+    // the group it was in, kept on the row (a version may be dropped later), so Activity picks a group's changes in SQL
+    const home = after ?? before;
     const row: ContextChangeRecord = {
-      id: mintId('contextChange', this.#random), name, action, by: meta.by, number, at,
+      id: mintId('contextChange', this.#random), name, action, by: meta.by, number, at, ...(home === undefined ? {} : { group: contextHomeGroup(home) }),
       ...(meta.run === undefined ? {} : { run: meta.run }), ...(meta.proposal === undefined ? {} : { proposal: meta.proposal }),
       ...(meta.reason === undefined ? {} : { reason: meta.reason.slice(0, 2000) }), ...(after === undefined ? {} : { snapshot: snapshotOf(after) }),
     };

@@ -21,6 +21,7 @@ import type { EventBus } from '../bus.ts';
 import type { Catalog } from '../catalog/index.ts';
 import { allRows } from '../store/rows.ts';
 import { Serial } from '../catalog/serial.ts';
+import { setSystemOff } from './systems.ts';
 import type { HubStore } from '../store/index.ts';
 import type { ReviewEnv } from './env.ts';
 import type { ResourceRouter } from './index.ts';
@@ -294,17 +295,30 @@ export class SystemLifecycle {
     const { store, clock } = this.#options;
     const wanted = new Set(off.map(itemKey));
     const touched = (item: ItemRef): boolean => among === undefined || among.has(itemKey(item));
+    // only the items that change are read, never the system's every fn and context item: the ones off now (to go back on
+    // unless still wanted off), and the ones wanted off
+    const offNames = (section: ItemSection): QualifiedName[] => off.flatMap((item) => {
+      const name = item.section === section ? QualifiedName.safeParse(item.name) : undefined;
+      return name?.success === true ? [name.data] : [];
+    });
     await store.tx(async (tx) => {
-      for (const fn of await allRows(tx.table('fns'), { where: { system } })) {
+      const fns = tx.table('fns');
+      for (const fn of await allRows(fns, { where: { system, disabled: true } })) {
         const item: ItemRef = { section: 'fns', name: fn.name };
-        if (touched(item) && fn.disabled !== wanted.has(itemKey(item))) { await tx.table('fns').update(fn.name, { disabled: wanted.has(itemKey(item)) }); }
+        if (touched(item) && !wanted.has(itemKey(item))) { await fns.update(fn.name, { disabled: false }); }
       }
-      for (const row of await allRows(tx.table('context'), { where: { system } })) {
+      for (const fn of await allRows(fns, { where: { system, disabled: false, name: { in: offNames('fns') } } })) {
+        if (touched({ section: 'fns', name: fn.name })) { await fns.update(fn.name, { disabled: true }); }
+      }
+      // off is hidden; back on is active again (an item hidden for another reason, or pending something, is left alone)
+      const context = tx.table('context');
+      for (const row of await allRows(context, { where: { system, status: 'hidden' } })) {
         const item: ItemRef = { section: 'context', name: row.name };
-        // off is hidden; back on is active again (an item hidden for another reason, or pending something, is left alone)
-        const off = wanted.has(itemKey(item));
-        if (touched(item) && (row.status === 'hidden') !== off && (off ? liveStatus(row.status) : true)) {
-          await tx.table('context').put(withStatus(row, off ? 'hidden' : 'active', { by, reason: off ? 'Switched off with its system\'s review.' : undefined, at: clock() }));
+        if (touched(item) && !wanted.has(itemKey(item))) { await context.put(withStatus(row, 'active', { by, reason: undefined, at: clock() })); }
+      }
+      for (const row of await allRows(context, { where: { system, name: { in: offNames('context') } } })) {
+        if (touched({ section: 'context', name: row.name }) && row.status !== 'hidden' && liveStatus(row.status)) {
+          await context.put(withStatus(row, 'hidden', { by, reason: 'Switched off with its system\'s review.', at: clock() }));
         }
       }
       for (const row of await allRows(tx.table('itemSwitches'), { where: { system } })) {
@@ -342,7 +356,7 @@ export class SystemLifecycle {
     await store.table('systems').update(request.system, { stage: 'live' });
     // its context was off while installed; it follows the system's context switch from now on
     await store.tx(async (tx) => {
-      for (const item of await allRows(tx.table('context'), { where: { system: request.system } })) { await tx.table('context').update(item.name, { systemOff: record.enabled.context === false }); }
+      await setSystemOff(tx, request.system, record.enabled.context === false);
     });
     await catalog.refreshAvailability(request.system);
     await this.#refreshResources(request.system);

@@ -1,11 +1,11 @@
 import { verifyJwt } from '@ayepi/auth/server';
 import { describe, expect, it } from 'vitest';
-import { AccessClaims, ActorId, CapabilitySet, type SignInOption, type Tokens, type UserActor } from '@fnloom/core';
-import { ACCESS_TOKEN, HubAuthenticator } from './auth.ts';
+import { AccessClaims, ActorId, AuthSessionId, CapabilitySet, type SignInOption, type Tokens, type UserActor } from '@fnloom/core';
+import { ACCESS_TOKEN, HubAuthenticator, sweepAuthSessions } from './auth.ts';
 import { ONE_PERSON_SIGN_IN, PeopleRules } from '../access/people.ts';
 import { findUserByEmail } from './identities.ts';
 import { ScryptHasher } from './hash.ts';
-import { RecordingBus, testStore } from '../testing.ts';
+import { ReadCountingStore, RecordingBus, testStore } from '../testing.ts';
 import { TEST_KEYS } from './testing/rig.ts';
 
 const HOUR = 3_600_000;
@@ -284,5 +284,20 @@ describe('HubAuthenticator', () => {
     await expect(auth.refresh('no-dot')).resolves.toBeUndefined();
     await expect(auth.refresh('aus_missing.secret')).resolves.toBeUndefined();
     await expect(auth.refresh('.secret')).resolves.toBeUndefined();
+  });
+});
+
+describe('the sign-in sweep', () => {
+  it('removes only the sign-ins past the refresh lifetime, in one statement a step, reading none', async () => {
+    const base = await testStore();
+    const day = 86_400_000;
+    const row = (n: number, lastSeenAt: number) => ({
+      id: AuthSessionId.parse(`aus_${n}`), user: ActorId.parse('act_ada'), version: 1, refreshHash: 'h', device: 'd', createdAt: 0, lastSeenAt,
+    });
+    await base.table('authSessions').putAll([...Array.from({ length: 25 }, (_, i) => row(i, 1_000)), row(99, 40 * day)]);
+    const store = new ReadCountingStore(base);
+    expect(await sweepAuthSessions(store, 41 * day, 30 * day)).toBe(25);
+    expect(store.read('authSessions')).toBe(0);
+    expect((await base.table('authSessions').find({ limit: 10 })).items.map((s) => s.id)).toEqual(['aus_99']);
   });
 });

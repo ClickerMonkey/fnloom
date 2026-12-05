@@ -1,6 +1,7 @@
 import { citeMarker, citeMarkersAsText, IDS, pathSteps, valueAt, type Json, type Run, type TurnId } from '@fnloom/core';
 import { describe, expect, it } from 'vitest';
-import { CiteFilter, citeParts, piecesText, readCite, streamingParts, type CitePiece } from './cites.ts';
+import { CiteFilter, citeParts, nextCiteNumber, piecesText, readCite, streamingParts, type CitePiece } from './cites.ts';
+import { ReadCountingStore, testStore } from '../testing.ts';
 import { CITATION_RULE, CITATIONS_CHANGED_TAG, CITATIONS_OFF, CITATIONS_ON_AGAIN, citationsNotice, citationsPrompt, citeIdLine, withCiteId } from './cite-rule.ts';
 import { agentActorId } from './support.ts';
 import { CLIENT, chatWorld, makeRun, settle } from './testing.ts';
@@ -205,5 +206,25 @@ describe('citations in a chat', () => {
     await settle();
     expect(w.bus.of('message.token').map((t) => t.text)).toEqual(['A <cite']);
     expect(startOf({ transcript: [], tools: [], context: [] }).citationsTold).toBeUndefined();
+  });
+});
+
+describe('the next cite number', () => {
+  it('reads no message of a chat that never cited, however long, and only the newest cited one otherwise', async () => {
+    const base = await testStore();
+    const session = IDS.session.parse('ses_long');
+    const message = (n: number, citations?: number[]) => ({
+      id: IDS.message.parse(`msg_${String(n).padStart(4, '0')}`), session, turn: IDS.turn.parse('trn_1'), author: IDS.actor.parse('act_ada'), role: 'assistant' as const,
+      parts: [], runs: [], status: 'done' as const, replyAll: false, answerers: [], createdAt: n,
+      ...(citations === undefined ? {} : { citations: citations.map((number) => ({ index: number, number, tool: 'fs/read', path: '$', note: 'n', value: 'x' })) }),
+    });
+    await base.table('messages').putAll(Array.from({ length: 600 }, (_, i) => message(i, i === 3 ? [1, 2] : i === 7 ? [] : undefined)));
+    const store = new ReadCountingStore(base);
+    expect(await nextCiteNumber(store, { id: session })).toBe(3);
+    expect(store.read('messages')).toBe(1);
+    store.reset();
+    await base.table('messages').remove(IDS.message.parse('msg_0003'));
+    expect(await nextCiteNumber(store, { id: session })).toBe(1);
+    expect(store.read('messages')).toBe(0);
   });
 });

@@ -19,6 +19,10 @@ import {
 } from '../src/admin/test/fakes.ts';
 import type { MockChat } from './mockChat.ts';
 import { NOTES_STORE } from './mockStores.ts';
+import { g, wireType } from '@fnloom/sdk';
+
+/** fs's shell setting's type: whether commands may run at all, and which command prefixes run without asking. */
+const SHELL_POLICY = wireType(g.obj({ allowed: g.bool(), safe: g.list(g.text()) }));
 
 /** Send an event to every signed-in browser, or a system's output line to those watching it. */
 export interface AdminEmit {
@@ -66,7 +70,11 @@ export class MockAdmin {
     actor({ id: 'act_eng', kind: 'group', name: 'Engineering', about: 'The builders', email: undefined, role: undefined }),
     actor({ id: 'act_ops', kind: 'group', name: 'Operations', about: 'Keeps it running', email: undefined, role: undefined }),
   ];
-  settings = { declared: [settingView()], values: [settingValue()] };
+  /** The settings systems declare (a db row rule, and fs's shell setting: which commands run without asking), with values. */
+  settings = {
+    declared: [settingView(), settingView({ setting: 'fs/shell', system: 'fs', decl: { name: 'shell', description: 'Which commands run without asking.', type: SHELL_POLICY, appliesTo: ['user', 'group'], merge: 'most-restrictive', editableBy: [] } })],
+    values: [settingValue(), settingValue({ setting: 'fs/shell', actor: 'act_eng', value: { allowed: true, safe: ['ls', 'git status'] } })],
+  };
   readonly resources: ResourceRecord[];
 
   constructor(chat: MockChat, now: () => number) {
@@ -138,6 +146,12 @@ export class MockAdmin {
 
   /** The pairing requests, those with `status` when given. */
   pairingsWith(status: PairingRequest['status'] | undefined): PairingRequest[] {
+    // a request past its time expires, as on the hub, and another system asks so one is always waiting
+    const now = this.#now();
+    if (this.pairings.some((p) => p.status === 'pending' && p.expiresAt <= now)) {
+      this.pairings = this.pairings.map((p) => (p.status === 'pending' && p.expiresAt <= now ? { ...p, status: 'expired' } : p));
+      if (!this.pairings.some((p) => p.status === 'pending')) { this.#askToPair(); }
+    }
     return status === undefined ? this.pairings : this.pairings.filter((p) => p.status === status);
   }
 

@@ -213,7 +213,9 @@ export class HubLedger implements Ledger {
   /** The context groups (with those above them) and sources a call's attribution reaches; none without one. */
   async #reach(site: SiteAttribution): Promise<ContextReach | undefined> {
     if (site.attribution === undefined && (site.shares ?? []).length === 0) return undefined;
-    return contextReach(site.attribution, site.shares, await groupReader(this.#deps.store));
+    // only the named groups and those above them are read from the tree
+    const named = [site.attribution?.group, ...(site.shares ?? []).map((share) => share.group)].filter((group): group is string => group !== undefined);
+    return contextReach(site.attribution, site.shares, await groupReader(this.#deps.store, named));
   }
 
   async settle(reservation: ReservationId, entry: Omit<LedgerEntry, 'id' | 'at'>, shares?: readonly AttributionShare[]): Promise<void> {

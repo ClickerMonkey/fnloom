@@ -63,13 +63,13 @@ async function moveWidget(tx: HubStore, old: FnRecord, to: QualifiedName, decl: 
   });
   await fns.remove(old.name);
   // index rows: its kind and source now, and no signature types until its kind describes it
-  for (const row of await allRows(tx.table('fnLinks'), { where: { fn: old.name } })) { await tx.table('fnLinks').remove({ fn: row.fn, to: row.to, link: row.link }); }
-  for (const row of await allRows(tx.table('fnSignatureTypes'), { where: { fn: old.name } })) { await tx.table('fnSignatureTypes').remove({ fn: row.fn, type: row.type }); }
+  await tx.table('fnLinks').removeWhere({ fn: old.name });
+  await tx.table('fnSignatureTypes').removeWhere({ fn: old.name });
   await tx.table('fnLinks').putAll([{ fn: to, to: WIDGET_KIND, link: 'kind', system }, ...decl.deps.map((dep) => ({ fn: to, to: dep, link: 'dep' as const, system }))]);
   // its facts are worked out again under the new name
   await tx.table('fnFacts').remove(old.name);
-  for (const row of await allRows(tx.table('fnTypes'), { where: { fn: old.name } })) { await tx.table('fnTypes').remove({ fn: row.fn, type: row.type, use: row.use }); }
-  for (const row of await allRows(tx.table('fnUses'), { where: { fn: old.name } })) { await tx.table('fnUses').remove({ fn: row.fn, uses: row.uses }); }
+  await tx.table('fnTypes').removeWhere({ fn: old.name });
+  await tx.table('fnUses').removeWhere({ fn: old.name });
   // its history, each version upgraded where it parses
   const versions = await allRows(tx.table('itemVersions'), { where: { system: old.system, section: 'fns', name: old.name } });
   for (const version of versions) {

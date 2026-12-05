@@ -12,7 +12,7 @@ import { NO_EMBEDDERS, TEST_DOCUMENT } from '../index/testing.ts';
 import type { ResourceRouter } from '../link/index.ts';
 import { HybridSearch } from '../store/hybrid.ts';
 import type { HubStore } from '../store/index.ts';
-import { memoryLog, RecordingBus, testStore } from '../testing.ts';
+import { memoryLog, ReadCountingStore, RecordingBus, testStore } from '../testing.ts';
 import { registerChatFns, SCAN_MS, snippetAt, unsafePattern } from './chat-fns.ts';
 
 const ADA = ActorId.parse('act_ada');
@@ -41,7 +41,8 @@ afterEach(async () => { for (const stop of stops.splice(0)) await stop(); });
 
 /** A store with a chat of Ada's, its messages, and the index searched by words (no embedder). */
 async function world(options: { compacted?: boolean; now?: () => number } = {}) {
-  const store = await testStore();
+  // counts the rows each read brings in, so a test can check a pass or a search reads only what it needs
+  const store = new ReadCountingStore(await testStore());
   const { log } = memoryLog();
   const bus = new RecordingBus();
   await store.table('actors').insert({ id: ADA, kind: 'user', name: 'Ada', about: '', email: 'ada@example.com', role: 'admin', createdAt: 0, disabled: false });
@@ -164,6 +165,79 @@ describe('hub/chat_search', () => {
     await talked(w);
     expect(await w.call('chat_search', { query: 'teal', mode: 'literal' }, null)).toMatchObject({ status: 'failed', error: { code: 'not-in-chat' } });
     expect(done<ChatSearchPage>(await w.call('chat_search', { query: 'teal', mode: 'literal' })).note).toContain('has not been compacted');
+  });
+});
+
+/** Add exchanges to the chat: a person's message and an answer each. */
+async function grow(w: Awaited<ReturnType<typeof world>>, count: number, from = 0): Promise<ChatMessage[]> {
+  const firsts: ChatMessage[] = [];
+  for (let i = from; i < from + count; i++) {
+    const turn = mintId('turn');
+    firsts.push(await w.say(w.session, 'user', `Question number ${i} about the garden.`, turn));
+    await w.say(w.session, 'assistant', `Answer number ${i}: water it.`, turn);
+  }
+  return firsts;
+}
+
+// regression: each settled answer re-read the whole chat (and every exchange key it had in the index)
+describe('a long chat', () => {
+  it('reads only what was said since the last pass, however long the chat grows', async () => {
+    const w = await world();
+    await grow(w, 300);
+    expect(await w.index.index(w.session.id)).toBe(300);
+    const readAt = async (exchanges: number): Promise<number> => {
+      const firsts = await grow(w, 1, exchanges);
+      w.store.reset();
+      expect(await w.index.index(w.session.id)).toBe(2);
+      const read = w.store.read('messages') + w.store.read('index');
+      expect(await w.index.keys(w.session.id)).toContain(exchangeKey(w.session.id, first(firsts).id));
+      return read;
+    };
+    const early = await readAt(300);
+    await grow(w, 300, 301);
+    await w.index.index(w.session.id);
+    const late = await readAt(601);
+    // the newest exchange indexed before and the new one: two exchanges' messages, and their index rows
+    expect(early).toBeLessThan(12);
+    expect(late).toBe(early);
+    expect(await w.index.keys(w.session.id)).toHaveLength(602);
+  });
+
+  it('keeps where it stands across a restart, and indexes again an older exchange that changed', async () => {
+    const w = await world();
+    const firsts = await grow(w, 50);
+    await w.index.index(w.session.id);
+    // a new index (a restarted hub) goes on from the chat's mark
+    const again = new ChatMessageIndex({ store: w.store, bus: w.bus, log: memoryLog().log, indexer: () => w.indexer });
+    w.store.reset();
+    expect(await again.index(w.session.id)).toBe(1);
+    expect(w.store.read('messages')).toBeLessThan(5);
+    // a late run attached to an old answer: that exchange is indexed again, read on its own
+    const old = first(await w.store.table('messages').find({ where: { turn: firsts[10]?.turn ?? first(firsts).turn, role: 'assistant' }, limit: 1 }).then((p) => p.items));
+    const changed = await w.store.table('messages').update(old.id, { parts: [{ type: 'text', text: 'Answer number 10: water it, and the TOMATOES need stakes.' }] });
+    w.store.reset();
+    await again.index(w.session.id, { changed: [changed] });
+    // the newest exchange, and a page either way around the changed answer
+    expect(w.store.read('messages')).toBeLessThan(25);
+    const page = done<ChatSearchPage>(await w.call('chat_search', { query: 'tomatoes stakes', mode: 'words' }));
+    expect(page.hits.map((h) => h.message)).toEqual([changed.id]);
+  });
+});
+
+describe('a search and a read in a long chat', () => {
+  // regression: both read every message of the chat to give a few
+  it('read the chat a page at a time from where they look, not all of it', async () => {
+    const w = await world();
+    const firsts = await grow(w, 500);
+    w.store.reset();
+    const page = done<ChatSearchPage>(await w.call('chat_search', { query: 'question number 49', mode: 'literal', limit: 1 }));
+    expect(page.hits.map((h) => h.message)).toEqual([firsts[499]?.id]);
+    expect(page.next).toBe(1);
+    expect(w.store.read('messages')).toBeLessThanOrEqual(100);
+    w.store.reset();
+    const read = done<ChatReadResult>(await w.call('chat_read', { message: firsts[250]?.id ?? '', before: 2, after: 2 }));
+    expect(read.messages.map((m) => m.text)).toEqual(['Question number 249 about the garden.', 'Answer number 249: water it.', 'Question number 250 about the garden.', 'Answer number 250: water it.', 'Question number 251 about the garden.']);
+    expect(w.store.read('messages')).toBeLessThan(20);
   });
 });
 

@@ -1,4 +1,7 @@
-/** Suggestions (chat-features 10.1, 10.2): under a user message, chips name the fns and context its embedding suggested. */
+/**
+ * Suggestions (chat-features 10.1, 10.2): under a user message, chips count the fns and context its embedding
+ * suggested (an icon and a count each, named by its label).
+ */
 import { check, feature, find, openSession, settle, tid } from '../kit.ts';
 
 export default feature({
@@ -7,8 +10,8 @@ export default feature({
     const { page } = ctx;
     await openSession(ctx);
     await find(page, 'suggestion-chips');
-    const text = await page.$eval(tid('suggestion-chips'), (el) => el.textContent);
-    check(/fns?|context/i.test(text), 'the chips count suggested fns or context');
+    const labels = await page.$$eval(`${tid('suggestion-chips')} button`, (els) => els.map((el) => el.getAttribute('aria-label') ?? ''));
+    check(labels.some((label) => /^Suggested (fns|context): \d+ used/.test(label)), `the chips count suggested fns or context (${labels.join(', ')})`);
     await ctx.shot('chips');
     const button = await page.$(`${tid('suggestion-chips')} button`);
     check(button !== null, 'a chip opens its list');
