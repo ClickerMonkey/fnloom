@@ -3,9 +3,10 @@
 Every package (`fnloom`, `@fnloom/core`, `@fnloom/sdk`, `@fnloom/hub`, `@fnloom/web`) is released together with the
 same version.
 
-## Unreleased
+## 0.9.1 (2026-12-05)
 
-Chats stay quick when there is a lot of background work, and deleting a chat clears the work it left waiting.
+Updates in the app, chats that stay quick under background work, subagents, shared chats, and context you can bring in
+from your own files and see being found.
 
 - **Chat first.** Work waiting to run now goes in order of priority on every hub, so a message you send runs before a
   backlog of background work (indexing, scheduled jobs, background runs) instead of behind it. Background work still
