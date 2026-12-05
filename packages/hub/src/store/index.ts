@@ -17,11 +17,13 @@ import type { ScalarKey } from './schema.ts';
 import type { RecordQueries } from './records.ts';
 import type { ListQueries } from './lists.ts';
 import type { HubMetaPort } from './hub-meta.ts';
+import type { ExtensionTable, ExtensionTableInfo } from './extension-tables.ts';
 
 export type { RecordCount, RecordFind, RecordFound, RecordQueries } from './records.ts';
 export type { ListColumn, ListCondition, ListFind, ListFound, ListQueries, ListValue, ListValues } from './lists.ts';
 
-export type { ScalarKey } from './schema.ts';
+export type { JsonIndex, ScalarKey } from './schema.ts';
+export type { ExtensionTable, ExtensionTableInfo, ExtensionTableSpec, KeyField, KeyOfFields } from './extension-tables.ts';
 
 /**
  * A filter on one column: equal to a value, one of some values, a bound (`gt`, `gte`, `lt`, `lte`), or whether the
@@ -279,6 +281,11 @@ export interface AyepiPorts {
 export interface HubStore {
   table<K extends TableName>(name: K): HubTable<K>;
   /**
+   * One of an extension's own tables (`extensionTable`), in this store's scope (inside `tx`, the transaction's). It must
+   * be declared (`StoreOptions.tables`, from the extensions' `tables`) so `migrate` made it; refused (`bad-query`) if not.
+   */
+  extensionTable<Row, Key>(table: ExtensionTable<Row, Key>): Table<Row, Key>;
+  /**
    * Run `fn` in one transaction; everything it does through `store` (tables, indexes and ports) commits or rolls back
    * together. Nested `tx` on that store is a savepoint. Inside `fn`, use only `store`: the outer store waits for the
    * transaction to finish, so awaiting it there never returns.
@@ -320,6 +327,8 @@ export interface StoreOptions {
   log?: Logger;
   /** Tunables; the defaults come from the `storeEnv` slice. */
   tuning?: Partial<StoreTuning>;
+  /** The extensions' own tables (`HubExtension.tables`): `migrate` makes and upgrades them with the hub's. */
+  tables?: readonly ExtensionTableInfo[];
 }
 
 /** Opens a store. The SQLite implementation is the default; tests use `:memory:`. */

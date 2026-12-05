@@ -2,7 +2,8 @@
  * The hub's store on any `StoreDriver` (`driver.ts`): the tables (`table.ts`), list and record queries (`lists.ts`,
  * `records.ts`) and migrations (`migrate.ts`) are Kysely over the driver's connection, with the dialect's own SQL from
  * `StoreSql`; the text and vector indexes and the ayepi ports are the driver's. `storeOn` is the `StoreFactory` of a
- * driver; call `migrate()` once on start before using the store.
+ * driver; call `migrate()` once on start before using the store. The extensions' own tables (`extension-tables.ts`,
+ * given in `StoreOptions.tables`) are migrated with the hub's and read through the same `DriverTable`.
  */
 import { type KeyOf, type Page, type RowOf, type TableName } from '@fnloom/core';
 import { type Logger, logger as defaultLogger } from '@ayepi/log';
@@ -14,8 +15,9 @@ import { type StoreTuning, storeEnv } from './env.ts';
 import { StoreError } from './errors.ts';
 import { HybridSearch } from './hybrid.ts';
 import type { AyepiPorts, HubStore, StoreFactory, StoreOptions, HubTable, ScalarPatch, Table, TableQuery, TextIndex, Totals, TotalsQuery, VectorIndex, Where } from './index.ts';
+import { EXTENSION_TABLE_PREFIX, type ExtensionTable, type ExtensionTableInfo } from './extension-tables.ts';
 import { type TableChange, ensureMeta, isChange, migrateTable } from './migrate.ts';
-import { TABLE_DEFS, TABLE_NAMES, tableIndexes, tableLayout } from './schema.ts';
+import { TABLE_DEFS, TABLE_NAMES, tableIndexes, tableJsonIndexes, tableLayout } from './schema.ts';
 import { DriverTable } from './table.ts';
 import { rebuildGroupTree, syncGroupTree } from './context-tree.ts';
 import { SqlRecordQueries, type RecordQueries } from './records.ts';
@@ -70,6 +72,19 @@ interface Shared {
   readonly sql: StoreSql;
   readonly tuning: StoreTuning;
   readonly log: Logger;
+  /** The extensions' own tables, by their name in the database. */
+  readonly tables: ReadonlyMap<string, ExtensionTableInfo>;
+}
+
+/** The extensions' tables by name, each once (two declarations of one name are refused). */
+function declaredTables(tables: readonly ExtensionTableInfo[]): ReadonlyMap<string, ExtensionTableInfo> {
+  const byName = new Map<string, ExtensionTableInfo>();
+  for (const table of tables) {
+    if (!table.name.startsWith(EXTENSION_TABLE_PREFIX)) throw new StoreError('migration', `an extension table's name starts with ${EXTENSION_TABLE_PREFIX}, not ${table.name}`);
+    if (byName.has(table.name)) throw new StoreError('migration', `the extension table ${table.name} is declared twice`);
+    byName.set(table.name, table);
+  }
+  return byName;
 }
 
 /** The codec of a table, typed by its row schema. */
@@ -152,9 +167,9 @@ export class DriverStore implements HubStore {
   }
 
   /** The store on an open connection. Tables are made by `migrate()`. */
-  static on(connection: StoreConnection, sql: StoreSql, options: Pick<StoreOptions, 'log' | 'tuning'> = {}): DriverStore {
+  static on(connection: StoreConnection, sql: StoreSql, options: Pick<StoreOptions, 'log' | 'tuning' | 'tables'> = {}): DriverStore {
     const tuning: StoreTuning = { ...storeEnv.parse(), ...options.tuning };
-    return new DriverStore({ connection, sql, tuning, log: options.log ?? defaultLogger }, connection.root);
+    return new DriverStore({ connection, sql, tuning, log: options.log ?? defaultLogger, tables: declaredTables(options.tables ?? []) }, connection.root);
   }
 
   /** Whether this is a transaction's store. */
@@ -168,27 +183,38 @@ export class DriverStore implements HubStore {
     return new HookedTable(this.#scope, codecOf(name), this.#shared.sql, (scope, keys) => hook(new DriverStore(this.#shared, scope), keys));
   }
 
+  extensionTable<Row, Key>(table: ExtensionTable<Row, Key>): Table<Row, Key> {
+    if (this.#shared.tables.get(table.name) === undefined) {
+      throw new StoreError('bad-query', `the extension table ${table.name} isn't declared: list it in ${table.extension}'s \`tables\` so the store makes it`);
+    }
+    return new DriverTable(this.#scope, new RowCodec(table.name, table.def, table.layout), this.#shared.sql);
+  }
+
   async tx<T>(fn: (store: HubStore) => Promise<T>): Promise<T> {
     return this.#scope.atomic((scope) => fn(new DriverStore(this.#shared, scope)));
   }
 
   async migrate(): Promise<void> {
-    const { log, sql, connection } = this.#shared;
+    const { log, sql, connection, tables } = this.#shared;
     const { changes, indexes } = await this.#scope.atomic(async (scope) => {
       await ensureMeta(scope.db, sql);
       const changes: TableChange[] = [];
       for (const name of TABLE_NAMES) {
-        changes.push(await migrateTable(scope.db, { name, layout: tableLayout(name), indexes: tableIndexes(name) }, sql));
+        changes.push(await migrateTable(scope.db, { name, layout: tableLayout(name), indexes: tableIndexes(name), jsonIndexes: tableJsonIndexes(name) }, sql));
+      }
+      for (const table of tables.values()) {
+        changes.push(await migrateTable(scope.db, { name: table.name, layout: table.layout, indexes: table.indexes, jsonIndexes: table.jsonIndexes }, sql));
       }
       return { changes: changes.filter(isChange), indexes: await connection.migrateIndexes(scope) };
     });
+    await connection.optimize?.();
     for (const change of changes) {
       log.info('store.table.migrated', {
         table: change.table, created: change.created, rebuilt: change.rebuilt, added: change.added, retired: change.retired,
         indexesCreated: change.indexesCreated, indexesDropped: change.indexesDropped,
       });
     }
-    log.info('store.migrated', { tables: TABLE_NAMES.length, changed: changes.length, embedders: indexes.embedders, rebuiltVectors: indexes.rebuiltVectors });
+    log.info('store.migrated', { tables: TABLE_NAMES.length, extensionTables: tables.size, changed: changes.length, embedders: indexes.embedders, rebuiltVectors: indexes.rebuiltVectors });
   }
 
   /** Copy the whole database to a file while it runs, when the driver can (SQLite's `VACUUM INTO`); false when it can't. */

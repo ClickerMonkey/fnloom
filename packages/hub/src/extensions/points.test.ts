@@ -20,7 +20,7 @@ import type { LogRecord } from '@ayepi/log';
 import { memoryLog } from '../testing.ts';
 import type { MetricsServices } from '../metrics/index.ts';
 import { prepareExtensions } from './load.ts';
-import { recorded, testExtension } from './test-fixtures/test-extension.ts';
+import { recorded, TEST_NOTES, testExtension } from './test-fixtures/test-extension.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'harness-ext-'));
 const record = recorded();
@@ -103,6 +103,13 @@ describe('extension points', () => {
     expect(running().services.metrics).toBe(REPLACED_METRICS);
     expect(record.stages).toContain('work.up:true');
     expect(record.settings).toMatchObject({ test: { TEST_EXTENSION_GREETING: 'hi from the extension' } });
+  });
+
+  it('makes its own table with the hub tables, read and written through the store (in transactions too)', async () => {
+    const { store } = running().services;
+    await store.tx(async (tx) => { await tx.extensionTable(TEST_NOTES).put({ id: 'n1', at: 1, text: 'hello' }); });
+    expect(await store.extensionTable(TEST_NOTES).get('n1')).toEqual({ id: 'n1', at: 1, text: 'hello' });
+    expect((await store.extensionTable(TEST_NOTES).find({ order: [['at', 'desc']], limit: 5 })).items).toHaveLength(1);
   });
 
   it('lists the extension for the app and serves its web bundle', async () => {

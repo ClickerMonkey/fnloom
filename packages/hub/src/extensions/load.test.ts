@@ -8,6 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { memoryLog } from '../testing.ts';
 import { extensionSpecifiers, importExtension, prepareExtensions } from './load.ts';
 import { recorded, testExtension } from './test-fixtures/test-extension.ts';
+import { z } from 'zod';
+import { extensionTable } from '../store/extension-tables.ts';
 
 const NOW = Date.parse('2026-12-02T00:00:00Z');
 const DAY = 86_400_000;
@@ -81,5 +83,16 @@ describe('extension loading', () => {
     const extension = testExtension(publicKey, recorded());
     await expect(prepareExtensions([extension], { env: {}, hubKeys: new Set(['TEST_EXTENSION_GREETING']), now: NOW, log: memoryLog().log })).rejects.toThrow(/already the hub's/);
     await expect(prepareExtensions([extension, extension], { env: {}, hubKeys: new Set(), now: NOW, log: memoryLog().log })).rejects.toThrow(/two extensions are named test-extension/);
+  });
+
+  it('refuses a table named for another extension, and one declared twice', async () => {
+    const { publicKey } = await keys();
+    const extension = testExtension(publicKey, recorded());
+    const own = extensionTable(extension.name, 'notes', { row: z.object({ id: z.string() }), key: ['id'] });
+    const other = extensionTable('another', 'notes', { row: z.object({ id: z.string() }), key: ['id'] });
+    const options = { env: {}, hubKeys: new Set<string>(), now: NOW, log: memoryLog().log };
+    await expect(prepareExtensions([{ ...extension, tables: [own] }], options)).resolves.toMatchObject({ loaded: [{ extension: { name: extension.name } }] });
+    await expect(prepareExtensions([{ ...extension, tables: [other] }], options)).rejects.toThrow(/x_another_notes, which is named for another/);
+    await expect(prepareExtensions([{ ...extension, tables: [own, own] }], options)).rejects.toThrow(/declares the table x_test-extension_notes twice/);
   });
 });

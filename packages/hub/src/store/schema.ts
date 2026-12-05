@@ -151,6 +151,47 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   contextTests: [['group']],
 };
 
+/** The JSON fields of any of a row's shapes: the ones stored as one JSON text column. */
+type AnyJsonKey<Row> = Row extends unknown ? Exclude<keyof Row & string, ScalarKey<Row>> : never;
+
+/** A JSON path an index (and a list's field) reads: `$` then dotted plain names, so a path stays a path. */
+export const JSON_PATH = /^\$(?:\.[A-Za-z_][A-Za-z0-9_]*)+$/;
+
+/**
+ * An index on a value inside a JSON column (`column` at `path`), after some scalar columns (`before`) and before others
+ * (`then`): the driver makes it on exactly the SQL its `StoreSql.jsonValue` writes for that path
+ * (`StoreSql.jsonIndexValue`), so a list's filter on that field (`is`, `in`, a bound) finds its rows through it. Only
+ * the rows that hold a value there are in it (a partial index, `where … is not null`), so a field few rows have costs
+ * little, and a read of the rows that have one at all (`notEmpty`) reads just them. A field read with an `absent` value
+ * (`coalesce`) or by `contains` can't use it.
+ */
+export interface JsonIndex<Column extends string = string, Scalar extends string = string> {
+  readonly column: Column;
+  readonly path: `$.${string}`;
+  /** Scalar columns ahead of the value: a read that always filters on them by equality (`system = hub`). */
+  readonly before?: readonly Scalar[];
+  /** Scalar columns after the value: a read's order within one value. */
+  readonly then?: readonly Scalar[];
+}
+
+/**
+ * The indexes on values inside JSON columns (`JsonIndex`), chosen for the lists that filter on them: the context the
+ * hub made (`resources/made.ts`: the hub's own items by origin type, those made from some resources, the `/commands`)
+ * and the items that inject (`catalog/injections.ts`). A driver without `StoreSql.jsonIndexValue` makes none (the
+ * lists still work, reading every row).
+ */
+export const TABLE_JSON_INDEXES: { readonly [K in TableName]?: ReadonlyArray<JsonIndex<AnyJsonKey<RowOf<K>>, AnyScalarKey<RowOf<K>>>> } = {
+  context: [
+    // the made reads always ask for the hub's own items (`system` first): a filter on the origin's uri, its type, or a
+    // `/command` then finds just those rows, whichever is fewer
+    { column: 'origin', path: '$.uri', before: ['system'] },
+    { column: 'origin', path: '$.type', before: ['system'] },
+    { column: 'decl', path: '$.command', before: ['system'] },
+    // the planner's injected items, of every system
+    { column: 'decl', path: '$.inject' },
+  ],
+};
+
 /** The columns of one table: field name → how it is stored. */
 export type Layout = ReadonlyMap<string, ColumnKind>;
 
@@ -227,6 +268,11 @@ export const isScalarKind = (kind: ColumnKind): boolean => kind !== 'json';
 /** The declared indexes of a table, as plain column lists. */
 export function tableIndexes(name: TableName): ReadonlyArray<readonly string[]> {
   return TABLE_INDEXES[name] ?? [];
+}
+
+/** The declared indexes on values inside a table's JSON columns. */
+export function tableJsonIndexes(name: TableName): readonly JsonIndex[] {
+  return TABLE_JSON_INDEXES[name] ?? [];
 }
 
 /** The name of a secondary index: deterministic, so a migration can tell which ones it made. */

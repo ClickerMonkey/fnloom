@@ -140,6 +140,8 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     // vector tables are sized by the embedder's declaration once the index knows it (`vectors.ensure`)
     file: settings.hubEnv.FNLOOM_DB_FILE, now: clock, log,
     tuning: settings.storeEnv,
+    // the extensions' own tables, made and upgraded by `migrate` with the hub's
+    tables: points((e) => e.tables),
   });
   const store = guardedStore(opened, vaultGuard);
   /** Once the lifecycle starts, stopping it closes the store and the log. */

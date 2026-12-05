@@ -7,7 +7,8 @@
  * - the text index and the vector index (`TextIndex`, `VectorIndex`), and the tables they keep (`migrateIndexes`);
  * - the work queue, key/value store, pub/sub and rate store the hub runs on (`AyepiPorts`);
  * - the SQL a dialect writes its own way (`StoreSql`): a value inside a JSON column, "any element of a JSON array
- *   matches", case-insensitive "contains", how a filter value is compared, column types, and a table's columns.
+ *   matches", case-insensitive "contains", how a filter value is compared, column types, a table's columns, and (when
+ *   it can) indexes on values inside JSON (`jsonIndexValue`) and its indexes' null placement (`indexColumn`).
  *
  * SQLite (`store/sqlite.ts`) is the public driver. Another (Postgres, SQL Server) is added by an extension
  * (`HubExtension.storeDrivers`) and chosen with `FNLOOM_STORE`; it needs its capability (`store.<name>`) on.
@@ -65,6 +66,19 @@ export interface StoreSql {
   upsert(db: Db, write: { readonly table: string; readonly key: string; readonly rows: readonly StoredRow[]; readonly conflict: 'nothing' | { readonly update: readonly string[] } }): Promise<bigint>;
   /** A generated integer key column: SQLite's `integer primary key`, Postgres' identity column. */
   generatedKey(column: ColumnDefinitionBuilder): ColumnDefinitionBuilder;
+  /**
+   * The value inside a JSON column at a path, as an index's expression (`JsonIndex`, made by `migrate`): the same value
+   * `jsonValue` reads, written so the database's planner matches the two (SQLite: `json_extract("col", '$.path')` with
+   * the path a constant in both). Only constants, never bound values (an index's definition can't hold one). Absent:
+   * the driver makes no JSON indexes, and lists filter on those fields by reading every row.
+   */
+  jsonIndexValue?(column: string, path: string): RawBuilder<unknown>;
+  /**
+   * One column (or expression) of an index, as the database should order it so the store's `order` walks it (Postgres:
+   * `nulls first`, since its indexes put nulls last by default). Absent: as it is (SQLite's indexes already order
+   * nulls first).
+   */
+  indexColumn?(value: RawBuilder<unknown>): RawBuilder<unknown>;
 }
 
 /** An open connection to a driver's database: what the store is built on. */
@@ -79,6 +93,13 @@ export interface StoreConnection {
   ports(scope: Scope): AyepiPorts;
   /** Make the indexes' own tables (inside `migrate`'s transaction); the embedders whose vectors were dropped and remade. */
   migrateIndexes(scope: Scope): Promise<{ readonly embedders: readonly string[]; readonly rebuiltVectors: readonly string[] }>;
+  /**
+   * Bring the planner's statistics up to date after `migrate` (SQLite: `PRAGMA optimize`, which analyzes the tables
+   * that never were or have grown much since, a bounded sample of each). Without them SQLite guesses every index alike,
+   * and prefers walking the key to reading a small index of the few rows a filter wants. Absent for a database that
+   * keeps its own (Postgres' autovacuum analyzes).
+   */
+  optimize?(): Promise<void>;
   /**
    * Copy the whole database to a new file, consistently, while it runs (SQLite: `VACUUM INTO`). Absent for a driver
    * whose database the hub can't copy itself (Postgres: the deployment's own backup does it, before an update).

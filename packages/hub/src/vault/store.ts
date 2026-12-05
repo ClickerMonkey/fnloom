@@ -8,16 +8,16 @@
  * Left alone: `secrets` (sealed already: its ciphertext is what keeps them) and `connections` (credential envelopes
  * the connection module seals itself). Reads are untouched.
  */
-import type { RowOf, TableName } from '@fnloom/core';
-import type { AyepiPorts, HubPubSub, HubQueue, HubStore, HubTable, TextIndex } from '../store/index.ts';
+import type { TableName } from '@fnloom/core';
+import type { AyepiPorts, HubPubSub, HubQueue, HubStore, HubTable, Table, TextIndex } from '../store/index.ts';
 import type { VaultGuard } from './guard.ts';
 
 /** Tables whose rows are never masked. */
 const EXEMPT: ReadonlySet<TableName> = new Set<TableName>(['secrets', 'connections']);
 
 /** A table that masks every row it writes. */
-function guardedTable<K extends TableName>(table: HubTable<K>, guard: VaultGuard, name: K): HubTable<K> {
-  const mask = (row: RowOf<K>): RowOf<K> => guard.maskValue(row, `store:${name}`).value;
+function guardedTable<Row, Key>(table: Table<Row, Key>, guard: VaultGuard, name: string): Table<Row, Key> {
+  const mask = (row: Row): Row => guard.maskValue(row, `store:${name}`).value;
   return {
     get: (key) => table.get(key),
     find: (query) => table.find(query),
@@ -97,6 +97,8 @@ export function guardedStore(store: HubStore, guard: VaultGuard): HubStore {
       tables.set(name, made);
       return made;
     },
+    // an extension's own table is masked like the hub's (its rows are as likely to hold what a run wrote)
+    extensionTable: (table) => guardedTable(store.extensionTable(table), guard, table.name),
     tx: (fn) => store.tx((inner) => fn(guardedStore(inner, guard))),
     get vectors() { return store.vectors; },
     text,

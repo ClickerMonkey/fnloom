@@ -150,7 +150,7 @@ export interface PrepareOptions {
 }
 
 /**
- * Parse each extension's settings, check its hub fns' names and declarations, and check its license. Throws one error
+ * Parse each extension's settings, check its hub fns' names and declarations and its tables' names, and check its license. Throws one error
  * listing every problem with settings or names.
  */
 export async function prepareExtensions(extensions: readonly HubExtension[], options: PrepareOptions): Promise<HubExtensions & { refresh(now: number): Promise<void> }> {
@@ -178,6 +178,15 @@ export async function prepareExtensions(extensions: readonly HubExtension[], opt
       }
     }
     prepared.push({ extension, settings });
+  }
+  // an extension's tables are its own: named for it, each once
+  const tableNames = new Set<string>();
+  for (const extension of extensions) {
+    for (const table of extension.tables ?? []) {
+      if (table.extension !== extension.name) problems.push(`${extension.name} declares the table ${table.name}, which is named for ${table.extension}`);
+      else if (tableNames.has(table.name)) problems.push(`${extension.name} declares the table ${table.name} twice`);
+      tableNames.add(table.name);
+    }
   }
   // a hub fn may never replace or shadow the hub's own, or another extension's
   if (extensions.some((extension) => (extension.hubFns ?? []).length > 0)) problems.push(...hubFnProblems(extensions, await hubFnNames()));

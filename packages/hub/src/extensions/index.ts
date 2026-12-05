@@ -5,7 +5,7 @@
  *
  * - names the capabilities it can turn on (`capabilities`), and carries the public key its licenses are checked with
  *   (`license`): only capabilities a valid, unexpired license grants are turned on (`capabilities.ts`);
- * - adds or replaces modules (`modules`, `replaceModules`), store drivers, files stores, job queue backends, identity
+ * - adds or replaces modules (`modules`, `replaceModules`), its own tables in the hub's database (`tables`), store drivers, files stores, job queue backends, identity
  *   providers, model-call hooks, default models per person, audit event subscribers, metrics exporters and log transports, scheduled jobs, web API
  *   slices, HTTP routes, marketplace sources, hub fns chat calls (`hubFns`), its own settings (`env`), and a web bundle
  *   the app loads.
@@ -20,6 +20,7 @@ import type { EnvFieldInfo } from '@ayepi/env';
 import type { HubEvents, AuditEventName } from '../bus.ts';
 import type { HubModules, HubServices, ModuleBuild, ModuleContext } from '../boot/index.ts';
 import type { StoreDriver } from '../store/driver.ts';
+import type { ExtensionTableInfo } from '../store/extension-tables.ts';
 import type { FilesBackend } from '../resources/storage.ts';
 import type { QueueBackend } from '../execution/queue-backends.ts';
 import type { IdentityProviderFactory } from '../api/identity-providers.ts';
@@ -80,6 +81,12 @@ export interface HubExtension {
   readonly modules?: Readonly<Record<string, ExtensionModuleFactory>>;
   /** Modules of the hub's to replace (`store` too); the last extension to replace one wins, with a warning. */
   readonly replaceModules?: Partial<HubModules>;
+  /**
+   * Its own tables in the hub's database (`extensionTable`, `store/extension-tables.ts`): the store's `migrate()` makes
+   * and upgrades them with the hub's, on every driver; read and write one with `store.extensionTable(table)`. Each must
+   * name this extension; the load refuses one that doesn't.
+   */
+  readonly tables?: readonly ExtensionTableInfo[];
   /** Store drivers (`FNLOOM_STORE` chooses one; it needs `store.<name>` on). */
   readonly storeDrivers?: readonly StoreDriver[];
   /** Files stores (`FNLOOM_CONTENT_AT` chooses one; it needs its capability on). */

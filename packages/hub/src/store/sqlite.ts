@@ -25,6 +25,9 @@ import { VectorReader } from './vector-thread.ts';
 
 export { SQLITE_SQL };
 
+/** How many entries of each index `PRAGMA optimize` samples (SQLite's `analysis_limit`). */
+const ANALYSIS_LIMIT = 1000;
+
 /** Open a SQLite connection on a file (`:memory:` for tests), making its folder if needed, with the ayepi ports' tables. */
 export function connectSqlite(options: StoreOptions): StoreConnection {
   const tuning: StoreTuning = { ...storeEnv.parse(), ...options.tuning };
@@ -68,6 +71,10 @@ export function connectSqlite(options: StoreOptions): StoreConnection {
       const rebuiltVectors = await createVectorTables(scope, dimensions, log);
       return { embedders: [...dimensions.keys()], rebuiltVectors };
     },
+    // statistics for the planner once the tables and indexes are made: the tables never analyzed, or grown or shrunk
+    // a lot since, each from a bounded sample of its indexes (about 0.3 s for a million rows with five indexes the
+    // first time; nothing when they are current)
+    optimize: () => rootScope.exclusive(() => { database.exec(`PRAGMA analysis_limit = ${ANALYSIS_LIMIT}; PRAGMA optimize = 0x10002;`); }),
     // a consistent copy while the hub runs: `VACUUM INTO` reads one snapshot and never blocks readers (an in-memory
     // database has none to keep)
     ...(onDisk ? {
@@ -77,6 +84,8 @@ export function connectSqlite(options: StoreOptions): StoreConnection {
       },
     } : {}),
     close: async () => {
+      // what this connection's reads showed would gain from fresh statistics, as SQLite advises before closing
+      try { database.pragma('optimize'); } catch (error) { log.warn('store.optimize.failed', {}, error); }
       await reader?.close();
       raw.pubsub.close();
       raw.bus?.close();
