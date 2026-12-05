@@ -81,8 +81,15 @@ export interface ContentStore {
   open(hash: string): Promise<{ stream: ReadableStream<Uint8Array>; size: number; mime: string } | undefined>;
   /** A presigned upload; `finish` hashes it into a content ref. Refused above the hub's upload limit. */
   presignUpload(input: { mime: string; size: number }): Promise<{ url: string; upload: string }>;
-  /** Hash a finished upload into a content ref. Refused when it is missing or isn't the size that was declared. */
-  finish(upload: string): Promise<ContentRef>;
+  /**
+   * Hash a finished upload into a content ref. Refused when it is missing or isn't the size that was declared. `by`:
+   * the person who uploaded it, remembered so what they hand over later can be checked as theirs (`uploadedBy`).
+   */
+  finish(upload: string, by?: ActorId): Promise<ContentRef>;
+  /** Whether this person uploaded these bytes (a finished upload of theirs hashed to it). Absent: the store doesn't remember. */
+  uploadedBy?(hash: string, by: ActorId): Promise<boolean>;
+  /** How many bytes are stored under a hash, read from the store (not from what anyone declared); undefined when none are. */
+  size?(hash: string): Promise<number | undefined>;
   /** A presigned download that saves as `name`. */
   presignDownload(ref: ContentRef, name: string): Promise<string>;
   /**

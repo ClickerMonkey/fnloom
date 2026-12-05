@@ -26,11 +26,11 @@ import {
   byModel, byPerson, ContextReceiptId, ContextSourceAddArgs, ContextSourceUpdateArgs, contextLevels, DEFAULT_SOURCE_RULES, extensionOf, fileFamilyOf, groupLineage, levelReaches, LISTING_PAGE_MAX, mintId,
   NO_COUNTS, normalSourcePath, sourceCostColumns, SOURCE_LLM_BATCH, parentDirs, ruledOutBy, scheduleMinutes, SOURCE_FILE_VERSIONS, SOURCE_KINDS, SourceDecide, SourceRules, type SourceSyncId, type SourceRulesPatch, underDir, defaultGroup,
   type ActorId, type ContentRef, type ContextGroupId, type ContextGroupRecord, type ContextSourceId, type ContextSourceRecord, type ContextSourceRemoved, type ContextSourcesQuery,
-  type ContextSourceUpdated, type ContextSourceView, type IdRandom, type ListedFile, type ModelInfo, type QualifiedName, type SourceAuditPage, type SourceAuditRecord,
+  type ContextSourceUpdated, type ContextSourceView, type IdRandom, type ListedFile, type ModelInfo, type QualifiedName, type ResourceUri, type SourceAuditPage, type SourceAuditRecord,
   type SourceChange, type SourceCounts, type SourceDecideArgs, type SourceDecideResult, type SourceDecision, type SourceFileReadyArgs, type SourceFileRecord, type SourceFilesPage,
   type SourceFilesQuery, type SourceKindInfo, type SourceListPageArgs, type SourceListPageResult, type SourceListPreviewArgs, type SourcePauseArgs, type SourcePauseResult,
   type SourcePreview, type SourceReevaluateArgs, type SourceReevaluateResult, type SourceReleaseArgs, type SourceRollbackArgs, type SourceRollbackResult, type SourceRulesEffect,
-  type SourceSyncArgs, type SourceSyncRecord, type SourceSyncStarted, type SourceSyncsPage, type SourceWanted, type Usd,
+  type SourceSyncArgs, type SourceSyncRecord, type SourceSyncStarted, type SourceSyncsPage, type SourceWanted, type Usd, spendDay,
 } from '@fnloom/core';
 import type { ContentStore } from '../api/index.ts';
 import type { EventBus } from '../bus.ts';
@@ -45,7 +45,7 @@ import { importTags, type ImportQueue } from './imports.ts';
 import type { SourceKinds, SourceSession } from './kinds.ts';
 import { findPersonalData } from './personal.ts';
 import { folderOf, type PickerChoice, type SourcePicker } from './pick.ts';
-import type { AbsoluteRemoval } from './removal.ts';
+import { itemsFrom, type AbsoluteRemoval } from './removal.ts';
 
 /** How long the viewers of a group are remembered for live events (ms). */
 const AUDIENCE_TTL = 30_000;
@@ -58,6 +58,8 @@ const FILES_PAGE = 100;
 /** How many paths one `decided` or `imported` event carries. */
 const EVENT_PATHS = 200;
 const DAY = 86_400_000;
+/** The most one zip unpacks to in all when the hub doesn't say (4 GiB). */
+export const ZIP_MAX_BYTES = 4 * 1024 ** 3;
 
 /** What the sources service uses. */
 export interface SourcesDeps {
@@ -70,7 +72,7 @@ export interface SourcesDeps {
   readonly library: () => Pick<ResourceLibrary, 'keepMade' | 'rename'>;
   readonly forms: () => Pick<FormService, 'primary'>;
   readonly context: () => Pick<ContextLibrary, 'fromResource'>;
-  readonly content: Pick<ContentStore, 'put' | 'has' | 'read'>;
+  readonly content: Pick<ContentStore, 'put' | 'has' | 'read' | 'uploadedBy' | 'size'>;
   readonly picker: SourcePicker;
   readonly removal: AbsoluteRemoval;
   readonly queue: ImportQueue;
@@ -80,18 +82,26 @@ export interface SourcesDeps {
   readonly notify?: (input: NotificationInput) => Promise<unknown>;
   /** Where computer time spent converting files is recorded (`computeMs`, attributed to the source); none: not recorded. */
   readonly ledger?: Pick<Ledger, 'record'>;
-  readonly settings: { readonly maxFiles: number; readonly maxBytes: number };
+  /** `zipMaxBytes`: the most one zip may unpack to in all (`FNLOOM_SOURCE_ZIP_MAX_BYTES`). */
+  readonly settings: { readonly maxFiles: number; readonly maxBytes: number; readonly zipMaxBytes?: number };
   readonly random?: IdRandom;
 }
 
 /**
- * What a source spent in its budget's period (checked before every batch it decides): its period's syncs' `spent`,
- * added up by the database, no sync read.
+ * What a source spent in its budget's period (checked before every batch it decides): the syncs started in the period,
+ * added up by the database, and what the one sync started before the period's start spent after it (a source runs one
+ * sync at a time, so at most one sync crosses the start; its spend is kept by day).
  */
 export async function sourceSpent(store: HubStore, source: Pick<ContextSourceRecord, 'id' | 'budget'>, now: number): Promise<Usd> {
   const from = periodStart(source.budget?.period ?? 'total', now);
-  const [total] = await store.table('sourceSyncs').totals({ where: { source: source.id, startedAt: { gte: from } }, sum: ['spent'] });
-  return total?.sums['spent'] ?? 0;
+  const table = store.table('sourceSyncs');
+  const [total] = await table.totals({ where: { source: source.id, startedAt: { gte: from } }, sum: ['spent'] });
+  const within = total?.sums['spent'] ?? 0;
+  if (from === 0) return within;
+  const [before] = (await table.find({ where: { source: source.id, startedAt: { lt: from } }, order: [['startedAt', 'desc']], limit: 1 })).items;
+  const day = spendDay(from);
+  const carried = Object.entries(before?.spentByDay ?? {}).reduce((sum, [on, usd]) => (on >= day ? sum + usd : sum), 0);
+  return within + carried;
 }
 
 /** The start of a budget's period. */
@@ -277,9 +287,7 @@ export class ContextSources {
     const source = await this.#seen(id, asker, 'manage');
     this.#deps.queue.cancel(source.id);
     const files = await allRows(this.#deps.store.table('sourceFiles'), { where: { source: source.id } });
-    const items = files.flatMap((row) => row.items);
-    const resources = files.flatMap((row) => (row.resource === undefined ? [] : [row.resource]));
-    const removed = await this.#deps.removal.remove({ items, resources, by: who.actor, why: `the source "${source.name}" was removed` });
+    const removed = await this.#deps.removal.remove({ ...(await this.#madeFrom(files)), by: who.actor, why: `the source "${source.name}" was removed` });
     await this.#deps.store.table('sourceFiles').removeWhere({ source: source.id });
     await this.#deps.store.table('sourceSyncs').removeWhere({ source: source.id });
     await this.#deps.store.table('contextSources').remove(source.id);
@@ -296,9 +304,11 @@ export class ContextSources {
     const source = await this.#seen(input.source, asker, 'add');
     const driver = this.#deps.kinds.get(source.kind);
     if (driver === undefined) throw reject(422, 'KIND_UNAVAILABLE', `${source.kind} sources can't sync on this hub`);
+    // an uploaded zip: bytes this person uploaded, at the size the store holds
+    const upload = input.upload === undefined ? undefined : await this.#handedOver(input.upload, who);
     if (input.dryRun === true) {
       if (driver.listing === 'client') return { preview: { ...this.#emptyPreview(source), problem: 'The browser lists this source: send its names to previewSourceList.' } };
-      const session = await this.#open(source, input.upload);
+      const session = await this.#open(source, upload);
       try {
         const files: ListedFile[] = [];
         for await (const page of session.list(AbortSignal.timeout(10 * 60_000))) files.push(...page.files);
@@ -314,8 +324,8 @@ export class ContextSources {
       if (driver.listing === 'client') return { sync: running };
       throw reject(409, 'SYNC_RUNNING', `"${source.name}" is syncing already`);
     }
-    if (driver.listing === 'hub' && driver.kind === 'zip' && input.upload === undefined) throw reject(422, 'NO_UPLOAD', 'upload the .zip to sync from');
-    const sync = await this.#startSync(source, who.actor, 'sync', input.upload);
+    if (driver.listing === 'hub' && driver.kind === 'zip' && upload === undefined) throw reject(422, 'NO_UPLOAD', 'upload the .zip to sync from');
+    const sync = await this.#startSync(source, who.actor, 'sync', upload);
     if (driver.listing === 'hub') {
       const work = this.#hubSync(sync, options.scheduled === true ? 0 : 1).catch(async (error: unknown) => { await this.#fail(sync, error); });
       this.#track(source.id, work);
@@ -364,14 +374,14 @@ export class ContextSources {
     const row = path === undefined ? undefined : await this.#deps.store.table('sourceFiles').get({ source: source.id, path });
     if (row === undefined) throw reject(404, 'NO_FILE', `the source has no file ${args.path}`);
     if (row.decision !== 'included') throw reject(409, 'NOT_INCLUDED', `${row.path} is ${row.decision}, not included`);
-    if (!(await this.#deps.content.has(args.content))) throw reject(404, 'CONTENT_NOT_FOUND', 'upload the file first');
-    if (args.content.size > Math.min(source.rules.maxBytes, this.#deps.settings.maxBytes)) throw reject(413, 'TOO_LARGE', `${row.path} is larger than the source takes`);
+    const content = await this.#handedOver(args.content, who);
+    if (content.size > Math.min(source.rules.maxBytes, this.#deps.settings.maxBytes)) throw reject(413, 'TOO_LARGE', `${row.path} is larger than the source takes`);
     // the same bytes already imported: nothing to do
-    if (row.import === 'imported' && row.content?.hash === args.content.hash) return row;
-    const ready = await this.#deps.store.table('sourceFiles').put({ ...row, import: 'uploaded', hash: args.content.hash });
+    if (row.import === 'imported' && row.content?.hash === content.hash) return row;
+    const ready = await this.#deps.store.table('sourceFiles').put({ ...row, import: 'uploaded', hash: content.hash });
     const sync = await this.#deps.store.table('sourceSyncs').get(args.sync);
     if (sync !== undefined) await this.#count(sync.id, { uploaded: 1 });
-    this.#enqueue(source, ready, args.content, sync?.number ?? source.version, 1);
+    this.#enqueue(source, ready, content, sync?.number ?? source.version, 1);
     return ready;
   }
 
@@ -388,6 +398,8 @@ export class ContextSources {
       const claimed = await this.#deps.store.table('contextSources').put(next === undefined ? fresh : { ...fresh, nextSync: next });
       const driver = this.#deps.kinds.get(claimed.kind);
       if (driver === undefined) continue;
+      // its work runs as its owner: an owner who can no longer add to the group stops it
+      if (!(await this.#ownerMayAdd(claimed))) { await this.#ownerLost(claimed); continue; }
       due += 1;
       if (driver.listing === 'client') { await this.#tell(claimed, { type: 'due' }); continue; }
       const running = claimed.syncing === undefined ? undefined : await this.#deps.store.table('sourceSyncs').get(claimed.syncing);
@@ -400,6 +412,7 @@ export class ContextSources {
     for await (const row of rows(this.#deps.store.table('sourceFiles'), { where: { import: 'uploaded' } })) {
       const source = await this.#deps.store.table('contextSources').get(row.source);
       if (source === undefined || source.paused !== undefined || row.hash === undefined) continue;
+      if (!(await this.#ownerMayAdd(source))) { await this.#ownerLost(source); continue; }
       const content = await this.#contentOf(row);
       if (content !== undefined) this.#enqueue(source, row, content, source.version, 0);
     }
@@ -581,7 +594,7 @@ export class ContextSources {
     const sync = await this.#startSync(source, who.actor, 'rollback');
     const table = this.#deps.store.table('sourceFiles');
     for (const row of dropped) {
-      await this.#deps.removal.remove({ items: row.items, resources: row.resource === undefined ? [] : [row.resource], by: who.actor, why: `rolled back to version ${String(args.to)}` });
+      await this.#deps.removal.remove({ ...(await this.#madeFrom([row])), by: who.actor, why: `rolled back to version ${String(args.to)}` });
       const { content: _content, importedIn: _in, importedAt: _at, resource: _resource, import: _import, ...rest } = row;
       await table.put({ ...rest, items: [], versions: [], ...(row.decision === 'included' ? { import: 'wanted' as const } : {}) });
     }
@@ -591,13 +604,14 @@ export class ContextSources {
       if (version === undefined) continue;
       const updated = await table.put({ ...row, import: 'uploaded', hash: version.content.hash, versions: row.versions.filter((one) => one.sync < version.sync) });
       back.push(updated);
-      this.#enqueue(source, updated, version.content, version.sync, 1, { skipCheck: true, version: version.sync });
+      // checked again: the personal-data check may be on now when it wasn't then
+      this.#enqueue(source, updated, version.content, version.sync, 1, { version: version.sync });
     }
     for (const row of undecided) {
       const fresh = await table.get({ source: source.id, path: row.path });
       if (fresh === undefined || !byModel(fresh.decidedBy)) continue;
-      if (fresh.items.length > 0 || fresh.resource !== undefined) {
-        await this.#deps.removal.remove({ items: fresh.items, resources: fresh.resource === undefined ? [] : [fresh.resource], by: who.actor, why: `rolled back to version ${String(args.to)}` });
+      if (fresh.items.length > 0 || fresh.resource !== undefined || fresh.versions.length > 0) {
+        await this.#deps.removal.remove({ ...(await this.#madeFrom([fresh])), by: who.actor, why: `rolled back to version ${String(args.to)}` });
       }
       const { decidedBy: _by, decidedAt: _at, decidedIn: _in, probability: _p, call: _call, content: _content, importedIn: _imp, importedAt: _impAt, resource: _res, import: _import, ...rest } = fresh;
       await table.put({ ...rest, decision: 'pending', items: [], versions: [], reason: `Undecided again by the rollback to version ${String(args.to)}.` });
@@ -619,7 +633,10 @@ export class ContextSources {
   async #open(source: ContextSourceRecord, upload: ContentRef | undefined): Promise<SourceSession> {
     const driver = this.#deps.kinds.get(source.kind);
     if (driver?.open === undefined) throw reject(422, 'KIND_UNAVAILABLE', `${source.kind} sources are listed by the browser`);
-    return driver.open(source, { upload, cursor: source.cursor, read: (ref) => this.#deps.content.read(ref, 0, ref.size) }, AbortSignal.timeout(10 * 60_000));
+    return driver.open(source, {
+      upload, cursor: source.cursor, read: (ref) => this.#deps.content.read(ref, 0, ref.size),
+      maxBytes: Math.min(source.rules.maxBytes, this.#deps.settings.maxBytes), maxTotalBytes: this.#deps.settings.zipMaxBytes ?? ZIP_MAX_BYTES,
+    }, AbortSignal.timeout(10 * 60_000));
   }
 
   /** A new sync (a version): the source is busy with it. */
@@ -972,6 +989,8 @@ export class ContextSources {
   async #mayGoOn(source: ContextSourceRecord): Promise<boolean> {
     const fresh = await this.#source(source.id);
     if (fresh.paused !== undefined) return false;
+    // deciding is charged to the owner too
+    if (!(await this.#ownerMayAdd(fresh))) { await this.#ownerLost(fresh); return false; }
     if (fresh.budget === undefined) return true;
     const spent = await this.#spent(fresh);
     if (spent < fresh.budget.maxCost) return true;
@@ -1001,6 +1020,8 @@ export class ContextSources {
     const source = await this.#deps.store.table('contextSources').get(sourceId);
     const row = await table.get({ source: sourceId, path });
     if (source === undefined || row?.decision !== 'included' || source.paused !== undefined) return;
+    // checked at every import, not only when the sync started: the owner may have lost access since
+    if (!(await this.#ownerMayAdd(source))) { await this.#ownerLost(source); return; }
     const syncs = await allRows(this.#deps.store.table('sourceSyncs'), { where: { source: sourceId, number: syncNumber } });
     const sync = syncs[0];
     await table.put({ ...row, import: 'importing' });
@@ -1013,14 +1034,21 @@ export class ContextSources {
       signal.throwIfAborted();
       let personal: string | undefined;
       if (source.personalData !== 'off' && options.skipCheck !== true) {
-        const text = await this.#deps.forms().primary(resource.uri, who, { make: true, signal }).then((primary) => primary.text).catch(() => '');
-        personal = findPersonalData(text).summary;
+        // a file whose text can't be read (conversion failed or timed out, a scan with no text) isn't let through unchecked
+        const read = await this.#deps.forms().primary(resource.uri, who, { make: true, signal }).then(
+          (primary): { text: string } | { problem: string } => (primary.text.trim() === '' && content.size > 0 ? { problem: 'no text could be read from it to check' } : { text: primary.text }),
+          (error: unknown): { problem: string } => {
+            signal.throwIfAborted();
+            return { problem: `its text couldn't be read to check (${(error instanceof Error ? error.message : String(error)).slice(0, 200)})` };
+          },
+        );
+        personal = 'problem' in read ? `not checked: ${read.problem}` : findPersonalData(read.text).summary;
         if (personal !== undefined && source.personalData === 'hold') {
           await table.put({ ...row, import: 'held', personal, resource: resource.uri, hash: content.hash, content });
           if (sync !== undefined) await this.#count(sync.id, { held: 1 });
           await this.#deps.notify?.({
             user: source.owner, reason: 'context', tone: 'info', title: `"${source.name}" holds files for you`,
-            body: `${path} looks like it has personal data (${personal}). Let it in or exclude it on the Sources tab.`, link: { source: source.id }, key: `source-held:${source.id}`,
+            body: `${'problem' in read ? `${path} couldn't be checked for personal data: ${read.problem}.` : `${path} looks like it has personal data (${personal}).`} Let it in or exclude it on the Sources tab.`, link: { source: source.id }, key: `source-held:${source.id}`,
           }).catch(() => undefined);
           await this.#tell(source, { type: 'imported', files: [{ path, import: 'held', items: 0 }] });
           return;
@@ -1104,8 +1132,8 @@ export class ContextSources {
 
   /** Remove a file's context and content absolutely, keep the one-line note, and record the file without them. */
   async #removeFile(source: ContextSourceRecord, row: SourceFileRecord, by: ActorId, why: string, action: 'removed-file' | 'gone' = 'removed-file'): Promise<number> {
-    const had = row.items.length > 0 || row.resource !== undefined;
-    if (had) await this.#deps.removal.remove({ items: row.items, resources: row.resource === undefined ? [] : [row.resource], by, why: `${row.path}: ${why}` });
+    const had = row.items.length > 0 || row.resource !== undefined || row.versions.length > 0;
+    if (had) await this.#deps.removal.remove({ ...(await this.#madeFrom([row])), by, why: `${row.path}: ${why}` });
     const { content: _content, importedIn: _in, importedAt: _at, resource: _resource, import: _import, personal: _personal, failure: _failure, ...rest } = row;
     await this.#deps.store.table('sourceFiles').put({ ...rest, items: [], versions: [] });
     if (had) {
@@ -1113,6 +1141,25 @@ export class ContextSources {
       await this.#audit(source, by, action, `${row.path}: removed (${String(row.items.length)} context items and its content), by ${whom}: ${why}`, row.path);
     }
     return had ? 1 : 0;
+  }
+
+  /**
+   * What removing files takes away: their items (the ledger's, and any other item made from their resource), their
+   * resources, and the bytes of their earlier versions.
+   */
+  async #madeFrom(files: readonly SourceFileRecord[]): Promise<{ items: QualifiedName[]; resources: ResourceUri[]; contents: string[] }> {
+    const items = new Set<QualifiedName>();
+    const resources: ResourceUri[] = [];
+    const contents = new Set<string>();
+    for (const row of files) {
+      for (const item of row.items) items.add(item);
+      if (row.resource !== undefined) {
+        resources.push(row.resource);
+        for (const record of await itemsFrom(this.#deps.store, row.resource)) items.add(record.name);
+      }
+      for (const version of row.versions) contents.add(version.content.hash);
+    }
+    return { items: [...items], resources, contents: [...contents] };
   }
 
   /** The rules changed: what they drop now is ruled out (and removed when it was imported); what they let through now waits for a decision. */
@@ -1227,6 +1274,23 @@ export class ContextSources {
     return (folder) => byFolder.get(folder) ?? [];
   }
 
+  /** Whether a source's owner, whose rights its imports run with, may still add to its group (and is still on the hub). */
+  async #ownerMayAdd(source: ContextSourceRecord): Promise<boolean> {
+    const owner = await this.#deps.store.table('actors').get(source.owner);
+    if (owner === undefined || owner.disabled) return false;
+    return this.#may(await this.#deps.owners().asker({ actor: source.owner }), source.group, 'add');
+  }
+
+  /** The owner lost access: the source pauses (once) with why, and tells its viewers. */
+  async #ownerLost(source: ContextSourceRecord): Promise<void> {
+    const fresh = await this.#deps.store.table('contextSources').get(source.id);
+    if (fresh === undefined || fresh.paused !== undefined) return;
+    await this.#pauseOne(fresh, {
+      why: 'person', by: this.#deps.hubActor, at: this.#deps.clock(),
+      note: 'Its owner can no longer add to this group, and its files are imported as them. Give them access again, or add the source again as someone who can.',
+    });
+  }
+
   async #pauseOne(source: ContextSourceRecord, paused: NonNullable<ContextSourceRecord['paused']>): Promise<void> {
     this.#deps.queue.cancel(source.id);
     await this.#deps.store.table('contextSources').put({ ...source, paused, state: 'paused', updatedAt: this.#deps.clock() });
@@ -1242,10 +1306,13 @@ export class ContextSources {
     await this.#audit(resumed, by, 'resumed', 'Resumed.');
     await this.#progress(source.id);
     if (running?.status === 'running' && running.listed) this.#kickDeciding(source.id, running.id, 1);
-    // what was uploaded before the pause is imported now
-    for await (const row of rows(this.#deps.store.table('sourceFiles'), { where: { source: source.id, import: 'uploaded' } })) {
-      const content = await this.#contentOf(row);
-      if (content !== undefined) this.#enqueue(resumed, row, content, resumed.version, 1);
+    // what was uploaded before the pause is imported now, and what the pause stopped part-way (its import may still be
+    // winding down: the queue runs it again once it has)
+    for (const state of ['uploaded', 'importing'] as const) {
+      for await (const row of rows(this.#deps.store.table('sourceFiles'), { where: { source: source.id, import: state } })) {
+        const content = await this.#contentOf(row);
+        if (content !== undefined) this.#enqueue(resumed, row, content, resumed.version, 1);
+      }
     }
     const wanted = await allRows(this.#deps.store.table('sourceFiles'), { where: { source: source.id, import: 'wanted' } });
     if (wanted.length > 0) await this.#wantedNow(resumed, wanted.map((row) => row.path));
@@ -1270,6 +1337,19 @@ export class ContextSources {
       this.#sessions.delete(last.id);
       await session.close?.();
     }
+  }
+
+  /**
+   * Bytes a person hands over (a file the browser uploaded, a zip): they must be stored and uploaded by this person, so
+   * nobody imports content they only know the hash of; the size is the stored one, never the one sent.
+   */
+  async #handedOver(ref: ContentRef, who: Asking): Promise<ContentRef> {
+    const { content } = this.#deps;
+    const size = content.size === undefined ? ((await content.has(ref)) ? ref.size : undefined) : await content.size(ref.hash);
+    const theirs = content.uploadedBy === undefined || (await content.uploadedBy(ref.hash, who.actor));
+    // the same answer either way: whether someone else's bytes exist is not told
+    if (size === undefined || !theirs) throw reject(404, 'CONTENT_NOT_FOUND', 'upload the file first');
+    return { ...ref, size };
   }
 
   /** The content a ledger row was uploaded as. */
@@ -1305,8 +1385,12 @@ export class ContextSources {
     const sync = await this.#deps.store.table('sourceSyncs').get(id);
     if (sync === undefined) return;
     const next = { decide: sync.cost.decide + (cost.decide ?? 0), llm: sync.cost.llm + (cost.llm ?? 0), convert: sync.cost.convert + (cost.convert ?? 0), calls: sync.cost.calls + calls };
+    // what it spent today too, so a budget period starting while it runs counts what it spends after the start
+    const spent = (cost.decide ?? 0) + (cost.llm ?? 0) + (cost.convert ?? 0);
+    const day = spendDay(this.#deps.clock());
+    const spentByDay = spent === 0 ? sync.spentByDay : { ...sync.spentByDay, [day]: (sync.spentByDay?.[day] ?? 0) + spent };
     // the totals a budget and a cost per call add up in the database, kept with the cost
-    await this.#deps.store.table('sourceSyncs').put({ ...sync, cost: next, ...sourceCostColumns(next) });
+    await this.#deps.store.table('sourceSyncs').put({ ...sync, cost: next, ...sourceCostColumns(next), ...(spentByDay === undefined ? {} : { spentByDay }) });
   }
 
   async #audit(source: Pick<ContextSourceRecord, 'id'>, by: ActorId, action: SourceAuditRecord['action'], note: string, path?: string): Promise<void> {

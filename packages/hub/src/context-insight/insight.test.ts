@@ -25,7 +25,7 @@ const view = (id: string, level: ContextGroupView['level'], parent?: string): Co
   id, name: id, ...(parent === undefined ? {} : { parent }), owner: ADA, level, path: parent === undefined ? [id] : [parent, id], items: 0, proposals: 0, wellKnown: false,
 });
 
-async function rig(level: ContextGroupView['level'] = 'manage') {
+async function rig(level: ContextGroupView['level'] = 'manage', has?: (capability: string) => boolean) {
   const store = await testStore();
   const bus = new RecordingBus();
   let n = 0;
@@ -38,7 +38,7 @@ async function rig(level: ContextGroupView['level'] = 'manage') {
     owners: () => ({ tree: () => Promise.resolve({ groups }) }),
     catalog: () => ({ context: () => Promise.resolve(undefined) }), decider: () => ({ model: () => Promise.resolve({ problem: 'none' }), ask: () => Promise.reject(new Error('none')) }),
     search: () => ({ search: () => Promise.resolve({ items: [] }) }), access: () => Promise.reject(new Error('unused')), llm: () => ({ chat: () => Promise.reject(new Error('unused')) }),
-    explainModel: () => Promise.resolve(undefined),
+    explainModel: () => Promise.resolve(undefined), has,
   });
   return { store, ledger, insight, bus };
 }
@@ -125,6 +125,15 @@ describe('usage, traces, activity, feedback and health', () => {
   });
 });
 
+describe('the Contributors tab', () => {
+  it('is refused on a hub without the edition that includes it', async () => {
+    const { insight } = await rig('manage', () => false);
+    await expect(insight.views.contributors({ group: 'shared', days: 30 }, { actor: ADA, admin: true })).rejects.toMatchObject({ status: 403, code: 'PRO_ONLY' });
+    const on = await rig('manage', (capability) => capability === 'people.manage');
+    await expect(on.insight.views.contributors({ group: 'shared', days: 30 }, { actor: ADA, admin: true })).resolves.toMatchObject({ rows: [] });
+  });
+});
+
 describe('a group budget set by its managers, and the Context page choices kept per person', () => {
   it('lets a manager set and clear their group’s budget, never above one that covers it, and tells the audit', async () => {
     const { store, insight, bus } = await rig();
@@ -146,6 +155,30 @@ describe('a group budget set by its managers, and the Context page choices kept 
       [BOB, { kind: 'context-budget', group: 'grp_hr', action: 'set', maxCost: 1, days: 30 }],
       [BOB, { kind: 'context-budget', group: 'grp_hr', action: 'cleared' }],
     ]);
+  });
+
+  it('compares budgets over the same length of time', async () => {
+    const { store, insight } = await rig();
+    // $1 a day lets $30 through over 30 days, not $1
+    await store.table('budgets').put({ id: BudgetId.parse('bgt_hub'), target: { scope: 'hub' }, period: { window: DAY }, maxCost: 1, onLimit: 'refuse', setBy: ADA });
+    await expect(insight.budgets.set({ group: 'shared', maxCost: 20, days: 30, onLimit: 'ask' }, { actor: BOB, admin: false })).resolves.toMatchObject({ rule: { maxCost: 20 } });
+    await expect(insight.budgets.set({ group: 'grp_hr', maxCost: 25, days: 30, onLimit: 'ask' }, { actor: BOB, admin: false }))
+      .rejects.toThrow("$25.00 is more than the shared group's budget of $20.00 over 30 days");
+    await expect(insight.budgets.set({ group: 'shared', maxCost: 31, days: 30, onLimit: 'ask' }, { actor: BOB, admin: false }))
+      .rejects.toThrow('$31.00 is more than the hub budget of $1.00 over 1 day (at most $30.00 over 30 days)');
+  });
+
+  it('lowers the budgets of groups under one that is lowered, and says so', async () => {
+    const { store, insight, bus } = await rig();
+    await insight.budgets.set({ group: 'shared', maxCost: 10, days: 30, onLimit: 'ask' }, { actor: BOB, admin: false });
+    await insight.budgets.set({ group: 'grp_hr', maxCost: 8, days: 30, onLimit: 'ask' }, { actor: BOB, admin: false });
+    const lowered = await insight.budgets.set({ group: 'shared', maxCost: 5, days: 30, onLimit: 'ask' }, { actor: BOB, admin: false });
+    expect(lowered.lowered).toEqual([{ group: 'grp_hr', maxCost: 5 }]);
+    const hr = (await store.table('budgets').find({ limit: 10 })).items.find((one) => one.target.scope === 'contextGroup' && one.target.group === 'grp_hr');
+    expect(hr?.maxCost).toBe(5);
+    expect(bus.of('permission.changed').at(-1)?.change).toEqual({ kind: 'context-budget', group: 'grp_hr', action: 'set', maxCost: 5, days: 30 });
+    // one under it that fits stays as it is
+    expect((await insight.budgets.set({ group: 'shared', maxCost: 6, days: 30, onLimit: 'ask' }, { actor: BOB, admin: false })).lowered).toBeUndefined();
   });
 
   it('refuses someone who only views the group', async () => {

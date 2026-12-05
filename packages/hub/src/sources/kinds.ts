@@ -33,7 +33,17 @@ export interface SourceOpenInput {
   readonly upload?: ContentRef | undefined;
   readonly cursor?: string | undefined;
   readonly read: (ref: ContentRef) => Promise<Uint8Array>;
+  /**
+   * The most bytes one file may be (the source's limit or the hub's, the smaller): a read stops as soon as a file
+   * passes it, so a file never takes more memory than that, whatever its listing said.
+   */
+  readonly maxBytes: number;
+  /** The most bytes all of one session's reads may add up to (a zip's whole uncompressed size). */
+  readonly maxTotalBytes: number;
 }
+
+/** A read that stopped because a file, or all of a session's files, passed a limit. */
+export class TooLarge extends Error {}
 
 /**
  * A kind of source. `listing: 'client'` kinds (a local folder, picked files) are listed by the browser and need no
@@ -68,6 +78,13 @@ export const ZIP_KIND: SourceKindDriver = {
     if (input.upload === undefined) throw new Error('A zip source syncs from an uploaded .zip file; upload one.');
     const zip = await JSZip.loadAsync(await input.read(input.upload));
     const entries = Object.values(zip.files);
+    // each file entry by its path, once (a later entry with the same path wins, as when the zip is unpacked)
+    const byPath = new Map<string, JSZip.JSZipObject>();
+    for (const entry of entries) {
+      const path = entry.dir ? undefined : normalSourcePath(entry.name);
+      if (path !== undefined) byPath.set(path, entry);
+    }
+    let total = 0;
     return {
       // every entry once, folders too (a folder may be decided for everything under it); paths that climb out are dropped
       *list() {
@@ -75,21 +92,76 @@ export const ZIP_KIND: SourceKindDriver = {
         for (const entry of entries) {
           const path = normalSourcePath(entry.name);
           if (path === undefined) continue;
-          // jszip keeps the size it read in its private data; a folder has none
+          // jszip keeps the size it read in its private data; a folder has none. The zip says it, so it is only a guide:
+          // reading counts the real bytes
           const size = entry.dir ? 0 : sizeOf(entry);
           files.push({ path, ...(entry.dir ? { dir: true } : {}), size, modified: entry.date.getTime() });
         }
         for (let i = 0; i < files.length; i += 1000) yield { files: files.slice(i, i + 1000) };
       },
-      async read(file) {
-        const entry = entries.find((one) => normalSourcePath(one.name) === file.path && !one.dir);
+      async read(file, signal) {
+        const entry = byPath.get(file.path);
         if (entry === undefined) throw new Error(`${file.path} is not in the zip`);
-        const bytes = await entry.async('uint8array');
+        const bytes = await inflateCapped(entry, input.maxBytes, input.maxTotalBytes - total, signal, (more) => { total += more; });
         return { bytes, mime: detectMime(bytes, file.path) };
       },
     };
   },
 };
+
+/**
+ * An entry's bytes, inflated a piece at a time and counted as they come: past `max` (the file's limit) or `left` (what
+ * the zip may still unpack in all) it stops at once, so a small zip that unpacks to gigabytes never fills memory.
+ */
+export async function inflateCapped(entry: JSZip.JSZipObject, max: number, left: number, signal: AbortSignal | undefined, counted: (bytes: number) => void): Promise<Uint8Array> {
+  signal?.throwIfAborted();
+  // jszip's own stream of the entry's bytes, a piece at a time (its typings leave it out)
+  const internal: unknown = Reflect.get(entry, 'internalStream');
+  if (typeof internal !== 'function') throw new Error('This zip reader cannot read an entry a piece at a time.');
+  const stream: unknown = Reflect.apply(internal, entry, ['uint8array']);
+  if (!isStreamHelper(stream)) throw new Error('This zip reader cannot read an entry a piece at a time.');
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  await new Promise<void>((resolve, reject) => {
+    let done = false;
+    const stop = (error: Error): void => {
+      if (done) return;
+      done = true;
+      // nothing more is inflated once it is paused
+      stream.pause();
+      signal?.removeEventListener('abort', aborted);
+      reject(error);
+    };
+    const aborted = (): void => { stop(signal?.reason instanceof Error ? signal.reason : new Error('The read was stopped.')); };
+    signal?.addEventListener('abort', aborted, { once: true });
+    stream
+      .on('data', (chunk) => {
+        if (done) return;
+        size += chunk.length;
+        counted(chunk.length);
+        if (size > max) { stop(new TooLarge('Larger than the source takes.')); return; }
+        if (size > left) { stop(new TooLarge('The zip unpacks to more than the hub takes from one zip.')); return; }
+        parts.push(chunk);
+      })
+      .on('error', (error) => { stop(error); })
+      .on('end', () => {
+        if (done) return;
+        done = true;
+        signal?.removeEventListener('abort', aborted);
+        resolve();
+      })
+      .resume();
+  });
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) { out.set(part, at); at += part.length; }
+  return out;
+}
+
+/** Whether a value is jszip's stream helper. */
+function isStreamHelper(value: unknown): value is JSZip.JSZipStreamHelper<Uint8Array> {
+  return typeof value === 'object' && value !== null && 'on' in value && 'resume' in value && 'pause' in value;
+}
 
 /** An entry's uncompressed size, from what jszip read of its header (0 when it doesn't say). */
 function sizeOf(entry: JSZip.JSZipObject): number {

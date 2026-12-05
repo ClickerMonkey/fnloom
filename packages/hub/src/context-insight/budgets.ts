@@ -17,6 +17,7 @@ import type { ContextOwnership } from '../context-owners/service.ts';
 import type { HubStore } from '../store/index.ts';
 import { allRows } from '../store/rows.ts';
 import { viewScope, type Viewer } from './scope.ts';
+import { subtreeOf } from './trace.ts';
 
 const DAY = 86_400_000;
 
@@ -36,6 +37,27 @@ export interface BudgetsDeps {
 /** Money in words. */
 const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
 
+/**
+ * The most a budget lets through over a window of `window` ms: all of it for one that never starts again or whose own
+ * window is as long or longer; for a shorter window, its limit once for every one of its windows the longer one spans
+ * (a budget of $1 a day allows $30 over 30 days, and any amount over all time).
+ */
+export function allowedOver(rule: Pick<BudgetRule, 'maxCost' | 'period'>, window: number): number {
+  if (rule.period === 'all-time' || rule.period === 'per-turn' || rule.period.window >= window) return rule.maxCost;
+  if (!Number.isFinite(window)) return Number.POSITIVE_INFINITY;
+  return rule.maxCost * Math.ceil(window / rule.period.window);
+}
+
+/** A budget's period in words: "over 30 days", "in all". */
+function periodWords(rule: Pick<BudgetRule, 'period'>): string {
+  if (rule.period === 'all-time') return 'in all';
+  if (rule.period === 'per-turn') return 'a turn';
+  const days = rule.period.window / DAY;
+  if (Number.isInteger(days)) return `over ${String(days)} ${days === 1 ? 'day' : 'days'}`;
+  const hours = Math.max(1, Math.round(rule.period.window / 3_600_000));
+  return `over ${String(hours)} ${hours === 1 ? 'hour' : 'hours'}`;
+}
+
 /** Sets and clears groups' budgets, and keeps people's Context page choices. */
 export class ContextBudgets {
   readonly #deps: BudgetsDeps;
@@ -44,30 +66,53 @@ export class ContextBudgets {
     this.#deps = deps;
   }
 
-  /** A manager's budget for their group; refused (422) above a budget that already covers it. */
+  /**
+   * A manager's budget for their group; refused (409) above a budget that already covers it, compared like for like
+   * (`allowedOver`: what the other budget lets through over this one's window). Budgets of groups under it that the new
+   * one wouldn't let through are lowered to fit, each told as a change.
+   */
   async set(input: ContextBudgetSetArgs, who: Viewer): Promise<ContextBudgetResult> {
     const args = ContextBudgetSetArgs.parse(input);
     const scope = await viewScope(this.#deps.owners(), { group: args.group }, who);
     if (!scope.manages || scope.group === undefined) throw reject(403, 'NO_MANAGE', `only a manager of ${scope.label(args.group)} can set its budget`);
     const budgets = await allRows(this.#deps.store.table('budgets'));
+    const window = args.days * DAY;
     // the groups above it, nearest first
     const above: string[] = [];
     for (let id = scope.group.parent; id !== undefined; id = scope.tree.find((one) => one.id === id)?.parent) above.push(id);
-    const ceilings = budgets.filter((rule) => rule.period !== 'per-turn' && (rule.target.scope === 'hub' || rule.target.scope === 'work' || (rule.target.scope === 'contextGroup' && above.includes(rule.target.group))));
-    const lowest = ceilings.sort((a, b) => a.maxCost - b.maxCost)[0];
-    if (lowest !== undefined && args.maxCost > lowest.maxCost) {
-      const name = lowest.target.scope === 'contextGroup' ? `the ${scope.label(lowest.target.group)} group's budget` : lowest.target.scope === 'work' ? 'the hub work budget' : 'the hub budget';
-      throw reject(409, 'OVER_BUDGET', `${dollars(args.maxCost)} is more than ${name} of ${dollars(lowest.maxCost)}, which this group's work counts against too. Set ${dollars(lowest.maxCost)} or less.`);
+    const ceilings = budgets
+      .filter((rule) => rule.period !== 'per-turn' && (rule.target.scope === 'hub' || rule.target.scope === 'work' || (rule.target.scope === 'contextGroup' && above.includes(rule.target.group))))
+      .map((rule) => ({ rule, allows: allowedOver(rule, window) }));
+    const lowest = ceilings.sort((a, b) => a.allows - b.allows)[0];
+    if (lowest !== undefined && args.maxCost > lowest.allows + 1e-9) {
+      const { rule } = lowest;
+      const name = rule.target.scope === 'contextGroup' ? `the ${scope.label(rule.target.group)} group's budget` : rule.target.scope === 'work' ? 'the hub work budget' : 'the hub budget';
+      const spread = lowest.allows === rule.maxCost ? '' : ` (at most ${dollars(lowest.allows)} over ${String(args.days)} days)`;
+      throw reject(409, 'OVER_BUDGET', `${dollars(args.maxCost)} is more than ${name} of ${dollars(rule.maxCost)} ${periodWords(rule)}${spread}, which this group's work counts against too. Set ${dollars(lowest.allows)} or less.`);
     }
     const was = budgets.find((rule) => rule.target.scope === 'contextGroup' && rule.target.group === args.group);
     const rule: BudgetRule = {
-      id: was?.id ?? mintId('budget', this.#deps.random), target: { scope: 'contextGroup', group: args.group }, period: { window: args.days * DAY }, maxCost: args.maxCost,
+      id: was?.id ?? mintId('budget', this.#deps.random), target: { scope: 'contextGroup', group: args.group }, period: { window }, maxCost: args.maxCost,
       onLimit: args.onLimit, setBy: who.actor,
     };
     await this.#deps.store.table('budgets').put(rule);
     this.#deps.log.info('context.budget.set', { group: args.group, maxCost: args.maxCost, days: args.days, by: who.actor });
     this.#deps.bus.publish('permission.changed', { by: who.actor, change: { kind: 'context-budget', group: args.group, action: 'set', maxCost: args.maxCost, days: args.days } });
-    return { rule };
+    // the groups under it whose budgets this one wouldn't let through: lowered to what it allows over their windows
+    const under = subtreeOf(args.group, scope.tree);
+    const lowered: Array<{ group: string; maxCost: number }> = [];
+    for (const child of budgets) {
+      if (child.target.scope !== 'contextGroup' || child.target.group === args.group || !under.has(child.target.group) || child.period === 'per-turn') continue;
+      const childWindow = child.period === 'all-time' ? Number.POSITIVE_INFINITY : child.period.window;
+      const allows = allowedOver(rule, childWindow);
+      if (child.maxCost <= allows + 1e-9) continue;
+      await this.#deps.store.table('budgets').put({ ...child, maxCost: allows, setBy: who.actor });
+      lowered.push({ group: child.target.group, maxCost: allows });
+      this.#deps.log.info('context.budget.lowered', { group: child.target.group, from: child.maxCost, maxCost: allows, under: args.group, by: who.actor });
+      const days = Number.isFinite(childWindow) ? Math.round(childWindow / DAY) : undefined;
+      this.#deps.bus.publish('permission.changed', { by: who.actor, change: { kind: 'context-budget', group: child.target.group, action: 'set', maxCost: allows, ...(days === undefined ? {} : { days }) } });
+    }
+    return { rule, ...(lowered.length === 0 ? {} : { lowered }) };
   }
 
   /** Remove a group's budget (its managers). */

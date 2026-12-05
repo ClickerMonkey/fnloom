@@ -56,11 +56,16 @@ export class AbsoluteRemoval {
     this.#deps = deps;
   }
 
-  /** Remove items and the resources they were made from, for good. */
-  async remove(input: { readonly items: readonly QualifiedName[]; readonly resources: readonly ResourceUri[]; readonly by: ActorId; readonly why: string }): Promise<Removed> {
+  /**
+   * Remove items and the resources they were made from, for good. `contents`: other stored bytes that go too once no
+   * hub resource keeps them (a file's earlier versions, kept for rollback).
+   */
+  async remove(input: {
+    readonly items: readonly QualifiedName[]; readonly resources: readonly ResourceUri[]; readonly contents?: readonly string[]; readonly by: ActorId; readonly why: string;
+  }): Promise<Removed> {
     const items = await this.#items(input.items);
     const proposals = await this.#lapse(new Set(input.items), input.why);
-    const { resources, bytes } = await this.#resources(input.resources);
+    const { resources, bytes } = await this.#resources(input.resources, input.contents ?? []);
     this.#deps.log.info('sources.removed', { items, proposals, resources, bytes, by: input.by });
     return { items, proposals, resources, bytes };
   }
@@ -96,9 +101,9 @@ export class AbsoluteRemoval {
   }
 
   /** Delete the resources, their sections, index entries and forms, and their bytes once nothing else keeps them. */
-  async #resources(uris: readonly ResourceUri[]): Promise<{ resources: number; bytes: number }> {
+  async #resources(uris: readonly ResourceUri[], contents: readonly string[]): Promise<{ resources: number; bytes: number }> {
     const { store, graph, indexer } = this.#deps;
-    const hashes = new Set<string>();
+    const hashes = new Set<string>(contents);
     let resources = 0;
     for (const uri of uris) {
       if (!uri.startsWith(HUB_RESOURCE_ROOT)) continue;

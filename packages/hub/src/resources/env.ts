@@ -28,6 +28,7 @@ export const resourcesEnv = env({
   FNLOOM_CONTEXT_MIN_CHARS: z.number().int().min(1).max(2_000).default(DEFAULT_CONTEXT_MIN_CHARS).describe('The least real text (characters beyond its title, headings and breadcrumb, spaces collapsed) a context item needs to be kept: a memory or edit with less is refused with the reason, a piece made from a resource with less joins its neighbour, and the sweep proposes merging kept ones into a neighbour.'),
   FNLOOM_SOURCE_MAX_FILES: z.number().int().min(1).max(10_000_000).default(100_000).describe('The most files one context source keeps in its ledger (a source can set a lower limit).'),
   FNLOOM_SOURCE_MAX_BYTES: z.number().int().min(1).default(200 * 1024 * 1024).describe('The largest file a context source imports, in bytes (a source can set a lower limit).'),
+  FNLOOM_SOURCE_ZIP_MAX_BYTES: z.number().int().min(1).default(4 * 1024 ** 3).describe('The most one zip source upload may unpack to in all, in bytes: reading stops past it (each file also stops past the largest file a source imports).'),
   FNLOOM_SOURCE_IMPORTS: z.number().int().min(1).max(32).default(2).describe('Context source files converted and made into context at once on this hub.'),
   FNLOOM_FETCH_TIMEOUT: z.number().int().min(1_000).default(30_000).describe('How long a URL import waits when the web system isn\'t connected and the hub fetches itself.'),
   FNLOOM_FETCH_REDIRECTS: z.number().int().min(0).default(8).describe('The most redirects a URL import the hub fetches itself follows.'),

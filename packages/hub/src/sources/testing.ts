@@ -54,7 +54,7 @@ export class FileDecider implements Pick<Decider, 'model' | 'ask'> {
 }
 
 /** The sources service over the resources rig. */
-export async function sourcesRig(options: { readonly decider?: FileDecider; readonly maxFiles?: number } = {}) {
+export async function sourcesRig(options: { readonly decider?: FileDecider; readonly maxFiles?: number; readonly zipMaxBytes?: number } = {}) {
   const r = await resourcesRig({ owners: true });
   for (const [id, name, role] of [[ALICE, 'Alice', 'member'], [BOB, 'Bob', 'member'], [ADMIN, 'Ada', 'admin']] as const) {
     const person: UserActor = { id, kind: 'user', name, email: `${name.toLowerCase()}@example.test`, role, about: '', createdAt: 0, disabled: false };
@@ -71,24 +71,34 @@ export async function sourcesRig(options: { readonly decider?: FileDecider; read
   const sources = new ContextSources({
     store: r.store, clock: r.clock, log: r.log, bus: r.bus, hubActor: HUB_ACTOR, owners: () => r.owners, library: () => r.library, forms: () => r.forms, context: () => r.context,
     content: r.content, picker, removal, queue, kinds, notify: (input) => { notices.push(input); return Promise.resolve(); },
-    settings: { maxFiles: options.maxFiles ?? 100_000, maxBytes: 50 * 1024 * 1024 },
+    settings: { maxFiles: options.maxFiles ?? 100_000, maxBytes: 50 * 1024 * 1024, ...(options.zipMaxBytes === undefined ? {} : { zipMaxBytes: options.zipMaxBytes }) },
   });
   return { ...r, sources, decider, picker, removal, queue, notices, kinds, llmModel };
 }
 
 export type SourcesRig = Awaited<ReturnType<typeof sourcesRig>>;
 
+/** The rig's people: who an upload counts as uploaded by unless a test says. */
+const EVERYONE: readonly ActorId[] = [ALICE, BOB, ADMIN];
+
+/** Bytes put in the rig's content store as uploaded by these people (a finished browser upload of theirs). */
+export async function putUploaded(r: Pick<SourcesRig, 'content'>, bytes: Uint8Array, mime: string, by: readonly ActorId[] = EVERYONE): Promise<ContentRef> {
+  const ref = await r.content.put(bytes, mime);
+  for (const actor of by) await r.content.markUploaded(ref.hash, actor);
+  return ref;
+}
+
 /** A zip of these files (`path → text`), uploaded to the rig's content store. */
-export async function zipOf(r: Pick<SourcesRig, 'content'>, files: Readonly<Record<string, string>>): Promise<ContentRef> {
+export async function zipOf(r: Pick<SourcesRig, 'content'>, files: Readonly<Record<string, string>>, by?: readonly ActorId[]): Promise<ContentRef> {
   const zip = new JSZip();
   for (const [path, text] of Object.entries(files)) zip.file(path, text, { date: new Date(Date.UTC(2026, 10, 1)) });
-  const bytes = await zip.generateAsync({ type: 'uint8array' });
-  return r.content.put(bytes, 'application/zip');
+  const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  return putUploaded(r, bytes, 'application/zip', by);
 }
 
 /** Bytes kept in the rig's content store, as the browser's upload would leave them. */
-export async function uploaded(r: Pick<SourcesRig, 'content'>, text: string, mime = 'text/markdown'): Promise<ContentRef> {
-  return r.content.put(new TextEncoder().encode(text), mime);
+export async function uploaded(r: Pick<SourcesRig, 'content'>, text: string, mime = 'text/markdown', by?: readonly ActorId[]): Promise<ContentRef> {
+  return putUploaded(r, new TextEncoder().encode(text), mime, by);
 }
 
 /** A folder's listing as the browser sends it: its folders, then its files with their sizes. */

@@ -53,7 +53,9 @@ export class InlineImportQueue implements ImportQueue {
   }
 
   enqueue(task: ImportTask): void {
-    if (this.#running.has(task.key) || this.#waiting.some((one) => one.key === task.key)) return;
+    // one cancelled a moment ago is still winding down: this one waits for it, rather than being dropped
+    const running = this.#running.get(task.key);
+    if ((running !== undefined && !running.controller.signal.aborted) || this.#waiting.some((one) => one.key === task.key)) return;
     // person-started work goes before background work, otherwise first come first served
     const at = task.priority === 1 ? this.#waiting.findIndex((one) => one.priority === 0) : -1;
     if (at === -1) this.#waiting.push(task); else this.#waiting.splice(at, 0, task);
@@ -89,13 +91,17 @@ export class InlineImportQueue implements ImportQueue {
 
   #pump(): void {
     while (this.#running.size < this.#concurrency) {
-      const task = this.#waiting.shift();
+      // the first that isn't waiting for a cancelled run of the same file to end
+      const at = this.#waiting.findIndex((one) => !this.#running.has(one.key));
+      if (at === -1) break;
+      const [task] = this.#waiting.splice(at, 1);
       if (task === undefined) break;
       const controller = new AbortController();
-      this.#running.set(task.key, { task, controller });
+      const entry = { task, controller };
+      this.#running.set(task.key, entry);
       void task.run(controller.signal)
         .catch((error: unknown) => { this.#log.warn('sources.import.failed', { source: task.source, path: task.path, error: error instanceof Error ? error.message : String(error) }); })
-        .finally(() => { this.#running.delete(task.key); this.#pump(); this.#settle(); });
+        .finally(() => { if (this.#running.get(task.key) === entry) this.#running.delete(task.key); this.#pump(); this.#settle(); });
     }
   }
 

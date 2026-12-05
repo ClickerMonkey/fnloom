@@ -113,7 +113,7 @@ export const resourcesModule: ModuleFactory<'resources'> = ({ hub, hubActor }) =
     kinds: new SourceKinds((capability) => hub.capabilities.has(capability)),
     models: () => hub.execution.llm.models(),
     notify: (input) => hub.chat.notifications.notify(input), ledger: { record: (entry, shares) => hub.execution.ledger.record(entry, shares) },
-    settings: { maxFiles: settings.FNLOOM_SOURCE_MAX_FILES, maxBytes: settings.FNLOOM_SOURCE_MAX_BYTES },
+    settings: { maxFiles: settings.FNLOOM_SOURCE_MAX_FILES, maxBytes: settings.FNLOOM_SOURCE_MAX_BYTES, zipMaxBytes: settings.FNLOOM_SOURCE_ZIP_MAX_BYTES },
   });
 
   // the Context page's views: traces and the tester, usage counts, costs, activity, feedback, health, tests, contributors
@@ -121,6 +121,7 @@ export const resourcesModule: ModuleFactory<'resources'> = ({ hub, hubActor }) =
   const insight = new ContextInsight({
     store, clock, log, bus, catalog: () => hub.catalog, decider: () => hub.models.decider, search: () => hub.fns.search, access: (actor) => hub.access.scope(actor),
     owners: () => owners, llm: () => hub.execution.llm, explainModel: () => hub.models.roles.resolve('metadata'), days: settings.FNLOOM_CONTEXT_TRACE_DAYS, spend: () => ledgerSpend,
+    has: (capability) => hub.capabilities.has(capability),
   });
 
   const indexReader: IndexReader = {

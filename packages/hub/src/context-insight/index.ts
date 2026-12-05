@@ -22,6 +22,8 @@ export type InsightDeps = TracerDeps & {
   readonly log: Logger;
   readonly random?: IdRandom | undefined;
   readonly spend: () => SpendReader;
+  /** Whether a capability is on (the edition's parts); absent: every one is. */
+  readonly has?: ((capability: string) => boolean) | undefined;
 };
 
 /** Every insight service, built once. */
@@ -40,7 +42,7 @@ export class ContextInsight {
     this.usage = new ContextUsageCounter({ store, clock, log: deps.log });
     this.costs = new ContextCosts({ store, clock, owners, spend: deps.spend, usage: this.usage });
     this.activity = new ContextActivity({ store, clock, owners });
-    this.views = new ContextViews({ store, clock, random: deps.random, owners, usage: this.usage, tracer: this.tracer });
+    this.views = new ContextViews({ store, clock, random: deps.random, owners, usage: this.usage, tracer: this.tracer, has: deps.has });
     this.budgets = new ContextBudgets({ store, clock, log: deps.log, random: deps.random, bus: deps.bus, owners });
   }
 }

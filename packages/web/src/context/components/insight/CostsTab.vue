@@ -55,7 +55,10 @@ async function saveBudget(): Promise<void> {
   const amount = Number(budgetAmount.value);
   if (props.scope.group === undefined || !Number.isFinite(amount) || amount <= 0) { toasts.error('Not set', 'Give the most it may spend, in dollars.'); return; }
   const result = await insight.setBudget({ group: props.scope.group, maxCost: amount, days: Number(budgetDays.value), onLimit: budgetOnLimit.value }, reload());
-  if (result.ok) { toasts.ok('Budget set'); } else { toasts.error("Couldn't set the budget", result.problem); }
+  if (result.ok) {
+    const lowered = result.value.lowered ?? [];
+    toasts.ok('Budget set', lowered.length === 0 ? undefined : `${String(lowered.length)} ${lowered.length === 1 ? 'group budget' : 'group budgets'} under it ${lowered.length === 1 ? 'was' : 'were'} lowered to fit.`);
+  } else { toasts.error("Couldn't set the budget", result.problem); }
 }
 async function clearBudget(): Promise<void> {
   if (props.scope.group === undefined) { return; }

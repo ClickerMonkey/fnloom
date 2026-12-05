@@ -313,7 +313,10 @@ export const ContextBudgetSetArgs = z.object({
 export type ContextBudgetSetArgs = z.infer<typeof ContextBudgetSetArgs>;
 export const ContextBudgetClearArgs = z.object({ group: ContextGroupId });
 export type ContextBudgetClearArgs = z.infer<typeof ContextBudgetClearArgs>;
-export const ContextBudgetResult = z.object({ rule: BudgetRule.optional(), removed: z.boolean().optional() });
+/** `lowered`: budgets of groups under it that a lower budget made lower, to what it lets through over their windows. */
+export const ContextBudgetResult = z.object({
+  rule: BudgetRule.optional(), removed: z.boolean().optional(), lowered: z.array(z.object({ group: ContextGroupId, maxCost: Usd })).optional(),
+});
 export type ContextBudgetResult = z.infer<typeof ContextBudgetResult>;
 
 // ─── A person's Context page choices ─────────────────────────────────────────
