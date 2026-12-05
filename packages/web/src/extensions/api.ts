@@ -114,6 +114,8 @@ export interface SlotProps {
   'settings.hub': Record<string, never>;
   /** The end of Settings › Account. */
   'settings.account': Record<string, never>;
+  /** Settings › License, under the license entered (admins): an extension's own view of its license. */
+  'settings.license': Record<string, never>;
   /** The top of the admin area, under its nav: notices and banners. */
   'admin.top': Record<string, never>;
   /** The People page, under its tabs' content. */
@@ -126,7 +128,7 @@ export interface SlotProps {
 export type SlotName = keyof SlotProps;
 
 /** The slots, in a list (for checks). */
-export const SLOT_NAMES = ['settings.hub', 'settings.account', 'admin.top', 'people.page', 'context.group-dialog'] as const satisfies readonly SlotName[];
+export const SLOT_NAMES = ['settings.hub', 'settings.account', 'settings.license', 'admin.top', 'people.page', 'context.group-dialog'] as const satisfies readonly SlotName[];
 
 /** A component in a slot; it gets the slot's props (`SlotProps`). */
 export interface SlotEntry extends Contribution {

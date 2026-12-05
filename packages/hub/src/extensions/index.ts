@@ -32,6 +32,7 @@ import type { SourceKindDriver } from '../sources/kinds.ts';
 import type { FileRoute } from '../api/serve.ts';
 import type { MarketplaceSource } from '../marketplace/index.ts';
 import type { ExtensionHubFn } from './hub-fns.ts';
+import type { HubLicense } from './hub-license.ts';
 
 /** An env slice an extension reads (an `@ayepi/env` `env(...)`): set from the same sources as the hub's, parsed at start. */
 export interface ExtensionEnv {
@@ -49,6 +50,13 @@ export interface ExtensionContext {
   /** This extension's settings: each of its `env` slices, parsed, by name. */
   readonly settings: Readonly<Record<string, object>>;
   readonly log: Logger;
+  /**
+   * The license an admin entered in Settings › License (kept by the hub in its data folder), if any. An extension's own
+   * setting, when set, wins over it. Absent on a hub from before Settings › License.
+   */
+  readonly enteredLicense?: () => string | undefined;
+  /** Why the license's issuer took a license back (its signed list of licenses taken back), or undefined. */
+  readonly licenseRevoked?: (token: string) => string | undefined;
 }
 
 /** An extra module: built after the hub's own, its hooks run with theirs (`work`, `links`, `installed`). */
@@ -61,8 +69,11 @@ export type AuditListeners = { readonly [E in AuditEventName]?: (data: HubEvents
 export interface ExtensionLicense {
   /** The Ed25519 public key licenses are signed with: 32 raw bytes in base64 or base64url, or an SPKI PEM block. */
   readonly publicKey: string;
-  /** The license (`fl1.<payload>.<signature>`), read from the extension's own settings; undefined when none is set. */
-  readonly token: (settings: Readonly<Record<string, object>>) => string | undefined;
+  /**
+   * The license (`fl1.<payload>.<signature>`): read from the extension's own settings, or else `entered`, the one an
+   * admin entered in Settings › License; undefined when there is none. The hub refuses one its issuer took back.
+   */
+  readonly token: (settings: Readonly<Record<string, object>>, entered?: string) => string | undefined;
 }
 
 /** An extension. Every field but `name` and `version` is optional. */
@@ -146,6 +157,8 @@ export interface LoadedExtension {
   readonly settings: Readonly<Record<string, object>>;
   /** The capabilities its license granted that it can turn on (none without a valid license). */
   readonly granted: readonly CapabilityName[];
+  /** The license entered in Settings › License and the list of licenses taken back (`ExtensionContext`). */
+  readonly licenses?: { entered(): string | undefined; revoked(token: string): string | undefined };
 }
 
 /** The extensions a hub starts with, and the capabilities they turned on. */
@@ -154,5 +167,7 @@ export interface HubExtensions {
   readonly capabilities: Capabilities;
   /** Check the licenses again (the `license.check` job): one that expired turns its capabilities off. */
   refresh?(now: number): Promise<void>;
+  /** Settings › License: the license entered, the list of licenses taken back, installed packages (`hub-license.ts`). */
+  readonly license?: HubLicense;
 }
 

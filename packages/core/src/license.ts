@@ -113,3 +113,148 @@ export async function signLicense(payload: LicensePayload, privateKey: CryptoKey
 export async function exportLicenseKey(publicKey: CryptoKey): Promise<string> {
   return toBase64Url(new Uint8Array(await crypto.subtle.exportKey('raw', publicKey)));
 }
+
+// ─── What the license place shows, revocation lists and extension releases ─────────────────────────────────────────
+
+/**
+ * Fields a license may carry beside its payload: the issuer's name for its edition, a people limit, the last day of its
+ * updates and the issuer's id for it. fnloom checks none of them; Settings › License shows them, and an extension acts
+ * on what it knows. A field that doesn't read is left out.
+ */
+export const LicenseDetails = z.object({
+  edition: z.string().min(1).max(40).optional().catch(undefined),
+  people: z.number().int().min(1).optional().catch(undefined),
+  updatesUntil: z.iso.datetime({ offset: true }).optional().catch(undefined),
+  licenseId: z.string().min(1).max(80).optional().catch(undefined),
+});
+export type LicenseDetails = z.infer<typeof LicenseDetails>;
+
+/** A license's payload and details without checking its signature (to show it, never to trust it), or undefined. */
+export function peekLicense(token: string): (LicensePayload & LicenseDetails) | undefined {
+  const parts = token.trim().split('.');
+  if (parts.length !== 3 || parts[0] !== LICENSE_PREFIX) return undefined;
+  const bytes = fromBase64(parts[1] ?? '');
+  if (bytes === undefined) return undefined;
+  try {
+    const json: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    const payload = LicensePayload.safeParse(json);
+    return payload.success ? { ...payload.data, ...LicenseDetails.parse(json) } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The prefix of a revocation list: `rv1.<payload>.<signature>`, signed like a license so one can't pass for the other. */
+export const REVOCATION_PREFIX = 'rv1';
+
+/**
+ * The licenses an issuer took back (refunded, or revoked by hand): by the id it gave each (`licenseId`), and by the
+ * SHA-256 of a license's text (hex), for licenses without an id and for one renewal's license among several.
+ */
+export const RevocationList = z.object({
+  issued: z.iso.datetime({ offset: true }),
+  ids: z.array(z.string().min(1).max(80)),
+  hashes: z.array(z.string().regex(/^[0-9a-f]{64}$/)),
+});
+export type RevocationList = z.infer<typeof RevocationList>;
+
+/** Check a revocation list against an issuer's public key: the list, or why not. */
+export async function verifyRevocationList(token: string, publicKey: string | CryptoKey): Promise<{ readonly ok: true; readonly list: RevocationList } | { readonly ok: false; readonly problem: string }> {
+  const parts = token.trim().split('.');
+  if (parts.length !== 3 || parts[0] !== REVOCATION_PREFIX) return { ok: false, problem: `a revocation list is ${REVOCATION_PREFIX}.<payload>.<signature>` };
+  const [prefix = '', body = '', signed = ''] = parts;
+  const signature = fromBase64(signed);
+  const bytes = fromBase64(body);
+  if (signature === undefined || bytes === undefined) return { ok: false, problem: 'the list is not base64url' };
+  let key: CryptoKey;
+  try {
+    key = typeof publicKey === 'string' ? await importLicenseKey(publicKey) : publicKey;
+  } catch (error) {
+    return { ok: false, problem: error instanceof Error ? error.message : String(error) };
+  }
+  const good = await crypto.subtle.verify(ED25519, key, signature, new TextEncoder().encode(`${prefix}.${body}`)).catch(() => false);
+  if (!good) return { ok: false, problem: 'the list was not signed by this key' };
+  try {
+    return { ok: true, list: RevocationList.parse(JSON.parse(new TextDecoder().decode(bytes))) };
+  } catch {
+    return { ok: false, problem: 'the list doesn\'t read' };
+  }
+}
+
+/** Sign a revocation list (an issuer's service and tests; the hub never signs). */
+export async function signRevocationList(list: RevocationList, privateKey: CryptoKey): Promise<string> {
+  const body = toBase64Url(new TextEncoder().encode(JSON.stringify(RevocationList.parse(list))));
+  const signature = new Uint8Array(await crypto.subtle.sign(ED25519, privateKey, new TextEncoder().encode(`${REVOCATION_PREFIX}.${body}`)));
+  return `${REVOCATION_PREFIX}.${body}.${toBase64Url(signature)}`;
+}
+
+/**
+ * One release of an extension package, as its issuer lists it: the version, the day it came out, the package file, the
+ * SHA-256 of the file (hex), the fnloom versions it runs on (a range: `>=0.9.0 <0.10.0`), and the issuer's signature
+ * over all of them (`releaseMessage`). `covered` is the issuer's answer for one license: whether its updates cover it.
+ */
+export const ExtensionRelease = z.object({
+  version: z.string().regex(/^\d+\.\d+\.\d+(?:-[\w.]+)?$/),
+  released: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  file: z.string().regex(/^[\w.@+-]+\.tgz$/),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  fnloom: z.string().min(1).max(100).optional(),
+  signature: z.string().min(1).optional(),
+  covered: z.boolean().optional(),
+});
+export type ExtensionRelease = z.infer<typeof ExtensionRelease>;
+
+/** What an issuer signs for a release: one line per field, under a heading no license or list starts with. */
+export function releaseMessage(release: Pick<ExtensionRelease, 'version' | 'released' | 'file'> & { readonly sha256: string; readonly fnloom: string }): string {
+  return ['fnloom-extension-release', 'v1', release.file, release.version, release.released, release.sha256, release.fnloom].join('\n');
+}
+
+/** Sign a release with the issuer's key (the issuer's release script and tests): base64url. */
+export async function signRelease(release: Parameters<typeof releaseMessage>[0], privateKey: CryptoKey): Promise<string> {
+  return toBase64Url(new Uint8Array(await crypto.subtle.sign(ED25519, privateKey, new TextEncoder().encode(releaseMessage(release)))));
+}
+
+/** Whether a release's signature is the key's. */
+export async function verifyRelease(release: ExtensionRelease, publicKey: string | CryptoKey): Promise<boolean> {
+  if (release.signature === undefined || release.sha256 === undefined || release.fnloom === undefined) return false;
+  const signature = fromBase64(release.signature);
+  if (signature === undefined) return false;
+  try {
+    const key = typeof publicKey === 'string' ? await importLicenseKey(publicKey) : publicKey;
+    return await crypto.subtle.verify(ED25519, key, signature, new TextEncoder().encode(releaseMessage({ ...release, sha256: release.sha256, fnloom: release.fnloom })));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a version is in a range: comparators joined by spaces (`>=0.9.0 <0.10.0`, `=1.2.3`, `1.2.3`), `^x.y.z`, or
+ * `*`. A pre-release counts as its release. A development build (`0.0.0`) is in every range.
+ */
+export function versionInRange(version: string, range: string): boolean {
+  const parse = (v: string): [number, number, number] | undefined => {
+    const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v.trim());
+    return m === null ? undefined : [Number(m[1]), Number(m[2]), Number(m[3])];
+  };
+  const have = parse(version);
+  if (have === undefined) return false;
+  if (have[0] === 0 && have[1] === 0 && have[2] === 0) return true;
+  const cmp = (a: readonly [number, number, number], b: readonly [number, number, number]): number => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]);
+  const terms = range.trim().split(/\s+/).filter((t) => t !== '');
+  if (terms.length === 0) return false;
+  return terms.every((term) => {
+    if (term === '*') return true;
+    const m = /^(\^|>=|<=|>|<|=)?(.+)$/.exec(term);
+    const want = parse(m?.[2] ?? '');
+    if (m === null || want === undefined) return false;
+    const c = cmp(have, want);
+    switch (m[1] ?? '=') {
+      case '^': return c >= 0 && (want[0] > 0 ? have[0] === want[0] : want[1] > 0 ? have[0] === 0 && have[1] === want[1] : cmp(have, want) === 0);
+      case '>=': return c >= 0;
+      case '<=': return c <= 0;
+      case '>': return c > 0;
+      case '<': return c < 0;
+      default: return c === 0;
+    }
+  });
+}

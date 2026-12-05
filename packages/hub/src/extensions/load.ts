@@ -8,13 +8,17 @@
  * admin sees (`Capabilities.notices`). Extensions and modules get a read-only view; only the loader's `refresh`
  * checks again (the `license.check` job, with the hub's clock), so a license that expires while the hub runs turns its
  * capabilities off. A license whose `issued` is later than now (past a few minutes of drift) is refused.
+ *
+ * After those, the packages installed in Settings › License (`hub-license.ts`) are loaded from the data folder, each
+ * with the hub's own copy of every library it shares (a resolve hook). Every extension's license is the one its own
+ * setting holds, or else the one entered in Settings › License; one its issuer took back turns nothing on.
  */
-import { createRequire } from 'node:module';
+import { createRequire, register } from 'node:module';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Logger } from '@ayepi/log';
 import {
-  CapabilityName, PERSONAL_CAPABILITIES, PERSONAL_SEATS, readOnlyCapabilities, verifyLicense, type Capabilities, type CapabilitiesView, type CapabilityNotice,
+  CapabilityName, PERSONAL_CAPABILITIES, PERSONAL_SEATS, readOnlyCapabilities, verifyLicense, versionInRange, type Capabilities, type CapabilitiesView, type CapabilityNotice,
 } from '@fnloom/core';
 import { z } from 'zod';
 import { hubFnNames } from '../boot/hub-manifest.ts';
@@ -62,15 +66,26 @@ interface LicenseState {
   readonly notice?: CapabilityNotice;
 }
 
+/**
+ * The license entered in Settings › License, and the issuer's list of licenses it took back (`hub-license.ts`): what
+ * the loader gives each extension's `license.token`, and checks every license against.
+ */
+export interface EnteredLicenses {
+  /** The license entered on this hub, if any. */
+  entered(): string | undefined;
+  /** Why a license was taken back by its issuer, or undefined. */
+  revoked(token: string): string | undefined;
+}
+
 /** Check one extension's license now. */
-async function checkLicense(extension: HubExtension, settings: Readonly<Record<string, object>>, now: number): Promise<LicenseState> {
+async function checkLicense(extension: HubExtension, settings: Readonly<Record<string, object>>, now: number, licenses?: EnteredLicenses): Promise<LicenseState> {
   const wants = extension.capabilities ?? [];
   const name = extension.name;
   if (wants.length === 0) return { extension: name, granted: [], seats: PERSONAL_SEATS };
   if (extension.license === undefined) {
     return { extension: name, granted: [], seats: PERSONAL_SEATS, notice: { level: 'warning', extension: name, text: `${name} carries no license key, so ${wants.join(', ')} stay off.` } };
   }
-  const token = extension.license.token(settings);
+  const token = extension.license.token(settings, licenses?.entered());
   if (token === undefined || token.trim() === '') {
     return { extension: name, granted: [], seats: PERSONAL_SEATS, notice: { level: 'warning', extension: name, text: `No license is set for ${name}, so ${wants.join(', ')} stay off.` } };
   }
@@ -81,6 +96,10 @@ async function checkLicense(extension: HubExtension, settings: Readonly<Record<s
       : `${name}'s license was refused (${check.problem}), so ${wants.join(', ')} stay off.`;
     return { extension: name, granted: [], seats: PERSONAL_SEATS, notice: { level: 'error', extension: name, text } };
   }
+  const revoked = licenses?.revoked(token);
+  if (revoked !== undefined) {
+    return { extension: name, granted: [], seats: PERSONAL_SEATS, notice: { level: 'error', extension: name, text: `${name}'s license for ${check.license.customer} was taken back: ${revoked}. So ${wants.join(', ')} are off.` } };
+  }
   const licensed = new Set(check.license.capabilities);
   return { extension: name, granted: wants.filter((one) => licensed.has(one)), seats: check.license.seats };
 }
@@ -89,19 +108,21 @@ async function checkLicense(extension: HubExtension, settings: Readonly<Record<s
 export class ExtensionCapabilities implements Capabilities {
   readonly #extensions: ReadonlyArray<{ readonly extension: HubExtension; readonly settings: Readonly<Record<string, object>> }>;
   readonly #log: Logger;
+  readonly #licenses: EnteredLicenses | undefined;
   #states: readonly LicenseState[] = [];
   #names: ReadonlySet<CapabilityName> = new Set(PERSONAL_CAPABILITIES);
   #seats: number = PERSONAL_SEATS;
 
-  constructor(extensions: ReadonlyArray<{ readonly extension: HubExtension; readonly settings: Readonly<Record<string, object>> }>, log: Logger) {
+  constructor(extensions: ReadonlyArray<{ readonly extension: HubExtension; readonly settings: Readonly<Record<string, object>> }>, log: Logger, licenses?: EnteredLicenses) {
     this.#extensions = extensions;
     this.#log = log;
+    this.#licenses = licenses;
   }
 
   /** Check every license now; logs what turned on or off since the last check. */
   async refresh(now: number): Promise<void> {
     const before = this.#names;
-    const states = await Promise.all(this.#extensions.map(({ extension, settings }) => checkLicense(extension, settings, now)));
+    const states = await Promise.all(this.#extensions.map(({ extension, settings }) => checkLicense(extension, settings, now, this.#licenses)));
     this.#states = states;
     this.#names = new Set([...PERSONAL_CAPABILITIES, ...states.flatMap((state) => state.granted)]);
     this.#seats = Math.max(PERSONAL_SEATS, ...states.filter((state) => state.granted.length > 0).map((state) => state.seats));
@@ -147,6 +168,8 @@ export interface PrepareOptions {
   readonly hubKeys: ReadonlySet<string>;
   readonly now: number;
   readonly log: Logger;
+  /** The license entered in Settings › License and the list of licenses taken back; none when absent (tests). */
+  readonly licenses?: EnteredLicenses;
 }
 
 /**
@@ -182,9 +205,10 @@ export async function prepareExtensions(extensions: readonly HubExtension[], opt
   // a hub fn may never replace or shadow the hub's own, or another extension's
   if (extensions.some((extension) => (extension.hubFns ?? []).length > 0)) problems.push(...hubFnProblems(extensions, await hubFnNames()));
   if (problems.length > 0) throw new Error(`the extensions can't start:\n- ${problems.join('\n- ')}`);
-  const capabilities = new ExtensionCapabilities(prepared, options.log);
+  const capabilities = new ExtensionCapabilities(prepared, options.log, options.licenses);
   await capabilities.refresh(options.now);
-  const loaded: LoadedExtension[] = prepared.map(({ extension, settings }) => ({ extension, settings, granted: capabilities.granted(extension.name) }));
+  const licenses = options.licenses;
+  const loaded: LoadedExtension[] = prepared.map(({ extension, settings }) => ({ extension, settings, granted: capabilities.granted(extension.name), ...(licenses === undefined ? {} : { licenses }) }));
   for (const one of loaded) {
     options.log.info('extension.loaded', { extension: one.extension.name, version: one.extension.version, granted: one.granted });
   }
@@ -192,9 +216,87 @@ export async function prepareExtensions(extensions: readonly HubExtension[], opt
   return { loaded, capabilities: readOnlyCapabilities(capabilities), refresh: (now) => capabilities.refresh(now) };
 }
 
-/** Load the extensions a setting names, from the hub's folder. None when the setting is empty. */
-export async function loadExtensions(setting: string, from: string, options: PrepareOptions): Promise<HubExtensions & { refresh(now: number): Promise<void> }> {
+/** A package installed in Settings › License, as the loader takes it (`hub-license.ts`). */
+export interface InstalledPackage {
+  /** The package's name. */
+  readonly name: string;
+  readonly version: string;
+  /** The fnloom versions it runs on; absent: any. */
+  readonly fnloom?: string;
+  /** Its entry module, an absolute path. */
+  readonly entry: string;
+}
+
+/** What the loader tells about installed packages: each it loaded, and each it skipped with why. */
+export interface InstalledReport {
+  loaded(name: string, version: string): void;
+  skipped(name: string, why: string): void;
+}
+
+/**
+ * The module resolution an installed package gets: a bare import (`zod`, `@fnloom/core`) from inside its folder
+ * resolves as if the hub imported it, so it shares the hub's copy of every library; only what the hub doesn't have
+ * (the package's own dependencies, bundled in its folder) resolves from the package. A Node.js resolve hook, registered
+ * once, before the first installed package is imported.
+ */
+const RESOLVE_HOOK = `
+let roots = [], hub = '';
+export function initialize(data) { roots = data.roots; hub = data.hub; }
+export async function resolve(specifier, context, next) {
+  const parent = context.parentURL ?? '';
+  const bare = !(specifier.startsWith('.') || specifier.startsWith('/') || /^[a-zA-Z]:/.test(specifier) || /^[a-z][a-z0-9+.-]*:/.test(specifier));
+  if (bare && roots.some((root) => parent.startsWith(root))) {
+    try { return await next(specifier, { ...context, parentURL: hub }); } catch { /* the package's own */ }
+  }
+  // a fresh context: a loader before this one (tsx) may have changed the one it was given
+  return next(specifier, { ...context, parentURL: parent });
+}
+`;
+let hookedRoots: string[] | undefined;
+
+/** Register the resolve hook for installed packages under `root` (a folder), resolving bare imports from `from` first. */
+function hookInstalled(root: string, from: string): void {
+  const rootUrl = pathToFileURL(root).href.replace(/\/?$/, '/');
+  if (hookedRoots?.includes(rootUrl) === true) return;
+  hookedRoots = [...(hookedRoots ?? []), rootUrl];
+  register(`data:text/javascript,${encodeURIComponent(RESOLVE_HOOK)}`, { data: { roots: hookedRoots, hub: pathToFileURL(join(from, 'package.json')).href } });
+}
+
+/**
+ * Load the extensions a setting names, from the hub's folder, then the packages installed in Settings › License (one
+ * whose fnloom versions don't include `version` is skipped; one whose extension a setting already loaded is skipped).
+ * None when both are empty.
+ */
+export async function loadExtensions(
+  setting: string, from: string, options: PrepareOptions,
+  installed?: { readonly packages: readonly InstalledPackage[]; readonly root: string; readonly version: string; readonly report?: InstalledReport },
+): Promise<HubExtensions & { refresh(now: number): Promise<void> }> {
   const extensions: HubExtension[] = [];
   for (const specifier of extensionSpecifiers(setting)) extensions.push(await importExtension(specifier, from));
+  for (const one of installed?.packages ?? []) {
+    if (one.fnloom !== undefined && !versionInRange(installed?.version ?? '', one.fnloom)) {
+      const why = `${one.name} ${one.version} runs on fnloom ${one.fnloom}, not ${installed?.version ?? ''}, so it wasn’t loaded. Renew the license’s updates to get the release for this version.`;
+      options.log.warn('extension.installed.skipped', { package: one.name, version: one.version, fnloom: one.fnloom, running: installed?.version });
+      installed?.report?.skipped(one.name, why);
+      continue;
+    }
+    if (installed !== undefined) hookInstalled(installed.root, from);
+    let extension: HubExtension;
+    try {
+      extension = await importExtension(one.entry, from);
+    } catch (error) {
+      // a damaged package never stops the hub: it starts without it, and says why
+      options.log.error('extension.installed.failed', { package: one.name, version: one.version }, error);
+      installed?.report?.skipped(one.name, `${one.name} ${one.version} couldn’t be loaded: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
+    if (extensions.some((other) => other.name === extension.name)) {
+      options.log.info('extension.installed.skipped', { package: one.name, version: one.version, reason: 'a setting loads it' });
+      installed?.report?.skipped(one.name, `The hub’s settings load ${extension.name} already, so the installed ${one.version} isn’t used.`);
+      continue;
+    }
+    extensions.push(extension);
+    installed?.report?.loaded(one.name, one.version);
+  }
   return prepareExtensions(extensions, options);
 }

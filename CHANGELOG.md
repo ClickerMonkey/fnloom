@@ -27,6 +27,13 @@ Chats stay quick when there is a lot of background work, and deleting a chat cle
   on the page and in your inbox; things to do after an update are listed there too. Checking is on and anonymous;
   installing by itself is off. Also `fnloom update` and `fnloom system check --against <version>`. Installing needs
   `fnloom start` or the desktop app, and the first version with this is installed the usual way.
+- **Settings › License.** Enter a license in the app (paste it, or choose its file) instead of in the hub's settings:
+  it shows who it is for, its edition, how many people and when its updates end, and is kept with the hub's data.
+  Then install what it comes with in one click: fnloom downloads it, checks it against its issuer's signature, keeps it
+  in the data folder and starts briefly again to load it. A version of fnloom newer than the license's updates runs
+  without it until they are renewed. Once a day while online the hub fetches the issuer's signed list of licenses
+  taken back (refunded); the request sends nothing, and offline everything keeps working
+  (`FNLOOM_LICENSE_SERVICE`, `FNLOOM_LICENSE_KEYS`, `FNLOOM_LICENSE_REVOCATIONS`).
 - **Batch-only model variants no longer appear in model pickers.** Some providers list a cheaper copy of a model that
   only works in bulk batches (OpenRouter's `:batch` models). They are left out of every model list and picker, are
   never picked automatically for a job or a chat, and a chat that names one is refused with the model to use instead.

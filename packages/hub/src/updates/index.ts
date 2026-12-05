@@ -3,3 +3,4 @@ export { checkFeed, fetchBytes, fetchManifest, type FeedOptions, type VerifiedMa
 export { trustedKeys, signatureProblem, TRUSTED_RELEASE_KEYS, type TrustedKey } from './keys.ts';
 export { runSystemCheck, forkSandboxed } from './sandbox.ts';
 export { downloadVerified, isVerified, readCurrent, runtimeLaunch, writeCurrent, type RuntimeLaunch } from './stage.ts';
+export { packTarGz, unpackTarGz } from './tar.ts';

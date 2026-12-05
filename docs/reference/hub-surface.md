@@ -677,7 +677,7 @@ from its own plugin (`packages/hub/src/api/web/`). Every endpoint is served on `
 the table says `GET`) and on the `/ws` socket by its `ws` id, except the ones marked "HTTP only" (a cookie, a redirect
 or a file). Event channels are on the socket only.
 
-312 endpoints and 3 event channels; 116 endpoints are for admins only, and 130 are also hub fns.
+319 endpoints and 3 event channels; 123 endpoints are for admins only, and 130 are also hub fns.
 
 **Guards.** "signed in" is the `bearerAuth` guard (a valid access token); "admin" is `adminOnly`, which refuses anyone
 who isn't an admin. Inside an endpoint the hub also applies the person's access (what they may see) and checks that
@@ -1247,6 +1247,18 @@ the spec (health checks, presigned files, API docs, hub MCPs, systems' client bu
 |---|---|---|---|---|---|---|
 | `workers` | POST | signed in, admin | `{}` | `WorkersView` |  | The Workers page: the switch, the connected workers, the queue and the event loop's numbers. |
 | `setWorkers` | POST | signed in, admin | `WorkersSetting` | `WorkersView` |  | Turn handing heavy work to workers on or off; off, the hub does it itself, as before. |
+
+### `hubLicense`
+
+| Endpoint (ws) | HTTP | Who | Input | Output | Hub fn | What it does |
+|---|---|---|---|---|---|---|
+| `hubLicense` | POST | signed in, admin | `{}` | `HubLicenseView` |  | The license entered here, what is installed for it, and what is running. |
+| `enterHubLicense` | POST | signed in, admin | `{ license: string }` | `HubLicenseView` |  | Enter a license (pasted, or the text of its file); it replaces the one entered before. |
+| `removeHubLicense` | POST | signed in, admin | `{}` | `HubLicenseView` |  | Remove the license entered here (an extension's own setting, when set, still holds one). |
+| `checkHubLicense` | POST | signed in, admin | `{}` | `HubLicenseView` |  | Check the license again now, with the issuer's list of licenses taken back when the hub can reach it. |
+| `hubLicenseReleases` | POST | signed in, admin | `{}` | `LicenseReleasesView` |  | What the license's issuer offers for it, and the release this hub would install. |
+| `installHubExtension` | POST | signed in, admin | `{ version?: string }` | `HubLicenseView` |  | Download, check and install a release (the one picked when none is named), then start the hub again when it can. |
+| `restartHub` | POST | signed in, admin | `{}` | `HubLicenseView` |  | Start the hub again, so an installed package is loaded (a short stop). |
 
 ### `events`
 

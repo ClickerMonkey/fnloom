@@ -20,6 +20,7 @@ import { useStores } from '../state/stores.ts';
 import type { PushState } from '../state/push.ts';
 import HubNameCard from '../components/HubNameCard.vue';
 import UpdatesSection from '../updates/UpdatesSection.vue';
+import LicenseSection from '../license/LicenseSection.vue';
 import SignInLimitsCards from '../admin/components/SignInLimitsCards.vue';
 import ThemePicker from '../components/ThemePicker.vue';
 import InstallCard from '../components/InstallCard.vue';
@@ -66,7 +67,7 @@ const tabs = computed<readonly TabItem<string>[]>(() => [
   { value: 'app', label: 'App' },
   { value: 'notifications', label: 'Notifications' },
   { value: 'account', label: 'Account' },
-  ...(isAdmin.value ? [{ value: 'hub' as const, label: 'Hub' }, { value: 'updates' as const, label: 'Updates' }] : []),
+  ...(isAdmin.value ? [{ value: 'hub' as const, label: 'Hub' }, { value: 'updates' as const, label: 'Updates' }, { value: 'license' as const, label: 'License' }] : []),
   ...added.value.map((entry) => ({ value: entry.value, label: entry.label })),
 ]);
 /** An extension's section by its tab's value. */
@@ -80,6 +81,7 @@ const WHERE = {
   account: 'Your account on this hub.',
   hub: 'These apply to everyone on this hub.',
   updates: 'New versions of fnloom: what changed, checking they work here, and installing them.',
+  license: 'The license on this hub, and installing what it comes with.',
 } as const satisfies Record<SettingsSection, string>;
 
 /** What a page that isn't secure can't do. */
@@ -190,6 +192,7 @@ async function rename(name: string | null): Promise<void> {
           </UiCard>
         </div>
         <UpdatesSection v-else-if="value === 'updates' && isAdmin" />
+        <LicenseSection v-else-if="value === 'license' && isAdmin" />
         <div v-else-if="value === 'hub' && isAdmin" class="stack">
           <HubNameCard
             :name="identity.name.value" :source="identity.source.value" :busy="identity.saving.busy.value" :problem="identity.saving.problem.value" @save="rename"

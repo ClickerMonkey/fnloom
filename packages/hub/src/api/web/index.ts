@@ -54,6 +54,7 @@ import { versionsPlugin } from './versions.ts';
 import { dataPlugin } from './data.ts';
 import { tablesPlugin } from './tables.ts';
 import { extensionsPlugin } from './extensions.ts';
+import { hubLicensePlugin, type HubLicenseParts } from '../../extensions/license-api.ts';
 
 /** What the web API plugins need besides the services. */
 export interface WebPluginOptions extends AuthPluginOptions {
@@ -63,6 +64,8 @@ export interface WebPluginOptions extends AuthPluginOptions {
   readonly extensions?: () => readonly ExtensionView[];
   /** Updates on this hub (`updates/service.ts`); absent (tests), its calls answer that updates aren't available here. */
   readonly updates?: () => UpdateService;
+  /** Settings › License (`extensions/hub-license.ts`); absent (tests), its calls answer that it isn't available here. */
+  readonly hubLicense?: HubLicenseParts;
 }
 
 /** The subscription a guard looks at, refused when it isn't a socket's. */
@@ -154,6 +157,7 @@ export function webPlugins(hub: HubServices, options: WebPluginOptions): readonl
     httpsPlugin(hub, systems),
     updatesPlugin(options.updates ?? (() => { throw reject(503, 'NO_UPDATES', 'Updates are not available on this hub.'); }), systems),
     workersPlugin(hub, systems),
+    hubLicensePlugin(() => options.hubLicense ?? (() => { throw reject(503, 'NO_LICENSE_PLACE', 'Settings › License isn’t available on this hub.'); })(), systems),
     versionsPlugin(auth, reads),
     llmFnsPlugin(hub, auth),
     vaultPlugin(hub, auth),

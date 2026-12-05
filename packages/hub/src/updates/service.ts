@@ -383,6 +383,29 @@ export class UpdateService {
     return mintToken(this.#key.privateKey, { update, caps, iat: this.#o.clock(), exp });
   }
 
+  /** Whether this hub can stop and start itself (a launcher runs it). */
+  canRestart(): boolean {
+    return this.#o.settings.launcher !== '';
+  }
+
+  /**
+   * Start this same version again (a short stop, done by the launcher, as an update's): what an installed extension
+   * needs to load. It asks a moment after it answers, since the stop ends this process; the launcher keeps the new start
+   * only once it is ready, or starts this one again.
+   */
+  restart(reason: string): void {
+    if (this.#o.settings.launcher === '') throw reject(409, 'NO_LAUNCHER', 'This hub can’t start itself again: stop it and start it again (fnloom start, or the desktop app, do it for you).');
+    const current = readCurrent(this.#o.data);
+    const runtime = current !== undefined && current.version === this.#o.version ? current.path : '';
+    const token = this.mint(`restart_${randomUUID()}`, ['read', 'instances'], this.#o.clock() + 3_600_000);
+    this.#o.log.info('hub.restart', { reason });
+    const timer = setTimeout(() => {
+      void callControl(this.#o.settings.launcher, { id: 'restart', token, command: 'instance.start', args: { runtime, version: this.#o.version } }, 900_000)
+        .catch((error: unknown) => { this.#o.log.warn('hub.restart.failed', { reason }, error); });
+    }, 500);
+    timer.unref();
+  }
+
   /** Go back to the runtime before (a short stop, done by the launcher). */
   async rollback(by: string): Promise<void> {
     if (this.#o.settings.launcher === '') throw reject(409, 'NO_LAUNCHER', 'Going back needs fnloom start (or the desktop app).');

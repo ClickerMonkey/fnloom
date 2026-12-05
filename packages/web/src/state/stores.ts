@@ -14,6 +14,7 @@ import type { LayoutStore } from './layout.ts';
 import type { PushStore } from './push.ts';
 import type { HttpsStore } from './https.ts';
 import type { UpdatesStore } from './updates.ts';
+import type { LicenseStore } from './license.ts';
 import type { InstallStore } from './install.ts';
 import type { ResourcesStore } from '../resources/state/resources.ts';
 import type { ContextStore } from '../context/state/context.ts';
@@ -64,6 +65,8 @@ export interface Stores {
   readonly https: HttpsStore;
   /** Settings › Updates. */
   readonly updates: UpdatesStore;
+  /** Settings › License. */
+  readonly license: LicenseStore;
   /** The resource browser and the resource viewers. */
   readonly resources: ResourcesStore;
   /** Every context item, one item with its links, memory and links drawn by people. */

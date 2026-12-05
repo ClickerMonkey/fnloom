@@ -7,7 +7,7 @@ import { EXTENSIONS } from '../extensions/inject.ts';
 import { CapabilitySet, PERSONAL_CAPABILITIES } from '../extensions/capabilities.ts';
 import { Extensions } from '../extensions/registry.ts';
 import type { CallArgs, CallReturn } from '@ayepi/core';
-import { ActorId, Notification, Tokens, type HttpsView, type SystemPageView, type UserEvent } from '@fnloom/core';
+import { ActorId, Notification, Tokens, type HttpsView, type HubLicenseView, type SystemPageView, type UserEvent } from '@fnloom/core';
 import type { HubWebSpec } from '@fnloom/core';
 import { createHub, type CallerOf, type Connection, type Endpoint } from '../api/client.ts';
 import { SessionKeeper, SignInForm } from '../state/auth.ts';
@@ -16,6 +16,7 @@ import { ConnectionStore } from '../state/connection.ts';
 import { PushStore, type PushKeys, type PushPlatform } from '../state/push.ts';
 import { HttpsStore } from '../state/https.ts';
 import { UpdatesStore } from '../state/updates.ts';
+import { LicenseStore } from '../state/license.ts';
 import { InstallStore, type InstallPlatform, type InstallPrompt } from '../state/install.ts';
 import { InboxStore } from '../state/inbox.ts';
 import { LayoutStore } from '../state/layout.ts';
@@ -180,6 +181,15 @@ export function fakeApi() {
       updateActionDone: fakeCaller<'updateActionDone'>(() => Promise.resolve(UPDATES_VIEW)),
       rollbackUpdate: fakeCaller<'rollbackUpdate'>(() => Promise.resolve(UPDATES_VIEW)),
     },
+    license: {
+      hubLicense: fakeCaller<'hubLicense'>(() => Promise.resolve(LICENSE_VIEW)),
+      enterHubLicense: fakeCaller<'enterHubLicense'>(() => Promise.resolve(LICENSE_VIEW)),
+      removeHubLicense: fakeCaller<'removeHubLicense'>(() => Promise.resolve(LICENSE_VIEW)),
+      checkHubLicense: fakeCaller<'checkHubLicense'>(() => Promise.resolve(LICENSE_VIEW)),
+      hubLicenseReleases: fakeCaller<'hubLicenseReleases'>(() => Promise.resolve({ releases: [], problem: 'There is nothing to install for this license yet.' })),
+      installHubExtension: fakeCaller<'installHubExtension'>(() => Promise.resolve(LICENSE_VIEW)),
+      restartHub: fakeCaller<'restartHub'>(() => Promise.resolve(LICENSE_VIEW)),
+    },
     https: {
       https: fakeCaller<'https'>(() => Promise.resolve(HTTPS_VIEW)),
       setHttps: fakeCaller<'setHttps'>(({ on }) => Promise.resolve({ ...HTTPS_VIEW, on, links: on ? HTTPS_VIEW.links : [], setBy: tokens().user.id, updatedAt: 1 })),
@@ -225,6 +235,9 @@ export function fakePush(options: { supported?: boolean; answer?: NotificationPe
 export const UPDATES_VIEW = {
   version: '1.0.0', settings: { check: true, autoInstall: false, channel: 'stable' as const }, install: { ok: true }, asks: [], actions: [], history: [], activity: [],
 };
+
+/** What the fake hub says about its license: none entered, nothing installed. */
+export const LICENSE_VIEW: HubLicenseView = { fromSettings: false, running: [], installed: [], restartNeeded: false, canRestart: true, revocationsOn: true, version: '1.0.0' };
 
 /** What the fake hub says about its https: on, its own authority, two addresses. */
 export const HTTPS_VIEW: HttpsView = {
@@ -316,6 +329,7 @@ export function fakeStores(options: { signedIn?: boolean; api?: ReturnType<typeo
     install: new InstallStore(options.install ?? fakeInstall()),
     https: new HttpsStore(api.https),
     updates: new UpdatesStore(api.updates),
+    license: new LicenseStore(api.license),
   };
   return { stores, api, events, connection, store, chat, admin, resources, context, insight, sources, fns, data, pages, vault };
 }
