@@ -344,8 +344,10 @@ export class HubPolicyEngine implements PolicyEngine {
     // found from this chat's hub/subagent calls (each agent run is the call's child), and theirs, by index
     const runs: RunId[] = [];
     const chats: SessionId[] = [session];
-    for (let at = 0; at < chats.length && at < MAX_SUBAGENT_CHATS; at += 1) {
-      for await (const run of rows(store.table('runs'), { where: { session: chats[at], actor } })) {
+    // a for-of over the list reaches the chats added while it runs
+    for (const [at, chat] of chats.entries()) {
+      if (at >= MAX_SUBAGENT_CHATS) break;
+      for await (const run of rows(store.table('runs'), { where: { session: chat, actor } })) {
         runs.push(run.id);
         if (run.fn !== SUBAGENT_FN) continue;
         for (const agent of await allRows(store.table('runs'), { where: { parent: run.id, key: SUBAGENT_KEY } })) {
