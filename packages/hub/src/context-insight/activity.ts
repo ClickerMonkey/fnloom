@@ -10,7 +10,7 @@ import {
 import type { HubStore, Where } from '../store/index.ts';
 import type { ContextOwnership } from '../context-owners/service.ts';
 import { viewScope, type Viewer } from './scope.ts';
-import { groupIn, homeGroups, newestKept } from './reads.ts';
+import { groupIn, newest, scopeVotes } from './reads.ts';
 
 const DAY = 86_400_000;
 
@@ -47,34 +47,27 @@ export class ContextActivity {
     const { store } = this.#deps;
     // each kind reads its newest entries, only as many as the page can show; the kinds are then merged by time
     const kinds = await Promise.all([
-      wants('change') ? this.#changes(scope.groups, { ...mine, at: { gte: since }, action: { in: CHANGE_ACTIONS } }, want) : NONE,
+      wants('change') ? this.#changes({ ...mine, group: groups, at: { gte: since }, action: { in: CHANGE_ACTIONS } }, want) : NONE,
       wants('proposal') ? this.#proposals({ ...mine, group: groups, createdAt: { gte: since } }, want) : NONE,
       wants('trace') ? this.#traces(query.group === undefined, { ...mine, at: { gte: since } }, groups, want) : NONE,
-      wants('receipt') ? newestKept(store.table('contextReceipts'), { where: { ...mine, group: groups, startedAt: { gte: since } }, order: [['startedAt', 'desc']] }, want, (page) => page)
+      wants('receipt') ? newest(store.table('contextReceipts'), { where: { ...mine, group: groups, startedAt: { gte: since } }, order: [['startedAt', 'desc']] }, want)
         .then(({ rows: found, more }) => ({ more, entries: found.map((receipt): ContextActivityEntry => ({
           id: receipt.id, kind: 'receipt', at: receipt.startedAt, by: receipt.by, group: receipt.group, what: receipt.kind === 'sync' ? 'synced a source' : `ran an ${receipt.kind}`,
           detail: `${String(receipt.files.imported)} imported, ${String(receipt.files.removed)} removed of ${String(receipt.files.seen)} seen${receipt.note === undefined ? '' : ` · ${receipt.note}`}`, cost: receipt.cost,
         })) })) : NONE,
-      wants('feedback') ? this.#feedback(scope.groups, { ...mine, at: { gte: since } }, want) : NONE,
+      wants('feedback') ? this.#feedback({ ...mine, id: await scopeVotes(store, scope.groups), at: { gte: since } }, want) : NONE,
     ]);
     const entries = kinds.flatMap((kind) => kind.entries).sort((a, b) => b.at - a.at);
     return { entries: entries.slice(0, want), more: entries.length > want || kinds.some((kind) => kind.more) };
   }
 
-  /** Item changes, in the scope by the group the item was in then (its snapshot's), else the one it is in now. */
-  async #changes(groups: ReadonlySet<string>, where: Where<ContextChangeRecord>, want: number): Promise<Kind> {
-    const { store } = this.#deps;
-    const memo = new Map<string, string | undefined>();
-    const groupOfChange = (change: ContextChangeRecord, now: (name: string) => string | undefined): string | undefined => change.snapshot?.group ?? now(change.name);
-    const found = await newestKept(store.table('contextChanges'), { where, order: [['at', 'desc']] }, want, async (page) => {
-      const now = await homeGroups(store, page.filter((change) => change.snapshot?.group === undefined).map((change) => change.name), memo);
-      return page.filter((change) => { const group = groupOfChange(change, now); return group !== undefined && groups.has(group); });
-    });
-    const now = (name: string): string | undefined => memo.get(name);
+  /** Item changes, in the scope by the group the item was in when changed (the change's `group`), its versions left unread. */
+  async #changes(where: Where<ContextChangeRecord>, want: number): Promise<Kind> {
+    const found = await newest(this.#deps.store.table('contextChanges'), { where, order: [['at', 'desc']], unread: CHANGE_UNREAD }, want);
     return {
       more: found.more,
       entries: found.rows.map((change): ContextActivityEntry => ({
-        id: change.id, kind: 'change', at: change.at, by: change.by, ...(change.run === undefined ? {} : { run: change.run }), item: change.name, group: groupOfChange(change, now) ?? '',
+        id: change.id, kind: 'change', at: change.at, by: change.by, ...(change.run === undefined ? {} : { run: change.run }), item: change.name, group: change.group ?? '',
         what: CHANGE_WORDS[change.action], ...(change.reason === undefined ? {} : { detail: change.reason }),
       })),
     };
@@ -84,8 +77,8 @@ export class ContextActivity {
   async #proposals(where: Where<ContextProposalRecord>, want: number): Promise<Kind> {
     const table = this.#deps.store.table('contextProposals');
     const [open, decided] = await Promise.all([
-      newestKept(table, { where: { ...where, decidedAt: { exists: false } }, order: [['createdAt', 'desc']] }, want, (page) => page),
-      newestKept(table, { where: { ...where, decidedAt: { exists: true } }, order: [['decidedAt', 'desc']] }, want, (page) => page),
+      newest(table, { where: { ...where, decidedAt: { exists: false } }, order: [['createdAt', 'desc']] }, want),
+      newest(table, { where: { ...where, decidedAt: { exists: true } }, order: [['decidedAt', 'desc']] }, want),
     ]);
     return {
       more: open.more || decided.more,
@@ -100,7 +93,7 @@ export class ContextActivity {
   /** Saved searches and crawls in the scope's groups; on the every-group view, those for no group too. */
   async #traces(everyGroup: boolean, where: Where<ContextTrace>, groups: { in: string[] }, want: number): Promise<Kind> {
     const table = this.#deps.store.table('contextTraces');
-    const read = (group: NonNullable<Where<ContextTrace>['group']>) => newestKept(table, { where: { ...where, group }, order: [['at', 'desc']], unread: TRACE_UNREAD }, want, (page) => page);
+    const read = (group: NonNullable<Where<ContextTrace>['group']>) => newest(table, { where: { ...where, group }, order: [['at', 'desc']], unread: TRACE_UNREAD }, want);
     const reads = await Promise.all([read(groups), ...(everyGroup ? [read({ exists: false })] : [])]);
     return {
       more: reads.some((one) => one.more),
@@ -111,14 +104,9 @@ export class ContextActivity {
     };
   }
 
-  /** Answer feedback that used an item in the scope's groups. */
-  async #feedback(groups: ReadonlySet<string>, where: Where<ContextFeedbackRecord>, want: number): Promise<Kind> {
-    const { store } = this.#deps;
-    const memo = new Map<string, string | undefined>();
-    const found = await newestKept(store.table('contextFeedback'), { where, order: [['at', 'desc']] }, want, async (page) => {
-      const groupOf = await homeGroups(store, page.flatMap((vote) => vote.items), memo);
-      return page.filter((vote) => vote.items.some((item) => { const group = groupOf(item); return group !== undefined && groups.has(group); }));
-    });
+  /** Answer feedback that used an item in the scope's groups (`scopeVotes`, in `where`). */
+  async #feedback(where: Where<ContextFeedbackRecord>, want: number): Promise<Kind> {
+    const found = await newest(this.#deps.store.table('contextFeedback'), { where, order: [['at', 'desc']] }, want);
     return {
       more: found.more,
       entries: found.rows.map((vote): ContextActivityEntry => ({
@@ -139,6 +127,9 @@ const NONE: Kind = { entries: [], more: false };
 
 /** Every change but the baseline (an item recorded as it was, not something someone did). */
 const CHANGE_ACTIONS = CONTEXT_CHANGE_ACTIONS.filter((action) => action !== 'baseline');
+
+/** What Activity never shows of a change: the item's version. */
+const CHANGE_UNREAD = { snapshot: undefined };
 
 /** What Activity never shows of a trace: its steps, hits and calls. */
 const TRACE_UNREAD = { nodes: [], calls: [], search: undefined, crawl: undefined, args: undefined };

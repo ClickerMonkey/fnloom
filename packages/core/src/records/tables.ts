@@ -37,7 +37,7 @@ import { VaultEntry, VaultUse, VaultValue } from '../vault.ts';
 import { ContextChangeRecord, ContextGroupGrant, ContextGroupLink, ContextGroupRecord, ContextProposalRecord } from '../context-owners.ts';
 import { ContextReceipt, ContextSpendDay, ModelCallShare } from '../context-costs.ts';
 import { ContextTrace } from '../context-trace.ts';
-import { ContextFeedbackRecord, ContextTestRecord, ContextUsageDay } from '../context-insight.ts';
+import { ContextFeedbackItem, ContextFeedbackRecord, ContextTestRecord, ContextUsageDay } from '../context-insight.ts';
 import { ContextSourceRecord, SourceAuditRecord, SourceFileRecord, SourceSyncRecord } from '../context-sources.ts';
 
 /** A stored section: a resource's section at one version, with the hash of its text. */
@@ -197,6 +197,8 @@ export const HUB_TABLES = {
   contextTraces: byField(ContextTrace, 'id'),
   contextUsageDaily: byFields(ContextUsageDay, 'item', 'day'),
   contextFeedback: byField(ContextFeedbackRecord, 'id'),
+  // the items each vote's answer used, a row each, so a scope's votes are picked through the items' groups in the database
+  contextFeedbackItems: byFields(ContextFeedbackItem, 'feedback', 'item'),
   contextTests: byField(ContextTestRecord, 'id'),
 } as const;
 

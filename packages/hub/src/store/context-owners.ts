@@ -158,7 +158,7 @@ export async function migrateContextOwners(store: HubStore, log: Logger, options
     for (const change of history) {
       number += 1;
       await store.table('contextChanges').put({
-        id: mintId('contextChange'), name: record.name, action: 'status', by: change.by, number, at: change.at,
+        id: mintId('contextChange'), name: record.name, action: 'status', by: change.by, number, at: change.at, group: contextHomeGroup(record),
         ...(change.reason === undefined ? {} : { reason: change.reason }),
       });
       written += 1;

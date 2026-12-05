@@ -24,7 +24,7 @@ import type { ContextOwnership } from '../context-owners/service.ts';
 import { viewScope, type Viewer } from './scope.ts';
 import type { ContextTracer } from './trace.ts';
 import { useCount, type ContextUsageCounter } from './usage.ts';
-import { chunks, countItems, groupIn, homeGroups, newestKept, scopeItems, scopeNames, unplaced } from './reads.ts';
+import { chunks, countItems, groupIn, homeGroups, scopeItems, scopeNames, scopeVotes, unplaced } from './reads.ts';
 
 const DAY = 86_400_000;
 
@@ -91,27 +91,30 @@ export class ContextViews {
       id: earlier?.id ?? mintId('contextFeedback', this.#deps.random), turn: args.turn, ...(session === undefined ? {} : { session }), by: who.actor, vote: args.vote,
       ...(args.note === undefined ? {} : { note: args.note }), items: [...items], at: clock(),
     };
-    await store.table('contextFeedback').put(record);
+    // the vote and a row per item it used, together, so a scope's votes are picked by the database (`scopeVotes`)
+    await store.tx(async (tx) => {
+      await tx.table('contextFeedback').put(record);
+      await tx.table('contextFeedbackItems').removeWhere({ feedback: record.id });
+      await tx.table('contextFeedbackItems').putAll(record.items.map((item) => ({ feedback: record.id, item })));
+    });
     if (earlier?.vote !== args.vote) await this.#deps.usage.bump(args.vote === 'up' ? 'liked' : 'disliked', [...items]);
     return { id: record.id, items: record.items };
   }
 
   /**
-   * Down votes on answers that used a scope's items, newest first (Review). Whether a vote is open and whose it is (theirs
-   * alone for someone who doesn't manage the scope) are asked of the database; the items' groups are read by key, a page
-   * of votes at a time.
+   * Down votes on answers that used a scope's items, newest first (Review), one page asked of the database: the scope (a
+   * semi-join through the votes' items on the items' groups), whether a vote is open, and whose it is (theirs alone for
+   * someone who doesn't manage the scope).
    */
   async feedback(query: ContextFeedbackQuery, who: Viewer): Promise<ContextFeedbackPage> {
     const scope = await viewScope(this.#deps.owners(), query, who);
     const { store } = this.#deps;
-    const memo = new Map<string, string | undefined>();
     // only Review's "looked at" sets `reviewed`, and only to true
-    const where = { vote: 'down' as const, ...(query.open === true ? { reviewed: { exists: false } } : {}), ...(scope.manages ? {} : { by: who.actor }) };
-    const found = await newestKept(store.table('contextFeedback'), { where, order: [['at', 'desc']] }, query.limit ?? 50, async (page) => {
-      const groupOf = await homeGroups(store, page.flatMap((vote) => vote.items), memo);
-      return page.filter((vote) => vote.items.some((item) => scope.groups.has(groupOf(item) ?? '')));
-    });
-    return { items: found.rows };
+    const where: Where<ContextFeedbackRecord> = {
+      id: await scopeVotes(store, scope.groups), vote: 'down', ...(query.open === true ? { reviewed: { exists: false } } : {}), ...(scope.manages ? {} : { by: who.actor }),
+    };
+    const { items } = await store.table('contextFeedback').find({ where, order: [['at', 'desc']], limit: query.limit ?? 50 });
+    return { items };
   }
 
   /** Mark a down vote looked at. */

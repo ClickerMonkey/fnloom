@@ -14,5 +14,17 @@
   "store.context-group-tree": {
     "rev": 1,
     "fingerprint": "437a31388549d00e"
+  },
+  "store.context-change-groups": {
+    "rev": 1,
+    "fingerprint": "caebc1ba957ef1bd"
+  },
+  "store.context-feedback-items": {
+    "rev": 1,
+    "fingerprint": "054ca31ee0d7a14c"
+  },
+  "store.source-sync-spend": {
+    "rev": 1,
+    "fingerprint": "f2d7a1a39cc65761"
   }
 }

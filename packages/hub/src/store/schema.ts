@@ -129,7 +129,8 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   contextGroupGrants: [['who', 'rule', 'group'], ['group']],
   // and Activity's and Contributors' proposals by when made or decided, and who made each item (its create or import)
   contextProposals: [['status', 'createdAt'], ['group', 'status'], ['createdAt'], ['decidedAt']],
-  contextChanges: [['name', 'number'], ['run'], ['at'], ['action', 'name']],
+  // and Activity's changes in a scope's groups, newest first
+  contextChanges: [['name', 'number'], ['run'], ['at'], ['action', 'name'], ['group', 'at']],
   // context sources: a group's sources and the due ones, a source's ledger by decision, import state and content, its syncs and audit
   contextSources: [['group'], ['nextSync']],
   sourceFiles: [['source', 'decision'], ['source', 'import'], ['source', 'hash'], ['import']],
@@ -149,6 +150,8 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   contextTraces: [['at'], ['by', 'at'], ['run'], ['turn'], ['session', 'at'], ['group', 'at'], ['until']],
   contextUsageDaily: [['day'], ['item', 'day']],
   contextFeedback: [['turn'], ['at'], ['vote', 'at']],
+  // a scope's votes, through the items each used (the key is the vote's)
+  contextFeedbackItems: [['item']],
   contextTests: [['group']],
 };
 

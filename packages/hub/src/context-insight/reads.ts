@@ -1,9 +1,9 @@
 /**
  * Reads the Context page's views share, each done by the database as far as it can: a scope's groups are passed to SQL
- * (`group in (…)`), never applied to rows after they are read; items' home groups are read by key, each once; and a
- * newest-first list reads page by page, only until it has enough.
+ * (`group in (…)`, or a semi-join), never applied to rows after they are read; items' home groups are read by key, each
+ * once; and a newest-first list reads one page.
  */
-import { contextHomeGroup, type ContextRecord, type QualifiedName } from '@fnloom/core';
+import { contextHomeGroup, type ContextFeedbackItem, type ContextRecord, type QualifiedName } from '@fnloom/core';
 import { selectOf, type HubStore, type Order, type SubSelect, type Table, type Where } from '../store/index.ts';
 import { rows } from '../store/rows.ts';
 
@@ -47,6 +47,16 @@ export function scopeNames(groups: ReadonlySet<string>): { inSelect: SubSelect }
   return selectOf('context', 'name', { group: groupIn(groups) });
 }
 
+/**
+ * The filter that picks, on a vote's `id`, the votes whose answer used an item in a scope's groups: a semi-join through
+ * the votes' items (`contextFeedbackItems`) on the items' groups, plus the few items not yet placed, by name.
+ */
+export async function scopeVotes(store: HubStore, groups: ReadonlySet<string>): Promise<{ inSelect: SubSelect }> {
+  const loose = chunks((await unplaced(store, groups)).map((record) => record.name));
+  const items: Where<ContextFeedbackItem> = loose.length === 0 ? { item: scopeNames(groups) } : { $or: [{ item: scopeNames(groups) }, ...loose.map((names) => ({ item: { in: names } }))] };
+  return selectOf('contextFeedbackItems', 'feedback', items);
+}
+
 /** Items' home groups, read by key (each once, through `memo`); undefined for an item that is gone. */
 export async function homeGroups(store: HubStore, names: Iterable<QualifiedName>, memo: Map<string, string | undefined>): Promise<(name: string) => string | undefined> {
   const wanted = [...new Set(names)].filter((name) => !memo.has(name));
@@ -56,26 +66,13 @@ export async function homeGroups(store: HubStore, names: Iterable<QualifiedName>
   return (name) => memo.get(name);
 }
 
-/** The fewest and most rows one page read asks for. */
-const PAGE = { min: 20, max: 500 };
-
 /**
- * Up to `want` rows a query matches that `keep` keeps (it sees a page at a time, so it can read what it needs for the
- * page at once), in the query's order: read a page at a time, stopping once it has more than `want` or after
- * `maxPages` pages. `more`: rows past `want` exist, or the read stopped at its bound.
+ * The newest `want` rows a query matches, in its order, from one read of `want + 1` rows (every filter, the scope's
+ * included, is the database's). `more`: rows past `want` exist.
  */
-export async function newestKept<Row, Key>(
+export async function newest<Row, Key>(
   table: Table<Row, Key>, query: { where: Where<Row>; order: Order<Row>; unread?: Readonly<Record<string, unknown>> | undefined }, want: number,
-  keep: (page: readonly Row[]) => Promise<readonly Row[]> | readonly Row[], maxPages = 25,
 ): Promise<{ rows: Row[]; more: boolean }> {
-  const out: Row[] = [];
-  let cursor: string | undefined;
-  for (let pages = 0; pages < maxPages; pages++) {
-    const page = await table.find({ ...query, limit: Math.min(PAGE.max, Math.max(PAGE.min, want + 1)), ...(cursor === undefined ? {} : { cursor }) });
-    out.push(...await keep(page.items));
-    if (out.length > want) return { rows: out.slice(0, want), more: true };
-    if (page.cursor === undefined) return { rows: out, more: false };
-    cursor = page.cursor;
-  }
-  return { rows: out, more: true };
+  const { items } = await table.find({ ...query, limit: want + 1 });
+  return { rows: items.slice(0, want), more: items.length > want };
 }

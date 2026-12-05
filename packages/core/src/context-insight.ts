@@ -208,6 +208,13 @@ export const ContextFeedbackRecord = z.object({
 });
 export type ContextFeedbackRecord = z.infer<typeof ContextFeedbackRecord>;
 
+/**
+ * One item a vote's answer used (`contextFeedbackItems`), a row per vote and item, written with the vote: a scope's votes
+ * are picked by the database through the items' groups (a semi-join), never by reading votes and then their items.
+ */
+export const ContextFeedbackItem = z.object({ feedback: ContextFeedbackId, item: QualifiedName });
+export type ContextFeedbackItem = z.infer<typeof ContextFeedbackItem>;
+
 /** `contextFeedback`: vote on a turn's answer (a second vote replaces the first). */
 export const ContextFeedbackArgs = z.object({ turn: TurnId, vote: z.enum(['up', 'down']), note: z.string().max(500).optional() });
 export type ContextFeedbackArgs = z.infer<typeof ContextFeedbackArgs>;

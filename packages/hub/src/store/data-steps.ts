@@ -27,6 +27,7 @@ import { HubMeta, type DataStep } from './hub-meta.ts';
 import type { HubStore } from './index.ts';
 import { migrateFnNames } from './migrate-fn-names.ts';
 import { rebuildGroupTree, syncGroupTree } from './context-tree.ts';
+import { fillChangeGroups, fillFeedbackItems, fillSyncSpend } from './column-fills.ts';
 
 /**
  * The headers of the hub's data steps, the one list (the release tooling snapshots it, `scripts/release/flags.ts`).
@@ -41,6 +42,12 @@ export const HUB_DATA_STEPS = {
   legacyInstances: { id: 'link.legacy-instances', rev: 1, kind: 'data', since: '0.0.0' },
   /** The context-group tree and grants (`context-tree.ts`), made from the groups stored before them; kept with every write after. */
   contextGroupTree: { id: 'store.context-group-tree', rev: 1, kind: 'expand', since: '0.9.0' },
+  /** Changes stored before they kept their item's group (`column-fills.ts`), so Activity picks a scope's changes in SQL. */
+  changeGroups: { id: 'store.context-change-groups', rev: 1, kind: 'data', since: '0.9.0' },
+  /** Votes stored before their items had a row each, so Review and Activity pick a scope's votes in SQL. */
+  feedbackItems: { id: 'store.context-feedback-items', rev: 1, kind: 'data', since: '0.9.0' },
+  /** Syncs stored before they kept their spend as columns, so a source's budget is added up in SQL. */
+  syncSpend: { id: 'store.source-sync-spend', rev: 1, kind: 'data', since: '0.9.0' },
   /** Stored tool calls and renamed fns under their one name: again after any other version started on the data (see above). */
   fnNames: { id: 'store.fn-names', rev: 1, kind: 'data', since: '0.0.0', onVersionChange: true },
 } as const satisfies Record<string, DataStepHeader>;
@@ -51,6 +58,9 @@ export const DATA_STEP_SOURCES: Readonly<Record<string, ReadonlyArray<(...args: 
   [HUB_DATA_STEPS.widgets.id]: [migrateWidgets, upgradedWidgetDecl],
   [HUB_DATA_STEPS.legacyInstances.id]: [migrateLegacyInstances, migrateApiServices],
   [HUB_DATA_STEPS.contextGroupTree.id]: [rebuildGroupTree, syncGroupTree],
+  [HUB_DATA_STEPS.changeGroups.id]: [fillChangeGroups],
+  [HUB_DATA_STEPS.feedbackItems.id]: [fillFeedbackItems],
+  [HUB_DATA_STEPS.syncSpend.id]: [fillSyncSpend],
 };
 
 /** A step's code fingerprint: its functions' text, whitespace collapsed (a reformat doesn't count, a change does). */
@@ -60,7 +70,8 @@ export function stepFingerprint(fns: ReadonlyArray<(...args: never[]) => unknown
 
 /** Every data step header the hub has. */
 export function hubDataStepHeaders(): DataStepHeader[] {
-  return [HUB_DATA_STEPS.fnVersions, HUB_DATA_STEPS.widgets, HUB_DATA_STEPS.fnNames, HUB_DATA_STEPS.legacyInstances, HUB_DATA_STEPS.contextGroupTree];
+  return [HUB_DATA_STEPS.fnVersions, HUB_DATA_STEPS.widgets, HUB_DATA_STEPS.fnNames, HUB_DATA_STEPS.legacyInstances, HUB_DATA_STEPS.contextGroupTree, HUB_DATA_STEPS.changeGroups, HUB_DATA_STEPS.feedbackItems,
+    HUB_DATA_STEPS.syncSpend];
 }
 
 /** Run data steps against a store: recorded in its `_hub` when it keeps one, else all of them. */

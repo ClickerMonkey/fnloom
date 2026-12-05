@@ -620,6 +620,11 @@ export const ContextChangeRecord = z.object({
   /** Counted from 1 per item. */
   number: z.number().int().min(1),
   snapshot: ContextSnapshot.optional(),
+  /**
+   * The item's home group when the change was made (kept when the version is dropped), so a group's changes are picked
+   * by the database (Activity). Absent only for a change of an item that was gone before the column was filled.
+   */
+  group: ContextGroupId.optional(),
   at: Timestamp,
 });
 export type ContextChangeRecord = z.infer<typeof ContextChangeRecord>;

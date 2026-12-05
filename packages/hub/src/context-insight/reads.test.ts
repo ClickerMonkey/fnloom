@@ -12,6 +12,7 @@ import { RecordingBus, ReadCountingStore, memoryLog, testStore } from '../testin
 import { LedgerSpend } from '../execution/spend.ts';
 import { contextRecord } from '../contextor/testing.ts';
 import type { HubStore } from '../store/index.ts';
+import { fillChangeGroups, fillFeedbackItems } from '../store/column-fills.ts';
 import { ContextInsight } from './index.ts';
 
 const ADA = ActorId.parse('act_ada');
@@ -66,6 +67,9 @@ async function seeded(): Promise<HubStore> {
   const vote = (n: number, items: QualifiedName[], at: number): ContextFeedbackRecord => ({ id: ContextFeedbackId.parse(`cfb_${String(n)}`), turn: TurnId.parse(`trn_${String(n)}`), by: ADA, vote: 'down', items, at });
   await store.table('contextFeedback').putAll([vote(0, [name('grp_hr', 1)], NOW - 1), ...Array.from({ length: MANY }, (_, n) => vote(n + 1, [name('documents', n)], NOW - DAY - n))]);
   for (const actor of [ADA, BOB]) await store.table('actors').put({ id: actor, kind: 'user', name: actor === ADA ? 'Ada' : 'Bob', about: '', email: `${actor}@example.com`, role: 'member', createdAt: 0, disabled: false });
+  // the rows above are stored as before changes kept their group and votes their items: the data steps fill them
+  await fillChangeGroups(store);
+  await fillFeedbackItems(store);
   return store;
 }
 
@@ -120,10 +124,45 @@ describe('the Context page reads its scope, not every row', () => {
     const activity = await insightOn(counting).activity.view({ group: 'shared', days: 30, limit: 5, kinds: ['change', 'proposal', 'trace', 'receipt'] }, MANAGER);
     expect(activity.entries.map((entry) => entry.kind)).toEqual(['trace', 'trace', 'trace', 'change', 'change']);
     expect(activity.more).toBe(true);
-    // one page of changes (not the window's 330), the scope's three traces, and each changed item's group once
-    expect(counting.read('contextChanges')).toBe(20);
+    // the page's changes and one more (not the window's 330), the scope's three traces, and no item
+    expect(counting.read('contextChanges')).toBe(6);
     expect(counting.read('contextTraces')).toBe(3);
-    expect(counting.read('context')).toBe(6);
+    expect(counting.read('context')).toBe(0);
+  });
+
+  it('reads only a scope’s changes, however many newer ones other groups have', async () => {
+    const store = await seeded();
+    // the scope's oldest change, behind many pages of the large group's newer ones
+    const old = item('grp_hr', 1);
+    const others = Array.from({ length: 3000 }, (_, n) => item('documents', n % MANY));
+    await store.table('contextChanges').putAll([
+      { ...change(old, 'move', BOB, NOW - 20 * DAY), group: 'grp_hr' }, ...others.map((record, n) => ({ ...change(record, 'edit', ADA, NOW - 3 * DAY + n), group: 'documents' })),
+    ]);
+    const counting = new ReadCountingStore(store);
+    const insight = insightOn(counting);
+    const activity = await insight.activity.view({ group: 'grp_hr', days: 30, limit: 200, kinds: ['change'] }, MANAGER);
+    expect(activity.entries).toHaveLength(26);
+    expect(activity.entries.at(-1)).toMatchObject({ item: old.name, what: 'moved', group: 'grp_hr' });
+    expect(activity.more).toBe(false);
+    expect(counting.read('contextChanges')).toBe(26);
+    expect(counting.read('context')).toBe(0);
+  });
+
+  it('lists a scope’s down votes for Review from the database, reading only them', async () => {
+    const store = await seeded();
+    const vote = (n: number, items: QualifiedName[], at: number): ContextFeedbackRecord => ({ id: ContextFeedbackId.parse(`cfb_x${String(n)}`), turn: TurnId.parse(`trn_x${String(n)}`), by: ADA, vote: 'down', items, at });
+    // an old vote that used one scope item among others, behind 3000 newer votes on the large group
+    await store.table('contextFeedback').putAll([vote(0, [name('documents', 2), name('shared', 0)], NOW - 30 * DAY), ...Array.from({ length: 3000 }, (_, n) => vote(n + 1, [name('documents', n % MANY)], NOW - n))]);
+    await fillFeedbackItems(store);
+    const counting = new ReadCountingStore(store);
+    const insight = insightOn(counting);
+    const review = await insight.views.feedback({ group: 'shared' }, MANAGER);
+    expect(review.items.map((one) => one.id)).toEqual(['cfb_0', 'cfb_x0']);
+    expect(counting.read('contextFeedback')).toBe(2);
+    expect(counting.read('context')).toBe(0);
+    const activity = await insight.activity.view({ group: 'shared', days: 60, limit: 50, kinds: ['feedback'] }, MANAGER);
+    expect(activity.entries.map((entry) => entry.id)).toEqual(['cfb_0', 'cfb_x0']);
+    expect(activity.more).toBe(false);
   });
 
   it('lists traces of a kind and of the scope’s groups in the database', async () => {
