@@ -140,6 +140,51 @@ package into the hub's `node_modules`. An enterprise build should:
   with it the key, can't be swapped;
 - keep the private key with the license issuer only.
 
+## Settings › License: a license entered on the hub, and what it comes with
+
+An admin (the owner on a personal hub) can enter a license in **Settings › License** instead of a setting: pasted, or
+read from its file (`extensions/hub-license.ts`, the `hubLicense` web API slice). It works the same in the browser
+and the desktop app, on a personal hub too.
+
+- **Kept** in the data folder, `<FNLOOM_DATA>/extensions/license.json`, so it outlives restarts and updates. Entering
+  one checks it against the issuers this hub trusts (`ISSUER_KEYS` in `hub-license.ts`, plus `FNLOOM_LICENSE_KEYS`);
+  text that isn't a license, or one no trusted issuer signed, is refused. The page shows who it is for and, when the
+  license carries them (`LicenseDetails` in `@fnloom/core`: fields fnloom shows but never acts on), its edition, people
+  limit and the end of its updates, and whether it is good, ended, refused or taken back.
+- **Given to extensions**: `license.token(settings, entered)` gets the entered license as its second argument, and
+  `ExtensionContext.enteredLicense()` reads it. An extension's own setting should win over it (the page says so when one
+  is set). Entering or removing one checks the licenses again at once, so a loaded extension follows it.
+- **Installing what it comes with.** The page asks the license's issuer, at `FNLOOM_LICENSE_SERVICE`
+  (default `https://fnloom.com/api/pro`), what it offers: `GET <service>/releases` with `Authorization: Bearer
+  <license>` answers each release's `version`, `released` day, `file`, `sha256`, the fnloom versions it runs on
+  (`fnloom`, a range like `>=0.9.0 <0.10.0`), whether the license `covered` it, and the issuer's `signature` over those
+  fields (`releaseMessage`, `ExtensionRelease` in `@fnloom/core`). The hub picks the newest release the license covers
+  that runs on this fnloom and that a trusted issuer signed, downloads it from `GET <service>/download/<version>` (the
+  license as the bearer again), checks its SHA-256, and unpacks it into
+  `<FNLOOM_DATA>/extensions/packages/<name>@<version>`. The package is a `.tgz` whose `package/package.json` names the
+  module to load in `fnloom.extension`; it carries its own dependencies, and every library it shares with the hub
+  (`zod`, `@ayepi/*`, `@fnloom/*`) resolves to the hub's own copy (a resolve hook for the packages' folder).
+  `installed.json` lists what is installed; an install replaces an earlier version of the same package.
+- **Loading** at start: after the extensions `FNLOOM_EXTENSIONS` names (which win on a name both load). A package whose
+  `fnloom` range doesn't include the running version is skipped, and the page says why: a license's updates cover the
+  releases out by their end, so a newer fnloom runs without it until the updates are renewed and the release for it is
+  installed. One that fails to load never stops the hub.
+- **The release day.** fnloom's release packing writes the release's day into every shipped `package.json`
+  (`released`, `YYYY-MM-DD`: the day of the commit packed, or `--released`); `HUB_INFO.released` (in
+  `@fnloom/hub/extend`) reads it, and a checkout has none. An extension whose license covers releases until a day
+  compares it, and counts a hub without one as covered.
+- **Starting again.** After an install the hub asks its launcher (`fnloom start`, the desktop app) for the short stop an
+  update uses (`instance.start` with the same runtime: the hub stops, starts again, and is kept once ready). A hub
+  without a launcher says to start it again by hand.
+- **Licenses taken back.** Licenses are checked offline, so a refunded one would keep working. While online, the hub
+  fetches its issuer's signed list of licenses taken back, `GET <service>/revoked` (`{ list: "rv1.<payload>.<signature>" }`,
+  `RevocationList` in `@fnloom/core`: the ids the issuer gave them, `licenseId`, and the SHA-256 of their text), at most
+  once a day (30 seconds after a start, then with the hourly `license.check` when a day has passed) and when an admin
+  presses **Check again**. The request sends nothing: no license, no id, nothing about the hub. The list is checked
+  against the trusted issuers and kept in `revocations.json`; a license on it, entered or set, turns nothing on, with a
+  notice saying it was taken back. Offline, or the service unreachable, the last list stands and nothing turns off
+  (fail open). `FNLOOM_LICENSE_REVOCATIONS=false` turns the check off.
+
 ## The points
 
 Each point lives beside the code it extends. Factories that take an `ExtensionContext` get `{ hub, capabilities,

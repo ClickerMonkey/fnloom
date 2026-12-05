@@ -94,7 +94,7 @@ export function testExtension(publicKey: string, record: Recorded, options: { re
     name: 'test-extension',
     version: '1.2.3',
     capabilities: ['audit.export', 'store.test-driver', 'files.test-files', 'queue.test-queue', 'telemetry.export'],
-    license: { publicKey, token: (settings) => z.object({ TEST_EXTENSION_LICENSE: z.string().optional() }).parse(settings['test'] ?? {}).TEST_EXTENSION_LICENSE },
+    license: { publicKey, token: (settings, entered) => z.object({ TEST_EXTENSION_LICENSE: z.string().optional() }).parse(settings['test'] ?? {}).TEST_EXTENSION_LICENSE ?? entered },
     env: { test: testExtensionEnv() },
     modules: {
       testModule: ({ hub, settings }) => {

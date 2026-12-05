@@ -306,20 +306,30 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
       },
     });
     const people = new PeopleRules({ store, capabilities });
+    /** The licenses extensions' own settings hold (each wins over the one entered in Settings › License). */
+    const settingLicenses = (): string[] => extensions.loaded.flatMap((one) => {
+      const token = one.extension.license?.token(one.settings);
+      return token === undefined || token.trim() === '' ? [] : [token];
+    });
+    /** Check the licenses again (with the issuer's list of licenses taken back, when due or `force`d), and follow what changed. */
+    const recheck = async (force = false): Promise<void> => {
+      await extensions.license?.checkRevocations(force, settingLicenses());
+      const before = capabilities.list().join(',');
+      await extensions.refresh?.(clock());
+      if (capabilities.list().join(',') === before) return;
+      // what this hub may do changed: browsers read it again, and a hub back to one person ends its other sign-ins
+      bus.publish('capabilities.changed', {});
+      const ended = await people.endKeptSessions(bus);
+      if (ended > 0) log.warn('people.sessions.ended', { ended, reason: 'one person' });
+    };
     if (extensions.refresh !== undefined) {
-      jobs.add({
-        name: 'license.check', every: LICENSE_CHECK,
-        run: async () => {
-          const before = capabilities.list().join(',');
-          await extensions.refresh?.(clock());
-          if (capabilities.list().join(',') === before) return;
-          // what this hub may do changed: browsers read it again, and a hub back to one person ends its other sign-ins
-          bus.publish('capabilities.changed', {});
-          const ended = await people.endKeptSessions(bus);
-          if (ended > 0) log.warn('people.sessions.ended', { ended, reason: 'one person' });
-        },
-      });
+      jobs.add({ name: 'license.check', every: LICENSE_CHECK, run: () => recheck() });
     }
+    extensions.license?.attach({
+      running: () => extensions.loaded.map((one) => ({ name: one.extension.name, version: one.extension.version })),
+      fromSettings: () => settingLicenses().length > 0,
+      canRestart: () => updates.canRestart(),
+    });
     // context sources: every minute, the due ones sync (or their browser is told), once across hubs
     jobs.add({
       name: 'context.sources.sync', every: SOURCES_TICK,
@@ -375,6 +385,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
     let port = options.port ?? settings.hubEnv.FNLOOM_PORT;
     let certCheck: NodeJS.Timeout | undefined;
     let firstCheck: NodeJS.Timeout | undefined;
+    let licenseCheck: NodeJS.Timeout | undefined;
     const work = moduleHooks(built, 'work');
     const links = moduleHooks(built, 'links');
     const installed = moduleHooks(built, 'installed');
@@ -398,7 +409,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
         name: COMPONENTS.plugins, deps: [COMPONENTS.store],
         up: async () => {
           const views = (): ReturnType<typeof extensionViews> => extensionViews(extensions.loaded, capabilities);
-          for (const plugin of webPlugins(hub, { secret: keys.jwtSecret, sockets: { close: (conn) => { web.ws.close(conn); }, end: (conn, code, reason) => { front.closeBrowser(conn, code, reason); } }, extensions: views, keySignIns: new KeySignIns(added.keySignIns, has), updates: () => updates })) { await webHost.install(plugin); }
+          for (const plugin of webPlugins(hub, { secret: keys.jwtSecret, sockets: { close: (conn) => { web.ws.close(conn); }, end: (conn, code, reason) => { front.closeBrowser(conn, code, reason); } }, extensions: views, keySignIns: new KeySignIns(added.keySignIns, has), updates: () => updates, ...(extensions.license === undefined ? {} : { hubLicense: { license: extensions.license, recheck, updates } }) })) { await webHost.install(plugin); }
           // extensions' web API slices, merged into the same spec (and its docs)
           for (const plugin of added.apiSlices) { await webHost.install(plugin); }
           for (const plugin of built.flatMap((m) => m.linkPlugins ?? [])) { await linkHost.install(plugin); }
@@ -420,6 +431,9 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
           // the first check a little after the start, then the job's schedule
           firstCheck = setTimeout(() => { void updates.check(); }, 120_000);
           firstCheck.unref();
+          // the licenses (and the list of licenses taken back, when due) a little after the start, then the job's schedule
+          licenseCheck = setTimeout(() => { void recheck().catch((error: unknown) => { log.warn('license.check.failed', {}, error); }); }, 30_000);
+          licenseCheck.unref();
           for (const exporter of added.exporters) { await exporter.start(telemetry); }
           api.https.listening(port);
           // a new Wi-Fi or Tailscale address needs a certificate that names it
@@ -435,6 +449,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
           }
           clearInterval(certCheck);
           clearTimeout(firstCheck);
+          clearTimeout(licenseCheck);
           await updates.stop();
           front.stopAccepting();
         },

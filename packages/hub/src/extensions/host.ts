@@ -84,7 +84,11 @@ export function replacedModules(modules: HubModules, loaded: readonly LoadedExte
 
 /** The context an extension's factories are given. */
 export function contextOf(loaded: LoadedExtension, hub: HubServices): ExtensionContext {
-  return { hub, capabilities: hub.capabilities, settings: loaded.settings, log: hub.log };
+  const licenses = loaded.licenses;
+  return {
+    hub, capabilities: hub.capabilities, settings: loaded.settings, log: hub.log,
+    ...(licenses === undefined ? {} : { enteredLicense: () => licenses.entered(), licenseRevoked: (token: string) => licenses.revoked(token) }),
+  };
 }
 
 /**

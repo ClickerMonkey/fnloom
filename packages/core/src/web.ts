@@ -18,6 +18,7 @@ import { HttpUrl, OutsideImages, OutsideImagesView } from './urls.ts';
 import { HttpsView } from './https.ts';
 import { UpdateSettings, UpdatesView } from './update-control.ts';
 import { CapabilitiesView, ExtensionView } from './capabilities.ts';
+import { HubLicenseView, LicenseReleasesView } from './hub-license.ts';
 import { ZdrSetting, ZdrView } from './zdr.ts';
 import { WorkersSetting, WorkersView } from './workers.ts';
 import { ReadWant, ResourceRead, ResourceRoot, ResourceStat, ResourceUri, ContentRef } from './resources.ts';
@@ -1451,6 +1452,29 @@ export const updatesSlice = spec({
 });
 
 /**
+ * Settings › License (admins; the owner on a personal hub): the license entered on this hub, checking it again,
+ * what its issuer offers for it, and installing that.
+ */
+export const hubLicenseSlice = spec({
+  endpoints: use(tel, hubAuth, adminOnly).group({
+    /** The license entered here, what is installed for it, and what is running. */
+    hubLicense: { body: z.object({}), response: HubLicenseView, ws: 'hubLicense' },
+    /** Enter a license (pasted, or the text of its file); it replaces the one entered before. */
+    enterHubLicense: { body: z.object({ license: z.string().trim().min(1).max(20_000) }), response: HubLicenseView, ws: 'enterHubLicense' },
+    /** Remove the license entered here (an extension's own setting, when set, still holds one). */
+    removeHubLicense: { body: z.object({}), response: HubLicenseView, ws: 'removeHubLicense' },
+    /** Check the license again now, with the issuer's list of licenses taken back when the hub can reach it. */
+    checkHubLicense: { body: z.object({}), response: HubLicenseView, ws: 'checkHubLicense' },
+    /** What the license's issuer offers for it, and the release this hub would install. */
+    hubLicenseReleases: { body: z.object({}), response: LicenseReleasesView, ws: 'hubLicenseReleases' },
+    /** Download, check and install a release (the one picked when none is named), then start the hub again when it can. */
+    installHubExtension: { body: z.object({ version: z.string().max(40).optional() }), response: HubLicenseView, ws: 'installHubExtension' },
+    /** Start the hub again, so an installed package is loaded (a short stop). */
+    restartHub: { body: z.object({}), response: HubLicenseView, ws: 'restartHub' },
+  }),
+});
+
+/**
  * The slices the web API joins, by type: written out so `hubWebSpec`'s declared type names each slice instead of
  * spelling every endpoint out (the inferred type grew past what the compiler will write, TS7056).
  */
@@ -1465,7 +1489,7 @@ export type HubWebSlices = readonly [
   typeof registriesSlice, typeof fnsSlice, typeof explorerSlice, typeof reviewSlice, typeof graphSlice,
   typeof injectionsSlice, typeof identitySlice, typeof versionsSlice, typeof dataSlice, typeof rowActionsSlice,
   typeof exportSlice, typeof llmFnsSlice, typeof vaultSlice, typeof extensionsSlice, typeof updatesSlice,
-  typeof workersSlice,
+  typeof workersSlice, typeof hubLicenseSlice,
 ];
 
 /** The web API: every endpoint and event the browser uses, joined from the slices (a name used twice doesn't compile). */
@@ -1478,6 +1502,6 @@ export const hubWebSpec: MergedSpec<HubWebSlices> = mergeSpecs(
   explorerSlice,
   reviewSlice, graphSlice, injectionsSlice,
   identitySlice, versionsSlice, dataSlice, rowActionsSlice, exportSlice, llmFnsSlice, vaultSlice,
-  extensionsSlice, updatesSlice, workersSlice,
+  extensionsSlice, updatesSlice, workersSlice, hubLicenseSlice,
 );
 export type HubWebSpec = typeof hubWebSpec;

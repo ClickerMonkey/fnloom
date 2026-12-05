@@ -7,6 +7,7 @@ import { identityApi, type IdentityApi } from './identity.ts';
 import { outsideImagesApi, type OutsideImagesApi } from './outside-images.ts';
 import { httpsApi, type HttpsApi } from './https.ts';
 import { updatesApi, type UpdatesApi } from './updates.ts';
+import { licenseApi, type LicenseApi } from './license.ts';
 import type { Connection, Hub } from './client.ts';
 import { notificationsApi, userEvents, type NotificationsApi, type UserEvents } from './notifications.ts';
 import { resourceEvents, resourcesApi, type ResourceEvents, type ResourcesApi } from '../resources/api/resources.ts';
@@ -32,6 +33,8 @@ export interface Api {
   readonly https: HttpsApi;
   /** Settings › Updates (admins). */
   readonly updates: UpdatesApi;
+  /** Settings › License (admins). */
+  readonly license: LicenseApi;
   readonly notifications: NotificationsApi;
   readonly userEvents: UserEvents;
   readonly chat: ChatApi;
@@ -67,6 +70,7 @@ export function createApi(hub: Hub, me: () => ActorId | undefined): Api {
     outsideImages: outsideImagesApi(hub),
     https: httpsApi(hub),
     updates: updatesApi(hub),
+    license: licenseApi(hub),
     notifications: notificationsApi(hub),
     userEvents: events,
     chat: chatApi(hub),

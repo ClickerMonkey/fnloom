@@ -31,6 +31,10 @@
  * before it is packed. `.release/release.json` lists every tarball, in publishing order, for the release workflow.
  *
  * `--skip-build` packs the web build already in `packages/web/dist`; `--out <dir>` puts the tarballs elsewhere.
+ *
+ * Every shipped `package.json` carries the release's day (`released`, `YYYY-MM-DD`): the day of the commit packed (so
+ * the npm job and a desktop build run later agree), or `--released <day>`. The hub reads it (`HUB_INFO.released`):
+ * a license whose updates end before it doesn't cover this version. A checkout (no `released`) counts as covered.
  */
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -84,10 +88,10 @@ function copy(stage: string, path: string): void {
 }
 
 /** A workspace's `package.json` as it ships: no dev dependencies or scripts. */
-function shippedManifest(manifest: Manifest, version: string): Manifest {
+function shippedManifest(manifest: Manifest, version: string, day: string): Manifest {
   const { devDependencies: _dev, scripts: _scripts, ...rest } = manifest;
-  // the workspaces are 0.0.0 here; shipped, they carry the release's version (the hub shows its own)
-  return { ...rest, version };
+  // the workspaces are 0.0.0 here; shipped, they carry the release's version and day (the hub shows its own)
+  return { ...rest, version, released: day };
 }
 
 /** The version of a package the lockfile installed at the top of `node_modules`. */
@@ -139,8 +143,11 @@ function secretsIn(stage: string): string[] {
   return found;
 }
 
-const { values } = parseArgs({ options: { 'skip-build': { type: 'boolean', default: false }, out: { type: 'string' } } });
+const { values } = parseArgs({ options: { 'skip-build': { type: 'boolean', default: false }, out: { type: 'string' }, released: { type: 'string' } } });
 const config = releaseConfig();
+/** The release's day: given, or the day of the commit packed. */
+const released = values.released ?? execFileSync('git', ['log', '-1', '--format=%cs'], { cwd: REPO, encoding: 'utf8' }).trim();
+if (!/^\d{4}-\d{2}-\d{2}$/.test(released)) { throw new Error(`the release's day (${released}) isn't YYYY-MM-DD: give --released <day>`); }
 const out = resolve(values.out ?? join(REPO, '.release'));
 const stage = join(out, 'stage');
 /** The heavy premade systems, which ship as package zips in `premade/` (not as source, nor in the dependencies). */
@@ -222,7 +229,7 @@ for (const workspace of packaged) {
 }
 for (const workspace of [...PACKAGES, 'packages/web', ...systems]) {
   const path = join(stage, workspace, 'package.json');
-  writeJson(path, shippedManifest(readManifest(path), config.version));
+  writeJson(path, shippedManifest(readManifest(path), config.version, released));
   dropMissingReferences(join(stage, workspace, 'tsconfig.json'));
 }
 
@@ -292,6 +299,7 @@ for (const { workspace, manifest } of libraries) {
     ...rest,
     name,
     version: config.version,
+    released,
     ...links,
     repository: { ...links.repository, directory: workspace },
     engines: config.engines,
