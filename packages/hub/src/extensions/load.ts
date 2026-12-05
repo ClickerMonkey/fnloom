@@ -85,11 +85,31 @@ async function checkLicense(extension: HubExtension, settings: Readonly<Record<s
   if (extension.license === undefined) {
     return { extension: name, granted: [], seats: PERSONAL_SEATS, notice: { level: 'warning', extension: name, text: `${name} carries no license key, so ${wants.join(', ')} stay off.` } };
   }
-  const token = extension.license.token(settings, licenses?.entered());
+  const entered = licenses?.entered();
+  const token = extension.license.token(settings, entered);
   if (token === undefined || token.trim() === '') {
     return { extension: name, granted: [], seats: PERSONAL_SEATS, notice: { level: 'warning', extension: name, text: `No license is set for ${name}, so ${wants.join(', ')} stay off.` } };
   }
-  const check = await verifyLicense(token, extension.license.publicKey, now);
+  const state = await checkToken(extension, extension.license.publicKey, token, now, licenses);
+  if (state.granted.length > 0 || state.notice === undefined || entered === undefined) return state;
+  // the extension's own setting holds a license that ended, was refused or was taken back: the one entered in Settings ›
+  // License is used when it is good (the extension's own choice of it: its token without its settings)
+  let fallback: string | undefined;
+  try {
+    fallback = extension.license.token({}, entered);
+  } catch {
+    fallback = undefined;
+  }
+  if (fallback === undefined || fallback.trim() === '' || fallback.trim() === token.trim()) return state;
+  const other = await checkToken(extension, extension.license.publicKey, fallback, now, licenses);
+  return other.notice === undefined ? other : state;
+}
+
+/** Check one license text for an extension: what it grants, or the notice saying why nothing. */
+async function checkToken(extension: HubExtension, publicKey: string, token: string, now: number, licenses?: EnteredLicenses): Promise<LicenseState> {
+  const wants = extension.capabilities ?? [];
+  const name = extension.name;
+  const check = await verifyLicense(token, publicKey, now);
   if (!check.ok) {
     const text = check.reason === 'expired'
       ? `${name}'s license for ${check.license.customer} expired on ${check.license.expires}, so ${wants.join(', ')} are off. Renew it to turn them back on.`

@@ -3,19 +3,23 @@
  * updates), the issuer's list of licenses it took back, and the extension packages installed for the license.
  *
  * - **The license** is `<FNLOOM_DATA>/extensions/license.json`. It is read before extensions load, and given to each
- *   one's `license.token(settings, entered)`: an extension's own setting, when set, wins over it. Entering one checks
- *   it against the issuer keys this hub trusts (`ISSUER_KEYS`, and `FNLOOM_LICENSE_KEYS`); one no trusted issuer signed
- *   is refused.
+ *   one's `license.token(settings, entered)`: an extension's own setting, when set, wins over it while it is good (one
+ *   that ended, was refused or was taken back gives way to a good entered one: the loader's `checkLicense`). Entering
+ *   one checks it against the issuer keys this hub trusts (`ISSUER_KEYS`, and `FNLOOM_LICENSE_KEYS`); one no trusted
+ *   issuer signed is refused. A key in `FNLOOM_LICENSE_KEYS` is trusted as fully as fnloom.com's: for licenses, for the
+ *   packages installed (code the hub runs) and for lists of licenses taken back.
  * - **Taken back** (`checkRevocations`): when online, the hub fetches the issuer's signed list of licenses it took back
  *   (refunded, or revoked by hand) from `<FNLOOM_LICENSE_SERVICE>/revoked`: a plain GET that sends nothing about this hub
  *   or its license. It checks at most once a day (and when an admin asks), keeps the last good list in
- *   `revocations.json`, and a license on it turns nothing on. Offline, or the service unreachable, the hub keeps the last
+ *   `revocations.json`, and a license on it turns nothing on. A list issued before the one in use is refused (an old
+ *   copy served again can't bring a license back). Offline, or the service unreachable, the hub keeps the last
  *   list it had (fail open: it never turns anything off for not reaching the service). `FNLOOM_LICENSE_REVOCATIONS=false`
  *   turns the check off.
  * - **Packages** (`releases`, `install`): the issuer lists its releases for the license at `<service>/releases`
  *   (`Authorization: Bearer <license>`): each one's version, release day, file, SHA-256, the fnloom versions it runs on,
  *   and the issuer's signature over all of those. The hub picks the newest release the license covers that runs on this
- *   fnloom and is signed by a trusted issuer, downloads it from `<service>/download/<version>` (the license again as the
+ *   fnloom and is signed by a trusted issuer (what the license covers is worked out here, from the
+ *   release's signed day and the license's `updatesUntil`; the issuer's `covered` can only take one away), downloads it from `<service>/download/<version>` (the license again as the
  *   bearer), checks its SHA-256, unpacks it into `<FNLOOM_DATA>/extensions/packages/<name>@<version>`, and lists it in
  *   `installed.json`. The hub loads installed packages at start, after `FNLOOM_EXTENSIONS` (which wins on a name both
  *   have), and skips one whose fnloom versions don't include the running one, with a notice.
@@ -45,6 +49,8 @@ export const REVOCATION_EVERY = 24 * 3_600_000;
 const FETCH_TIMEOUT = 20_000;
 /** The largest package the hub downloads. */
 const MAX_PACKAGE = 200 * 1024 * 1024;
+/** The most a package may unpack to. */
+const MAX_PACKAGE_UNPACKED = 1024 * 1024 * 1024;
 /** A package's name as a folder: npm's names, with the scope's `/` made `+`. */
 const PACKAGE_NAME = /^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/;
 
@@ -113,6 +119,8 @@ export class HubLicense {
   #entered: z.infer<typeof EnteredFile> | undefined;
   #revocations: RevocationsFile | undefined;
   #revoked: { readonly ids: ReadonlySet<string>; readonly hashes: ReadonlySet<string> } = { ids: new Set(), hashes: new Set() };
+  /** When the list in use was issued: a list issued before it is refused. */
+  #listIssued: number | undefined;
   #checking: Promise<void> | undefined;
   #host: LicenseHost | undefined;
   /** Installed packages the hub running now didn't load, and why. */
@@ -242,12 +250,23 @@ export class HubLicense {
     this.#writeJson('revocations.json', this.#revocations);
   }
 
-  /** Verify a list with the trusted keys and use it; why not, when it isn't trusted. */
+  /**
+   * Verify a list with the trusted keys and use it; why not, when it isn't trusted or is older than the newest list this
+   * hub has used (an old copy served again would bring back a license taken back since).
+   */
   async #useList(token: string): Promise<string | undefined> {
     let problem = 'the list was not signed by an issuer this hub trusts';
     for (const key of this.#keys) {
       const checked = await verifyRevocationList(token, key);
-      if (checked.ok) { this.#setList(checked.list); return undefined; }
+      if (checked.ok) {
+        const issued = Date.parse(checked.list.issued);
+        if (this.#listIssued !== undefined && issued < this.#listIssued) {
+          return `the list is older (${checked.list.issued}) than the one this hub already has (${new Date(this.#listIssued).toISOString()})`;
+        }
+        this.#setList(checked.list);
+        this.#listIssued = issued;
+        return undefined;
+      }
       problem = checked.problem;
     }
     return problem;
@@ -291,11 +310,16 @@ export class HubLicense {
     }
     const listed = z.object({ releases: z.array(z.unknown()) }).safeParse(body);
     const releases: LicenseReleasesView['releases'] = [];
+    // the license's own end of updates decides what it covers, by each release's signed day; the issuer's `covered`
+    // (not signed) can only take one away
+    const until = peekLicense(token)?.updatesUntil;
+    const ends = until === undefined ? undefined : new Date(until).toISOString().slice(0, 10);
     for (const raw of listed.success ? listed.data.releases : []) {
       const release = ExtensionRelease.safeParse(raw);
       if (!release.success) continue;
       const compatible = release.data.fnloom !== undefined && versionInRange(this.#o.version, release.data.fnloom);
-      releases.push({ ...release.data, compatible, trusted: await this.#trusted(release.data) });
+      const covered = release.data.covered !== false && (ends === undefined || release.data.released <= ends);
+      releases.push({ ...release.data, covered, compatible, trusted: await this.#trusted(release.data) });
     }
     releases.sort((a, b) => compareVersions(b.version, a.version));
     const pick = releases.find((release) => release.covered !== false && release.compatible && release.trusted);
@@ -344,7 +368,7 @@ export class HubLicense {
     const packages = join(this.#home, 'packages');
     const part = join(packages, `.part-${randomUUID()}`);
     try {
-      unpackTarGz(bytes, part);
+      unpackTarGz(bytes, part, MAX_PACKAGE_UNPACKED);
       const root = join(part, 'package');
       const manifest = z.object({
         name: z.string().regex(PACKAGE_NAME), version: z.string(), fnloom: z.object({ extension: z.string().min(1) }),

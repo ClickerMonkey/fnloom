@@ -77,7 +77,7 @@ async function restart(): Promise<void> {
 <template>
   <div class="stack" data-testid="license-section">
     <UiBanner v-if="view?.fromSettings" tone="neutral" icon="info">
-      A license is set in this hub's settings, and it is the one in use. A license entered here is used only once that setting is cleared.
+      A license is set in this hub's settings, and it is used first. A license entered here is used while that one has ended, was refused or was taken back, or once the setting is cleared.
     </UiBanner>
 
     <UiCard title="License" data-testid="license-card">
