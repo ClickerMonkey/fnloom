@@ -1145,9 +1145,9 @@ export class ContextSources {
 
   /**
    * What removing files takes away: their items (the ledger's, and any other item made from their resource), their
-   * resources, and the bytes of their earlier versions.
+   * resources, and the bytes of their earlier versions (those no other source file still keeps).
    */
-  async #madeFrom(files: readonly SourceFileRecord[]): Promise<{ items: QualifiedName[]; resources: ResourceUri[]; contents: string[] }> {
+  async #madeFrom(files: readonly SourceFileRecord[]): Promise<{ items: QualifiedName[]; resources: ResourceUri[]; contents: string[]; files: Array<{ source: string; path: string }> }> {
     const items = new Set<QualifiedName>();
     const resources: ResourceUri[] = [];
     const contents = new Set<string>();
@@ -1159,7 +1159,8 @@ export class ContextSources {
       }
       for (const version of row.versions) contents.add(version.content.hash);
     }
-    return { items: [...items], resources, contents: [...contents] };
+    // these files' own content and versions go with them, so they keep no bytes; any other file's still do
+    return { items: [...items], resources, contents: [...contents], files: files.map((row) => ({ source: row.source, path: row.path })) };
   }
 
   /** The rules changed: what they drop now is ruled out (and removed when it was imported); what they let through now waits for a decision. */

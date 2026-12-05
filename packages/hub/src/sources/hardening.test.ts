@@ -140,6 +140,24 @@ describe('removing a file', () => {
     expect(await r.content.has(older)).toBe(false);
   });
 
+  it('keeps earlier bytes another source\'s file still has in its history, until that one goes too', async () => {
+    const first = doc('A', 'The first version of the overtime rules, kept for a rollback until removed.');
+    const one = (await r.sources.add(sourceArgs({ name: 'One' }), admin)).source;
+    const two = (await r.sources.add(sourceArgs({ name: 'Two' }), admin)).source;
+    for (const source of [one, two]) await syncZip(source.id, { 'a.md': first });
+    r.time.now += 1_000;
+    await syncZip(one.id, { 'a.md': doc('A', 'The second version of the overtime rules in the first source, which replaces it.') });
+    await syncZip(two.id, { 'a.md': doc('A', 'The second version of the overtime rules in the other source, a little different.') });
+    const older = (await ledger(one.id)).get('a.md')?.versions[0]?.content;
+    if (older === undefined) throw new Error('no earlier version');
+    expect((await ledger(two.id)).get('a.md')?.versions[0]?.content.hash).toBe(older.hash);
+    await r.sources.decide({ source: one.id, paths: ['a.md'], decision: 'excluded' }, admin);
+    // the other source can still roll back to it
+    expect(await r.content.has(older)).toBe(true);
+    await r.sources.decide({ source: two.id, paths: ['a.md'], decision: 'excluded' }, admin);
+    expect(await r.content.has(older)).toBe(false);
+  });
+
   it('deletes every item made from its resource, not only those its ledger row names', async () => {
     const { source } = await r.sources.add(sourceArgs(), admin);
     await syncZip(source.id, { 'a.md': doc('A') });
