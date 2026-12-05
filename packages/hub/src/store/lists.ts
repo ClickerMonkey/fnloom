@@ -27,7 +27,21 @@ export interface ListColumn {
   readonly each?: true;
   /** What an absent value reads as. */
   readonly absent?: FilterValue;
+  /**
+   * A value worked out from the row in SQL instead of read (a run's duration, a model call's tokens): `column` then only
+   * names the column it is mostly made from. Compared and sorted as a plain value.
+   */
+  readonly compute?: (dialect: StoreSql) => RawBuilder<unknown>;
 }
+
+/**
+ * A condition beside a list's filters, all of which must hold: `any`, an or of groups of filters (each group's filters
+ * all hold); `sql`, the database's own condition for what the filter model can't say (who may see a row,
+ * `visibility.ts`), written in the store's dialect.
+ */
+export type ListCondition =
+  | { readonly any: ReadonlyArray<readonly Filter[]> }
+  | { readonly sql: (dialect: StoreSql) => RawBuilder<SqlBool> };
 
 /** One read of a table as a list: filters, sort and page in SQL. */
 export interface ListFind<K extends TableName> {
@@ -42,26 +56,60 @@ export interface ListFind<K extends TableName> {
   readonly words?: { readonly text: string; readonly columns: readonly ListColumn[] } | undefined;
   readonly offset: number;
   readonly limit: number;
+  /** More conditions, all of which must hold (`ListCondition`). */
+  readonly conditions?: readonly ListCondition[] | undefined;
+  /**
+   * Fields not read: their columns are left out of the read (a model call's whole request), each row getting the value
+   * given here instead, as `TableQuery.unread`.
+   */
+  readonly unread?: Readonly<Record<string, unknown>> | undefined;
   /**
    * `false`: don't count every row that matches (`total` is then absent). A read that pages through a list a chunk at a
    * time never shows the total, and counting the whole match again for every chunk is a second scan each time.
+   * `{ cap }`: count at most `cap` (the database stops there; `capped` says the match is larger), for a total shown as
+   * "10,000+".
    */
-  readonly count?: false;
+  readonly count?: false | { readonly cap: number } | undefined;
 }
 
-/** A page of rows and how many match in all (absent when the read said `count: false`). */
+/**
+ * A page of rows and how many match in all (absent when the read said `count: false`; at most the cap, with `capped`,
+ * when it gave one and more match).
+ */
 export interface ListFound<Row> {
   readonly items: Row[];
   readonly total?: number;
+  readonly capped?: true;
+}
+
+/** The values one field takes over a list's matching rows, with how many rows have each, most first. */
+export interface ListValues<K extends TableName> {
+  readonly table: K;
+  readonly fields: Readonly<Record<string, ListColumn>>;
+  /** The field whose values are counted (not an array field: `each`). */
+  readonly field: string;
+  readonly filters: readonly Filter[];
+  readonly conditions?: readonly ListCondition[] | undefined;
+  /** Only values that hold this text, any case (a menu's typed prefix; the caller narrows it to word starts). */
+  readonly holding?: string | undefined;
+  readonly limit: number;
+}
+
+/** One value and how many rows have it. */
+export interface ListValue {
+  readonly value: unknown;
+  readonly count: number;
 }
 
 /** List queries over the hub's tables. */
 export interface ListQueries {
   find<K extends TableName>(query: ListFind<K>): Promise<ListFound<RowOf<K>>>;
+  /** A field's values with their counts, grouped and counted by the database (`ListValues`). */
+  values<K extends TableName>(query: ListValues<K>): Promise<ListValue[]>;
 }
 
-/** A JSON path the queries accept: `$` then dotted plain names, so a path stays a path. */
-export const LIST_PATH = /^\$(?:\.[A-Za-z_][A-Za-z0-9_]*)+$/;
+/** A JSON path the queries accept: `$` then dotted plain names (none: the column's own value), so a path stays a path. */
+export const LIST_PATH = /^\$(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 
 const TRUE = sql<SqlBool>`1 = 1`;
 
@@ -101,12 +149,16 @@ function checked(table: TableName, name: string, field: ListColumn): ListColumn 
   const kind = tableLayout(table).get(field.column);
   if (kind === undefined) throw new StoreError('bad-query', `table ${table} has no column ${field.column} (field ${name})`);
   if (field.path !== undefined && (kind !== 'json' || !LIST_PATH.test(field.path))) throw new StoreError('bad-query', `table ${table}: ${name} can't be read at ${field.path}`);
-  if (field.path === undefined && (kind === 'json' || field.each === true)) throw new StoreError('bad-query', `table ${table}: ${name} needs a path into ${field.column}`);
+  if (field.compute === undefined && field.path === undefined && (kind === 'json' || field.each === true)) throw new StoreError('bad-query', `table ${table}: ${name} needs a path into ${field.column}`);
   return field;
 }
 
 /** A field's value as SQL: its column, or the value at its path, read as `absent` when it isn't there. */
 function valueOf(dialect: StoreSql, field: ListColumn): FilterAt {
+  if (field.compute !== undefined) {
+    const value = field.compute(dialect);
+    return { value: field.absent === undefined ? value : sql`coalesce(${value}, ${dialect.cell(field.absent, false)})`, json: false };
+  }
   const json = field.path !== undefined;
   const raw = field.path === undefined ? sql`${sql.ref(field.column)}` : dialect.jsonValue(sql`${sql.ref(field.column)}`, field.path);
   return { value: field.absent === undefined ? raw : sql`coalesce(${raw}, ${dialect.cell(field.absent, json)})`, json };
@@ -164,10 +216,7 @@ export class SqlListQueries implements ListQueries {
     };
     const where = [
       ...(query.keys === undefined ? [] : [sql<SqlBool>`${sql.ref(KEY_COLUMN)} in (${sql.join([...query.keys])})`]),
-      ...query.filters.map((filter) => {
-        const at = field(filter.field);
-        return at.each === true ? eachSql(dialect, at, filter) : filterSql(dialect, valueOf(dialect, at), filter);
-      }),
+      ...filtersSql(dialect, field, query.filters, query.conditions),
       ...(query.words === undefined ? [] : wordsSql(dialect, query.table, query.words.text, query.words.columns)),
     ];
     const condition = where.length === 0 ? TRUE : sql<SqlBool>`${sql.join(where, sql` and `)}`;
@@ -181,12 +230,63 @@ export class SqlListQueries implements ListQueries {
     ];
     const table = sql.table(query.table);
     const { db } = this.#scope;
-    const rows = await sql<StoredRow>`select * from ${table} where ${condition} order by ${sql.join(order)} limit ${query.limit} offset ${query.offset}`.execute(db);
-    const codec = new RowCodec(query.table, TABLE_DEFS[query.table], tableLayout(query.table), derivedOf(query.table));
-    const items = rows.rows.map((row) => codec.decode(z.record(z.string(), CellSchema).parse(row)));
+    const layout = tableLayout(query.table);
+    const unread = query.unread === undefined ? undefined : Object.keys(query.unread);
+    // the columns read: all, or all but the unread ones (the key always)
+    const columns = unread === undefined ? sql`*` : sql.join([sql.ref(KEY_COLUMN), ...[...layout.keys()].filter((column) => !unread.includes(column)).map((column) => sql.ref(column))]);
+    const rows = await sql<StoredRow>`select ${columns} from ${table} where ${condition} order by ${sql.join(order)} limit ${query.limit} offset ${query.offset}`.execute(db);
+    const codec = new RowCodec(query.table, TABLE_DEFS[query.table], layout, derivedOf(query.table));
+    const items = rows.rows.map((row) => {
+      const cells = z.record(z.string(), CellSchema).parse(row);
+      return query.unread === undefined ? codec.decode(cells) : codec.decode(cells, query.unread);
+    });
     if (query.count === false) return { items };
-    const total = await sql`select count(*) as n from ${table} where ${condition}`.execute(db);
-    return { items, total: Number(Count.parse(total.rows[0] ?? { n: 0 }).n) };
+    if (query.count === undefined) {
+      const total = await sql`select count(*) as n from ${table} where ${condition}`.execute(db);
+      return { items, total: Number(Count.parse(total.rows[0] ?? { n: 0 }).n) };
+    }
+    // a capped count: the database stops counting one past the cap
+    const cap = query.count.cap;
+    if (!Number.isInteger(cap) || cap < 1) throw new StoreError('bad-query', `table ${query.table}: a count's cap must be a whole number of at least 1, not ${cap}`);
+    const total = await sql`select count(*) as n from (select 1 as one from ${table} where ${condition} limit ${cap + 1}) as capped`.execute(db);
+    const n = Number(Count.parse(total.rows[0] ?? { n: 0 }).n);
+    return n > cap ? { items, total: cap, capped: true } : { items, total: n };
   }
+
+  async values<K extends TableName>(query: ListValues<K>): Promise<ListValue[]> {
+    if (!Number.isInteger(query.limit) || query.limit < 1) throw new StoreError('bad-query', `table ${query.table}: the limit must be a whole number of at least 1, not ${query.limit}`);
+    const dialect = this.#sql;
+    const field = (name: string): ListColumn => {
+      const found = query.fields[name];
+      if (found === undefined) throw new StoreError('bad-query', `table ${query.table} has no list field ${name}`);
+      return checked(query.table, name, found);
+    };
+    const counted = field(query.field);
+    if (counted.each === true) throw new StoreError('bad-query', `table ${query.table}: ${query.field} is a list of values; count them another way`);
+    const at = valueOf(dialect, counted);
+    const where = [
+      ...filtersSql(dialect, field, query.filters, query.conditions),
+      ...(query.holding === undefined || query.holding === '' ? [] : [dialect.containsText(at.value, query.holding, at.json)]),
+    ];
+    const condition = where.length === 0 ? TRUE : sql<SqlBool>`${sql.join(where, sql` and `)}`;
+    const value = sql.ref('v');
+    const result = await sql<{ v: unknown; n: unknown }>`select ${value}, count(*) as n from (select ${at.value} as v from ${sql.table(query.table)} where ${condition}) as matched
+      where ${value} is not null group by ${value} order by count(*) desc limit ${query.limit}`.execute(this.#scope.db);
+    return result.rows.map((row) => ({ value: row.v, count: Number(Count.parse({ n: row.n }).n) }));
+  }
+}
+
+/** A list's filters and extra conditions as SQL, each to hold. */
+function filtersSql(dialect: StoreSql, field: (name: string) => ListColumn, filters: readonly Filter[], conditions: readonly ListCondition[] | undefined): Array<RawBuilder<SqlBool>> {
+  const one = (filter: Filter): RawBuilder<SqlBool> => {
+    const at = field(filter.field);
+    return at.each === true ? eachSql(dialect, at, filter) : filterSql(dialect, valueOf(dialect, at), filter);
+  };
+  const extra = (conditions ?? []).map((condition): RawBuilder<SqlBool> => {
+    if ('sql' in condition) return sql<SqlBool>`(${condition.sql(dialect)})`;
+    const groups = condition.any.map((group) => (group.length === 0 ? TRUE : sql<SqlBool>`(${sql.join(group.map(one), sql` and `)})`));
+    return groups.length === 0 ? sql<SqlBool>`1 = 0` : sql<SqlBool>`(${sql.join(groups, sql` or `)})`;
+  });
+  return [...filters.map(one), ...extra];
 }
 

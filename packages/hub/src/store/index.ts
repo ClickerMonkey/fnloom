@@ -19,7 +19,7 @@ import type { ListQueries } from './lists.ts';
 import type { HubMetaPort } from './hub-meta.ts';
 
 export type { RecordCount, RecordFind, RecordFound, RecordQueries } from './records.ts';
-export type { ListColumn, ListFind, ListFound, ListQueries } from './lists.ts';
+export type { ListColumn, ListCondition, ListFind, ListFound, ListQueries, ListValue, ListValues } from './lists.ts';
 
 export type { ScalarKey } from './schema.ts';
 
@@ -67,7 +67,10 @@ export interface ColumnCompare<Row> {
  * A filter on columns. All given columns must match. Only scalar fields (strings, numbers, booleans, enums) are
  * columns that can be filtered; objects, arrays and JSON fields can't, and naming one doesn't compile.
  */
-export type Where<Row> = { [K in ScalarKey<Row>]?: ColumnFilter<Exclude<Row[K], undefined>> | ColumnCompare<Row> };
+export type Where<Row> = { [K in ScalarKey<Row>]?: ColumnFilter<Exclude<Row[K], undefined>> | ColumnCompare<Row> } & {
+  /** Any one of these must match too (an or), beside the columns given: a person's own chats or those shared with them. */
+  readonly $or?: ReadonlyArray<Where<Row>> | undefined;
+};
 
 /** An order: scalar fields, each ascending or descending. Absent fields sort first ascending, last descending. */
 export type Order<Row> = ReadonlyArray<readonly [ScalarKey<Row>, 'asc' | 'desc']>;

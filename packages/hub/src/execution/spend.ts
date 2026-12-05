@@ -44,7 +44,7 @@ export class LedgerSpend implements SpendReader {
   async used(rule: BudgetRule, input: { actor?: ActorId | undefined; now: number }): Promise<SpendUse> {
     if (rule.period === 'per-turn') return NO_USE;
     if (rule.target.scope === 'contextGroup' || rule.target.scope === 'source') return contextUsed(this.#store, rule.target, rule.period === 'all-time' ? undefined : input.now - rule.period.window);
-    const scope = await this.#where(rule.target, rule.share, input.actor);
+    const scope = this.#where(rule.target, rule.share, input.actor);
     if (scope === undefined) return NO_USE;
     const where: Where<LedgerEntry> = rule.period === 'all-time' ? scope : { ...scope, at: { gt: input.now - rule.period.window } };
     // added up by the database: a budget is checked before every model call, and the ledger grows with each
@@ -52,8 +52,8 @@ export class LedgerSpend implements SpendReader {
     return total === undefined ? NO_USE : { cost: total.sums['cost'] ?? 0, tokens: total.sums['tokens'] ?? 0, calls: total.count };
   }
 
-  /** The ledger lines a scope counts; undefined when it counts none (a group with no members, a turn-scoped window). */
-  async #where(target: LimitScope, share: BudgetRule['share'], actor: ActorId | undefined): Promise<Where<LedgerEntry> | undefined> {
+  /** The ledger lines a scope counts; undefined when it counts none (an each-member allowance without its member, a turn-scoped window). */
+  #where(target: LimitScope, share: BudgetRule['share'], actor: ActorId | undefined): Where<LedgerEntry> | undefined {
     switch (target.scope) {
       case 'hub': return {};
       case 'work': return { run: { exists: false } };

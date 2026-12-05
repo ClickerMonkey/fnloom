@@ -35,6 +35,9 @@ const Operator = z.union([
   z.strictObject({ inSelect: z.strictObject({ from: z.string(), select: z.string(), where: z.record(z.string(), z.unknown()).optional() }) }),
 ]);
 
+/** The key of a where's or (`Where.$or`); no column is named so. */
+const OR = '$or';
+
 /** A filter object seen as plain fields. */
 const FilterFields = z.record(z.string(), z.unknown());
 
@@ -95,6 +98,12 @@ export function whereCondition(table: string, layout: Layout, where: unknown, di
   const conditions: Condition[] = [];
   for (const [column, filter] of Object.entries(FilterFields.parse(where))) {
     if (filter === undefined) continue;
+    if (column === OR) {
+      const options = z.array(FilterFields).safeParse(filter);
+      if (!options.success) throw new StoreError('bad-query', `table ${table}: ${OR} takes a list of filters`);
+      conditions.push(any(options.data.map((option) => whereCondition(table, layout, option, dialect))));
+      continue;
+    }
     const kind = scalarKind(table, layout, column);
     const value = (v: unknown) => encodeCell(kind, v, `${table}.${column}`, 'bad-query');
     if (typeof filter !== 'object' || filter === null) {

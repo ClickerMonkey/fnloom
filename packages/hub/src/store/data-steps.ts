@@ -25,6 +25,7 @@ import { migrateWidgets, upgradedWidgetDecl } from '../tables/migrate.ts';
 import { HubMeta, type DataStep } from './hub-meta.ts';
 import type { HubStore } from './index.ts';
 import { migrateFnNames } from './migrate-fn-names.ts';
+import { rebuildGroupTree, syncGroupTree } from './context-tree.ts';
 
 /**
  * The headers of the hub's data steps, the one list (the release tooling snapshots it, `scripts/release/flags.ts`).
@@ -37,6 +38,8 @@ export const HUB_DATA_STEPS = {
   widgets: { id: 'tables.widgets-to-widgets-system', rev: 1, kind: 'data', since: '0.0.0' },
   /** Build 1's single-instance system rows onto instances; per-service api instances onto services. */
   legacyInstances: { id: 'link.legacy-instances', rev: 1, kind: 'data', since: '0.0.0' },
+  /** The context-group tree and grants (`context-tree.ts`), made from the groups stored before them; kept with every write after. */
+  contextGroupTree: { id: 'store.context-group-tree', rev: 1, kind: 'expand', since: '0.9.0' },
   /** Stored tool calls and renamed fns under their one name: at every start (see above). */
   fnNames: { id: 'store.fn-names', rev: 1, kind: 'data', since: '0.0.0', everyStart: true },
 } as const satisfies Record<string, DataStepHeader>;
@@ -46,6 +49,7 @@ export const DATA_STEP_SOURCES: Readonly<Record<string, ReadonlyArray<(...args: 
   [HUB_DATA_STEPS.fnVersions.id]: [migrateOldVersions],
   [HUB_DATA_STEPS.widgets.id]: [migrateWidgets, upgradedWidgetDecl],
   [HUB_DATA_STEPS.legacyInstances.id]: [migrateLegacyInstances, migrateApiServices],
+  [HUB_DATA_STEPS.contextGroupTree.id]: [rebuildGroupTree, syncGroupTree],
 };
 
 /** A step's code fingerprint: its functions' text, whitespace collapsed (a reformat doesn't count, a change does). */
@@ -55,7 +59,7 @@ export function stepFingerprint(fns: ReadonlyArray<(...args: never[]) => unknown
 
 /** Every data step header the hub has. */
 export function hubDataStepHeaders(): DataStepHeader[] {
-  return [HUB_DATA_STEPS.fnVersions, HUB_DATA_STEPS.widgets, HUB_DATA_STEPS.fnNames, HUB_DATA_STEPS.legacyInstances];
+  return [HUB_DATA_STEPS.fnVersions, HUB_DATA_STEPS.widgets, HUB_DATA_STEPS.fnNames, HUB_DATA_STEPS.legacyInstances, HUB_DATA_STEPS.contextGroupTree];
 }
 
 /** Run data steps against a store: recorded in its `_hub` when it keeps one, else all of them. */

@@ -41,6 +41,12 @@ export interface StoreSql {
    * SQLite's `exists (select 1 from json_each(column, path) …)`.
    */
   anyElement(column: RawBuilder<unknown>, path: string, match: (element: RawBuilder<unknown>) => RawBuilder<SqlBool>): RawBuilder<SqlBool>;
+  /**
+   * The value inside a JSON column at a path as plain text (a JSON string unquoted), for comparing with text columns and
+   * text prefixes (SQLite's `json_extract` already is; Postgres' `#>>`). Absent on a driver that doesn't say: the store
+   * then reads the JSON value cast to text, which keeps a string's quotes (`jsonTextOf`).
+   */
+  jsonText?(column: RawBuilder<unknown>, path: string): RawBuilder<unknown>;
   /** True when the value, as text, holds `needle` in any case (`json`: the value was read from inside a JSON column). */
   containsText(value: RawBuilder<unknown>, needle: string, json: boolean): RawBuilder<SqlBool>;
   /** The columns a table has in the database (empty when the table doesn't exist). */

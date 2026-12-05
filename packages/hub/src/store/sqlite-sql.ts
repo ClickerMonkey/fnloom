@@ -19,6 +19,8 @@ export const SQLITE_SQL: StoreSql = {
   // JSON booleans and bool columns read back as 1 and 0
   cell: (value: FilterValue): string | number => (typeof value === 'boolean' ? (value ? 1 : 0) : value),
   jsonValue: (column, path) => sql`json_extract(${column}, ${path})`,
+  // a JSON string reads back as its text already
+  jsonText: (column, path) => sql`json_extract(${column}, ${path})`,
   anyElement: (column, path, match): RawBuilder<SqlBool> =>
     sql<SqlBool>`exists (select 1 from json_each(${column}, ${path}) as e where ${match(sql`${sql.ref('e.value')}`)})`,
   containsText: (value, needle) => sql<SqlBool>`instr(lower(cast(${value} as text)), ${needle.toLowerCase()}) > 0`,

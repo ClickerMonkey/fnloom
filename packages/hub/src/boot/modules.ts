@@ -61,6 +61,7 @@ import { registerTableFns, tableServiceOf } from '../tables/fns.ts';
 import type { TableService } from '../tables/index.ts';
 import { migrateWidgets } from '../tables/migrate.ts';
 import { dataStep, fnNamesStep, HUB_DATA_STEPS, runDataSteps } from '../store/data-steps.ts';
+import { rebuildGroupTree } from '../store/context-tree.ts';
 import { connectionsModule } from '../connections/create.ts';
 import { fnsModule } from '../fns/create.ts';
 import { workersModule } from '../workers/create.ts';
@@ -139,6 +140,8 @@ function systemsModules(seams: ModuleSeams): Pick<HubModules, 'catalog' | 'link'
           dataStep(HUB_DATA_STEPS.widgets, () => migrateWidgets(store, log)),
           // the one fn name: stored tool calls and renamed fns, before anything reads them
           fnNamesStep(store, log),
+          // the context-group tree for groups stored before it (every write keeps it after)
+          dataStep(HUB_DATA_STEPS.contextGroupTree, () => rebuildGroupTree(store)),
         ], { version: HUB_INFO.version, clock });
         await catalog.indexStoredFns();
         await importHubContract(catalog, context.hub.log, context.extensionFns?.decls() ?? []);

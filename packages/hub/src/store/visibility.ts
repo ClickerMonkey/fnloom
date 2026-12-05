@@ -1,0 +1,242 @@
+/**
+ * Who may see a row, as SQL: the access rules the access module checks one row at a time (`access/scope.ts`), written as
+ * conditions the database applies while it filters, sorts and pages a list, so a list never reads rows it then drops,
+ * and a person who sees little of a large table reads only what they see. Each takes the viewer (`Viewer`: the person,
+ * the groups they are in, whether they are an admin, and the few rules read for them per request, `ViewerRules`).
+ *
+ * - **Context groups** (`contextGroupVisible`): from the group tree the store keeps (`context-tree.ts`). A person
+ *   manages a group when any group from it up lets them in by its `manage` rule (its owner counts); they view it when
+ *   they manage it, or when every group from it up lets them in by its `view` rule. Well-known groups without a row
+ *   follow their defaults (`defaultGroup`): the top-level ones are viewed by everyone, `people/<person>` by that person
+ *   (and whoever manages `people`), `systems/<system>` as `systems` is.
+ * - **Context items** (`contextVisible`): their owner (a person, or a group they are in) always sees them; anyone
+ *   else by their home group; a memory only in its scope (`seesOrigin`); a system's items only while the system is
+ *   seen; an item made from a resource only while the resource's root is.
+ * - **Resources** (`uriVisible`), **types** (`typeVisible`), **chats** (`sessionVisible`), **model calls** (`ownSessionsOnly`).
+ *
+ * These are also what database row-level security would call: a policy is the same condition with the viewer read
+ * from the request's settings instead of bound here. Lists still check each row in the hub as well (`SqlSource.sees`),
+ * a second line for what SQL leaves to the hub (which system serves a URI).
+ */
+import { type ActorId, type Sharing, type ShareRule, GRANT_EVERYONE, WELL_KNOWN_GROUPS } from '@fnloom/core';
+import { type RawBuilder, type SqlBool, sql } from 'kysely';
+import type { StoreSql } from './driver.ts';
+
+type Condition = RawBuilder<SqlBool>;
+
+const TRUE: Condition = sql<SqlBool>`1 = 1`;
+const FALSE: Condition = sql<SqlBool>`1 = 0`;
+
+/** A root's rule for one person: the root's URI and whether its sharing lets them in. */
+export interface RootRule {
+  readonly uri: string;
+  readonly allowed: boolean;
+}
+
+/** What a request knows of the viewer's rules besides the tree: the systems hidden from them and the resource roots. */
+export interface ViewerRules {
+  /** Systems whose access rule keeps the viewer out. */
+  readonly hiddenSystems: readonly string[];
+  /** Every resource root's rule for the viewer (the closest root above a URI decides). */
+  readonly roots: readonly RootRule[];
+}
+
+/** Who is looking. */
+export interface Viewer {
+  readonly actor: ActorId;
+  /** The groups (of people) the person is in. */
+  readonly groups: readonly ActorId[];
+  readonly admin: boolean;
+  /** The chat a memory is asked from (a session memory shows only there). */
+  readonly session?: string | undefined;
+  readonly rules?: ViewerRules | undefined;
+}
+
+/** The person and their groups: who a rule naming people can name for them. */
+function people(viewer: Viewer): string[] {
+  return [viewer.actor, ...viewer.groups];
+}
+
+/** `value in (…)` over a bound list (false for an empty one). */
+function inList(value: RawBuilder<unknown>, list: readonly unknown[]): Condition {
+  return list.length === 0 ? FALSE : sql<SqlBool>`${value} in (${sql.join([...list])})`;
+}
+
+/** A JSON value (`jsonValue`) as one of these texts. */
+function jsonIn(dialect: StoreSql, value: RawBuilder<unknown>, list: readonly string[]): Condition {
+  return list.length === 0 ? FALSE : sql<SqlBool>`${value} in (${sql.join(list.map((item) => dialect.cell(item, true)))})`;
+}
+
+/** The text at a path in a JSON column: the driver's own reading, or the JSON value cast to text (a string keeps its quotes). */
+export function jsonTextOf(dialect: StoreSql, column: RawBuilder<unknown>, path: string): { readonly value: RawBuilder<unknown>; readonly quoted: boolean } {
+  return dialect.jsonText === undefined ? { value: sql`cast(${dialect.jsonValue(column, path)} as text)`, quoted: true } : { value: dialect.jsonText(column, path), quoted: false };
+}
+
+/** A column of a named table (`"context"."group"`), so a sub-select's own columns never shadow it. */
+const col = (table: string, column: string): RawBuilder<unknown> => sql.ref(`${table}.${column}`);
+
+const TREE = sql.table('contextGroupTree');
+const GRANTS = sql.table('contextGroupGrants');
+
+/** The groups whose `rule` lets one of the viewer's principals in (themselves, their groups, everyone). */
+function granted(viewer: Viewer, rule: 'view' | 'manage', group: RawBuilder<unknown>): Condition {
+  return sql<SqlBool>`exists (select 1 from ${GRANTS} as gr where gr.${sql.ref('group')} = ${group} and gr.${sql.ref('rule')} = ${rule}
+    and gr.${sql.ref('who')} in (${sql.join([GRANT_EVERYONE, ...people(viewer)])}))`;
+}
+
+/** The groups the viewer manages: those with a group from them up whose `manage` rule lets them in. */
+function managedGroups(viewer: Viewer): RawBuilder<unknown> {
+  return sql`select mt.${sql.ref('group')} from ${TREE} as mt where ${granted(viewer, 'manage', sql.ref('mt.ancestor'))}`;
+}
+
+/** The groups that keep the viewer out by a `view` rule somewhere from them up (before managing is counted). */
+function blockedGroups(viewer: Viewer): RawBuilder<unknown> {
+  return sql`select bt.${sql.ref('group')} from ${TREE} as bt where bt.${sql.ref('open')} = 0 and not ${granted(viewer, 'view', sql.ref('bt.ancestor'))}`;
+}
+
+/** Whether the tree has a group (its own step). */
+function known(group: RawBuilder<unknown>): Condition {
+  return sql<SqlBool>`exists (select 1 from ${TREE} as kt where kt.${sql.ref('group')} = ${group} and kt.${sql.ref('depth')} = 0)`;
+}
+
+/** Whether the viewer views a group in the tree: managing it, or no view rule from it up keeping them out. */
+function viewsKnown(viewer: Viewer, group: RawBuilder<unknown>): Condition {
+  return sql<SqlBool>`(${group} in (${managedGroups(viewer)}) or (${known(group)} and ${group} not in (${blockedGroups(viewer)})))`;
+}
+
+/** A text's first characters are this prefix (by length, never `like`: a prefix may hold `%` or `_`). */
+function startsWith(value: RawBuilder<unknown>, prefix: string): Condition {
+  return sql<SqlBool>`substr(${value}, 1, ${prefix.length}) = ${prefix}`;
+}
+
+const TOP_LEVEL = Object.values(WELL_KNOWN_GROUPS);
+
+/**
+ * Whether the viewer views a context group (an id, as SQL): by the tree for a group in it; by the well-known defaults
+ * for one that isn't (`defaultGroup`); never for any other id. Admins view every group.
+ */
+export function contextGroupVisible(viewer: Viewer, group: RawBuilder<unknown>): Condition {
+  if (viewer.admin) return TRUE;
+  const systems = sql`${WELL_KNOWN_GROUPS.systems}`;
+  const people = sql`${WELL_KNOWN_GROUPS.people}`;
+  const systemsViewed = sql<SqlBool>`(${viewsKnown(viewer, systems)} or not ${known(systems)})`;
+  const defaults = sql<SqlBool>`(${inList(group, TOP_LEVEL)}
+    or (${startsWith(group, 'people/')} and (${group} = ${`people/${viewer.actor}`} or ${people} in (${managedGroups(viewer)})))
+    or (${startsWith(group, 'systems/')} and ${systemsViewed}))`;
+  return sql<SqlBool>`(${viewsKnown(viewer, group)} or (not ${known(group)} and ${defaults}))`;
+}
+
+/**
+ * Whether a sharing (as JSON in a column) lets the viewer in, as `letsIn` reads it: public; its owner; or shared with
+ * them or one of their groups. A rule without an owner (a type's audience) lets no owner in.
+ */
+export function sharingLetsIn(dialect: StoreSql, viewer: Viewer, column: RawBuilder<unknown>): Condition {
+  const visibility = dialect.jsonValue(column, '$.visibility');
+  const owner = dialect.jsonValue(column, '$.owner');
+  const named = dialect.anyElement(column, '$.with', (who) => jsonIn(dialect, who, people(viewer)));
+  // each part true or false, never null (an absent owner or visibility), so `not` of it is too
+  return sql<SqlBool>`(coalesce(${visibility} = ${dialect.cell('public', true)}, 1 = 0) or coalesce(${owner} = ${dialect.cell(viewer.actor, true)}, 1 = 0)
+    or (coalesce(${visibility} = ${dialect.cell('shared', true)}, 1 = 0) and ${named}))`;
+}
+
+/** A sharing or a rule, in JS, as `sharingLetsIn` reads it in SQL (for rows read whole: roots, systems). */
+export function letsInSharing(sharing: Partial<Pick<Sharing, 'owner'>> & ShareRule, viewer: Pick<Viewer, 'actor' | 'groups'>): boolean {
+  if (sharing.visibility === 'public' || sharing.owner === viewer.actor) return true;
+  return sharing.visibility === 'shared' && sharing.with.some((who) => who === viewer.actor || viewer.groups.includes(who));
+}
+
+/**
+ * Whether a URI (text, as SQL) is seen through its resource roots: the closest root above it decides (`underRoot`), and
+ * a URI under no root is seen. `quoted`: the URI is JSON text with its quotes (`jsonTextOf` without the driver's own).
+ */
+export function uriVisible(viewer: Viewer, uri: RawBuilder<unknown>, quoted = false): Condition {
+  const roots = viewer.rules?.roots ?? [];
+  if (viewer.admin || roots.every((root) => root.allowed)) return TRUE;
+  const quote = (text: string): string => (quoted ? JSON.stringify(text).slice(0, -1) : text);
+  const whole = (text: string): string => (quoted ? JSON.stringify(text) : text);
+  // longest first, so the closest root above a URI is the first that holds it
+  const sorted = [...roots].sort((a, b) => b.uri.length - a.uri.length);
+  const cases = sorted.map((root) => {
+    const folder = root.uri.endsWith('/') ? root.uri : `${root.uri}/`;
+    return sql`when ${uri} = ${whole(root.uri)} or ${startsWith(uri, quote(folder))} then ${root.allowed ? sql`1` : sql`0`}`;
+  });
+  return sql<SqlBool>`(case ${sql.join(cases, sql` `)} else 1 end) = 1`;
+}
+
+/** A system's name (as SQL) is not one hidden from the viewer. */
+export function systemVisible(viewer: Viewer, system: RawBuilder<unknown>): Condition {
+  const hidden = viewer.rules?.hiddenSystems ?? [];
+  return viewer.admin || hidden.length === 0 ? TRUE : sql<SqlBool>`(${system} is null or ${system} not in (${sql.join([...hidden])}))`;
+}
+
+/**
+ * Whether the viewer sees a row of `context` (`table`, the name the outer query reads it by): `seesContextAs` in SQL.
+ * Its system seen; its owner (stored, else a memory's author, else whoever made it) being them or a group of theirs, or
+ * its home group viewed; a memory in its scope; a resource-made item's root seen.
+ */
+export function contextVisible(dialect: StoreSql, viewer: Viewer, table = 'context'): Condition {
+  const origin = col(table, 'origin');
+  const type = sql`coalesce(${dialect.jsonValue(origin, '$.type')}, ${dialect.cell('system', true)})`;
+  const isMemory = sql<SqlBool>`${type} = ${dialect.cell('memory', true)}`;
+  const author = dialect.jsonValue(origin, '$.author');
+  const to = dialect.jsonValue(origin, '$.scope.to');
+  const me = dialect.cell(viewer.actor, true);
+  // a memory: always its author; else as its scope says
+  const scoped = sql<SqlBool>`(not ${isMemory} or ${author} = ${me} or ${to} = ${dialect.cell('everyone', true)}
+    or (${to} = ${dialect.cell('user', true)} and ${dialect.jsonValue(origin, '$.scope.user')} = ${me})
+    ${viewer.session === undefined ? sql`` : sql`or (${to} = ${dialect.cell('session', true)} and ${dialect.jsonValue(origin, '$.scope.session')} = ${dialect.cell(viewer.session, true)})`})`;
+  if (viewer.admin) return scoped;
+  const owner = col(table, 'owner');
+  const mine = people(viewer);
+  const owned = sql<SqlBool>`(${inList(owner, mine)} or (${owner} is null and ((${isMemory} and ${jsonIn(dialect, author, mine)}) or (not ${isMemory} and ${inList(col(table, 'createdBy'), mine)}))))`;
+  const uri = jsonTextOf(dialect, origin, '$.uri');
+  const resource = sql<SqlBool>`(${type} <> ${dialect.cell('resource', true)} or ${uriVisible(viewer, uri.value, uri.quoted)})`;
+  return sql<SqlBool>`(${systemVisible(viewer, col(table, 'system'))} and (${owned} or ${contextGroupVisible(viewer, col(table, 'group'))}) and ${scoped} and ${resource})`;
+}
+
+/** Whether the viewer sees a type (`types`): its system seen, and its audience, when it has one, letting them in. */
+export function typeVisible(dialect: StoreSql, viewer: Viewer, table = 'types'): Condition {
+  if (viewer.admin) return TRUE;
+  const audience = col(table, 'audience');
+  return sql<SqlBool>`(${systemVisible(viewer, col(table, 'system'))} and (${audience} is null or ${sharingLetsIn(dialect, viewer, audience)}))`;
+}
+
+/** Whether the viewer sees a resource (`resources`): its system seen and its root letting them in. */
+export function resourceVisible(viewer: Viewer, table = 'resources'): Condition {
+  if (viewer.admin) return TRUE;
+  return sql<SqlBool>`(${systemVisible(viewer, col(table, 'system'))} and ${uriVisible(viewer, col(table, 'uri'))})`;
+}
+
+/** The chats a person has in their list: their own, and those shared with them (`sessionShares`). */
+export function sessionVisible(viewer: Pick<Viewer, 'actor'>, table = 'sessions'): Condition {
+  return sql<SqlBool>`(${col(table, 'owner')} = ${viewer.actor}
+    or ${col(table, 'id')} in (select sh.${sql.ref('session')} from ${sql.table('sessionShares')} as sh where sh.${sql.ref('user')} = ${viewer.actor}))`;
+}
+
+/** The rows of a person's own chats (a member's model calls): `session in (their chats)`, the chats read by the database. */
+export function ownSessionsOnly(viewer: Pick<Viewer, 'actor'>, table: string): Condition {
+  return sql<SqlBool>`${col(table, 'session')} in (select os.${sql.ref('id')} from ${sql.table('sessions')} as os where os.${sql.ref('owner')} = ${viewer.actor})`;
+}
+
+/**
+ * Which of the tree's groups (its rows at depth 0, `contextGroupTree` read as `table`) fall in one of the sets a
+ * person's scope keeps for its checks one item at a time (`AccessService.scope`): those they manage; those that keep
+ * them out (and they don't manage); and the people's and systems' own groups with a row that they view (the rest of
+ * those follow the defaults). Each is small next to the tree: groups given to them, groups kept from them.
+ */
+export function treeGroupsIn(viewer: Viewer, which: 'managed' | 'blocked' | 'viewedOwnGroups', table = 'contextGroupTree'): Condition {
+  const group = col(table, 'group');
+  const self = sql<SqlBool>`${col(table, 'depth')} = 0`;
+  switch (which) {
+    case 'managed': return sql<SqlBool>`(${self} and ${group} in (${managedGroups(viewer)}))`;
+    case 'blocked': return sql<SqlBool>`(${self} and ${group} in (${blockedGroups(viewer)}) and ${group} not in (${managedGroups(viewer)}))`;
+    case 'viewedOwnGroups': return sql<SqlBool>`(${self} and (${startsWith(group, 'people/')} or ${startsWith(group, 'systems/')}) and ${viewsKnown(viewer, group)})`;
+  }
+}
+
+/** The access rows a person's scope reads (`table` read as `access`): those that keep them out, and every resource root. */
+export function accessRowsFor(dialect: StoreSql, viewer: Viewer, table = 'access'): Condition {
+  const key = col(table, '_key');
+  const root = startsWith(key, 'root:');
+  return sql<SqlBool>`((${col(table, 'scoped')} = 1 or ${col(table, 'scoped')} is null) and (${root} or not ${sharingLetsIn(dialect, viewer, col(table, 'sharing'))}))`;
+}

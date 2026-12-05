@@ -27,6 +27,8 @@ import type { FnViewSource } from '../contextor/index.ts';
 import { forModel, unavailableBlock } from '../contextor/views.ts';
 import type { Search } from '../index/index.ts';
 import type { HubStore, Where } from '../store/index.ts';
+import type { StoreSql } from '../store/driver.ts';
+import { contextVisible } from '../store/visibility.ts';
 import { allRows, rows } from '../store/rows.ts';
 import type { FnsTuning } from './env.ts';
 import type { Asker, FnSearch } from './index.ts';
@@ -42,9 +44,14 @@ export interface FnSearchDeps {
 }
 
 /** An item the filters let through. */
+/** The most context rows one read of a by-name listing takes. */
+const BY_NAME_CHUNK = 500;
+
 interface Candidate {
   readonly kind: SearchItemKind;
   readonly key: QualifiedName;
+  /** The context item's row when it was read already (not read again by name). */
+  readonly record?: ContextRecord;
 }
 
 /** What the index searches for some items: each, and a context item's heading sections too. */
@@ -270,7 +277,14 @@ export class StoreFnSearch implements FnSearch {
       for await (const row of rows(store.table('fnFacts'), { order: [['fn', 'asc']] })) if (await take({ kind: 'fn', key: row.fn })) return out;
     }
     if (items.includes('context')) {
-      for await (const row of rows(store.table('context'), { order: [['name', 'asc']] })) if (contextWanted(query, row, false) && await take({ kind: 'context', key: row.name })) return out;
+      // in name order, only the items the asker may see (SQL, `contextVisible`), each row used as read
+      const viewer = asker.access.viewer === undefined ? undefined : { ...asker.access.viewer, session: asker.session };
+      const conditions = viewer === undefined ? [] : [{ sql: (dialect: StoreSql) => contextVisible(dialect, viewer) }];
+      for (let offset = 0, chunk = Math.min(BY_NAME_CHUNK, wanted + 1); ; offset += chunk, chunk = Math.min(BY_NAME_CHUNK, chunk * 2)) {
+        const page = await store.lists.find({ table: 'context', fields: CONTEXT_COLUMNS, filters: [], conditions, sort: [{ field: 'name', dir: 'asc' }], offset, limit: chunk, count: false });
+        for (const row of page.items) if (contextWanted(query, row, false) && await take({ kind: 'context', key: row.name, record: row })) return out;
+        if (page.items.length < chunk) break;
+      }
     }
     return out;
   }
@@ -280,7 +294,7 @@ export class StoreFnSearch implements FnSearch {
     if (asker.keep !== undefined && !asker.keep(candidate.kind, candidate.key)) return undefined;
     const catalog = this.#deps.catalog();
     if (candidate.kind === 'context') {
-      const record = await catalog.context(candidate.key);
+      const record = candidate.record ?? await catalog.context(candidate.key);
       if (record === undefined || !contextWanted(query, record, asker.forModel === true) || !inScopes(query, record) || !seesContextAs(asker.access, record, asker.session)) return undefined;
       return contextHit(record, found);
     }

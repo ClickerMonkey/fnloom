@@ -4,7 +4,7 @@
  * `StoreSql`; the text and vector indexes and the ayepi ports are the driver's. `storeOn` is the `StoreFactory` of a
  * driver; call `migrate()` once on start before using the store.
  */
-import { type KeyOf, type RowOf, type TableName } from '@fnloom/core';
+import { type KeyOf, type Page, type RowOf, type TableName } from '@fnloom/core';
 import { type Logger, logger as defaultLogger } from '@ayepi/log';
 import { RowCodec } from './codec.ts';
 import { derivedOf } from './derived.ts';
@@ -13,10 +13,11 @@ import type { StoreConnection, StoreDriver, StoreSql } from './driver.ts';
 import { type StoreTuning, storeEnv } from './env.ts';
 import { StoreError } from './errors.ts';
 import { HybridSearch } from './hybrid.ts';
-import type { AyepiPorts, HubStore, StoreFactory, StoreOptions, HubTable, TextIndex, VectorIndex } from './index.ts';
+import type { AyepiPorts, HubStore, StoreFactory, StoreOptions, HubTable, Table, TableQuery, TextIndex, Totals, TotalsQuery, VectorIndex, Where } from './index.ts';
 import { type TableChange, ensureMeta, isChange, migrateTable } from './migrate.ts';
 import { TABLE_DEFS, TABLE_NAMES, tableIndexes, tableLayout } from './schema.ts';
 import { DriverTable } from './table.ts';
+import { rebuildGroupTree, syncGroupTree } from './context-tree.ts';
 import { SqlRecordQueries, type RecordQueries } from './records.ts';
 import { SqlListQueries, type ListQueries } from './lists.ts';
 import { createAuxTable } from './auxTables.ts';
@@ -76,6 +77,54 @@ function codecOf<K extends TableName>(name: K): RowCodec<RowOf<K>, KeyOf<K>> {
   return new RowCodec(name, TABLE_DEFS[name], tableLayout(name), derivedOf(name));
 }
 
+/**
+ * What a write of a table keeps up to date in other tables, in the write's transaction: given the stored keys written
+ * or removed, or `all` when a bulk removal doesn't say which.
+ */
+type WriteHook = (store: HubStore, keys: readonly string[] | 'all') => Promise<unknown>;
+
+/** The tables whose writes keep others up to date: a group's tree and grants (`context-tree.ts`). */
+const WRITE_HOOKS: { readonly [K in TableName]?: WriteHook } = {
+  contextGroups: (store, keys) => (keys === 'all' ? rebuildGroupTree(store) : syncGroupTree(store, keys)),
+};
+
+/** A table whose writes run a hook in the same transaction; reads go straight to the table. */
+class HookedTable<Row, Key> implements Table<Row, Key> {
+  readonly #scope: Scope;
+  readonly #codec: RowCodec<Row, Key>;
+  readonly #sql: StoreSql;
+  readonly #hook: (scope: Scope, keys: readonly string[] | 'all') => Promise<unknown>;
+  readonly #table: DriverTable<Row, Key>;
+
+  constructor(scope: Scope, codec: RowCodec<Row, Key>, dialect: StoreSql, hook: (scope: Scope, keys: readonly string[] | 'all') => Promise<unknown>) {
+    this.#scope = scope;
+    this.#codec = codec;
+    this.#sql = dialect;
+    this.#hook = hook;
+    this.#table = new DriverTable(scope, codec, dialect);
+  }
+
+  get(key: Key): Promise<Row | undefined> { return this.#table.get(key); }
+  find(query: TableQuery<Row>): Promise<Page<Row>> { return this.#table.find(query); }
+  count(where?: Where<Row>): Promise<number> { return this.#table.count(where); }
+  totals(query: TotalsQuery<Row>): Promise<Totals[]> { return this.#table.totals(query); }
+
+  #write<T>(keys: readonly string[] | 'all', write: (table: DriverTable<Row, Key>) => Promise<T>): Promise<T> {
+    return this.#scope.atomic(async (scope) => {
+      const result = await write(new DriverTable(scope, this.#codec, this.#sql));
+      await this.#hook(scope, keys);
+      return result;
+    });
+  }
+
+  insert(row: Row): Promise<Row> { return this.#write([this.#codec.encode(row).key], (t) => t.insert(row)); }
+  put(row: Row): Promise<Row> { return this.#write([this.#codec.encode(row).key], (t) => t.put(row)); }
+  putAll(rows: readonly Row[]): Promise<void> { return this.#write(rows.map((row) => this.#codec.encode(row).key), (t) => t.putAll(rows)); }
+  update(key: Key, patch: Partial<Row>): Promise<Row> { return this.#write([this.#codec.storedKey(key)], (t) => t.update(key, patch)); }
+  remove(key: Key): Promise<boolean> { return this.#write([this.#codec.storedKey(key)], (t) => t.remove(key)); }
+  removeWhere(where: Where<Row>, options?: { readonly limit?: number }): Promise<number> { return this.#write('all', (t) => t.removeWhere(where, options)); }
+}
+
 /** The hub's store on a driver's connection, in a scope: the whole store, or one transaction (see `tx`). */
 export class DriverStore implements HubStore {
   readonly vectors: VectorIndex;
@@ -113,7 +162,9 @@ export class DriverStore implements HubStore {
   }
 
   table<K extends TableName>(name: K): HubTable<K> {
-    return new DriverTable(this.#scope, codecOf(name), this.#shared.sql);
+    const hook = WRITE_HOOKS[name];
+    if (hook === undefined) return new DriverTable(this.#scope, codecOf(name), this.#shared.sql);
+    return new HookedTable(this.#scope, codecOf(name), this.#shared.sql, (scope, keys) => hook(new DriverStore(this.#shared, scope), keys));
   }
 
   async tx<T>(fn: (store: HubStore) => Promise<T>): Promise<T> {

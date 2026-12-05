@@ -196,6 +196,36 @@ export const ContextGroupRecord = z.object({
 });
 export type ContextGroupRecord = z.infer<typeof ContextGroupRecord>;
 
+/**
+ * One step of the group tree as the database keeps it (`contextGroupTree`), so who views or manages a group is a query,
+ * never the whole tree read into the hub: a group and each group above it, itself at depth 0, up to the top or to a
+ * missing parent (as `groupLineage` walks). Well-known groups without a row are in it as ancestors (and themselves) with
+ * their default rules. `open` says whether the ancestor's `view` rule lets everyone in, so a visibility query reads only
+ * the steps that can keep someone out. Kept by the store on every write of `contextGroups` (`store/context-tree.ts`).
+ */
+export const ContextGroupLink = z.object({ group: ContextGroupId, ancestor: ContextGroupId, depth: z.number().int().min(0), open: z.boolean() });
+export type ContextGroupLink = z.infer<typeof ContextGroupLink>;
+
+/** The rules a grant row is for: `view` and `manage` (`add` never decides visibility). */
+export const ContextGrantRule = z.enum(['view', 'manage']);
+export type ContextGrantRule = z.infer<typeof ContextGrantRule>;
+
+/** Who a grant lets in: a person, a group of people (its members), or everyone. */
+export const GRANT_EVERYONE = '*';
+
+/**
+ * Who one rule of one group lets in (`contextGroupGrants`), one row per person or group named, as `ruleLetsIn` reads the
+ * rule: everyone (`*`) for a public rule, else the group's owner and, when shared, each one in `with`.
+ */
+export const ContextGroupGrant = z.object({ group: ContextGroupId, rule: ContextGrantRule, who: z.string().min(1).max(200) });
+export type ContextGroupGrant = z.infer<typeof ContextGroupGrant>;
+
+/** Who a rule lets in, as grant rows' `who` (`ContextGroupGrant`). */
+export function grantsOf(rule: ShareRule, owner: ActorId): string[] {
+  if (rule.visibility === 'public') return [GRANT_EVERYONE];
+  return [...new Set([owner, ...(rule.visibility === 'shared' ? rule.with : [])])];
+}
+
 const PUBLIC: ShareRule = { visibility: 'public', with: [] };
 const ONLY_OWNER: ShareRule = { visibility: 'private', with: [] };
 

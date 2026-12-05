@@ -121,6 +121,9 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   vaultEntries: [['owner']],
   // context owners: a group's sub-groups, the open proposals of a group, an item's history and a run's changes
   contextGroups: [['parent']],
+  // the group tree: a group's steps, the groups under one, and the steps a visibility query must check (`context-tree.ts`)
+  contextGroupTree: [['group', 'depth'], ['ancestor'], ['open', 'ancestor']],
+  contextGroupGrants: [['who', 'rule', 'group'], ['group']],
   contextProposals: [['status', 'createdAt'], ['group', 'status']],
   contextChanges: [['name', 'number'], ['run'], ['at']],
   // context sources: a group's sources and the due ones, a source's ledger by decision, import state and content, its syncs and audit

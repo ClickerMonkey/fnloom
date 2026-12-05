@@ -196,8 +196,11 @@ export class ReadCountingStore implements HubStore {
       find: async (query) => {
         const found = await lists.find(query);
         this.#add(query.table, found.items.length);
+        this.finds.push({ table: query.table, limit: query.limit, unread: query.unread === undefined ? [] : Object.keys(query.unread) });
         return found;
       },
+      // counted by the database: no rows come into the hub
+      values: (query) => lists.values(query),
     };
   }
   get ports(): AyepiPorts { return this.#store.ports; }

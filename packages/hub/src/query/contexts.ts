@@ -16,6 +16,7 @@
 import { contextHomeGroup, sortOf, type ContextListItem, type ContextListSearch, type FieldValueOption, type FnSearchHit, type ListField, type ListQuery, type Page, type SearchFiltered } from '@fnloom/core';
 import type { AccessService } from '../access/index.ts';
 import { seesContextAs } from '../access/scope.ts';
+import { contextVisible } from '../store/visibility.ts';
 import type { FnSearch } from '../fns/index.ts';
 import type { SearchDecisions } from '../fns/decided.ts';
 import type { HubStore } from '../store/index.ts';
@@ -53,6 +54,8 @@ export class ContextSource implements ListSource<'contexts', ContextListItem> {
       list: 'contexts', table: 'context', store: options.store, access: options.access, columns: CONTEXT_COLUMNS, page: options.page, scan: options.scan,
       // free text never reaches here: the search answers it
       text: [],
+      // who sees an item is SQL (groups, owner, memory scope, roots: `contextVisible`), and checked again on each row
+      visible: (viewer) => ({ sql: (dialect) => contextVisible(dialect, viewer) }),
       sees: (scope, record) => seesContextAs(scope, record),
       fields: {
         name: (c) => c.name, system: (c) => c.system, origin: (c) => c.origin?.type ?? 'system', tags: (c) => c.decl.tags, status: (c) => c.status,
