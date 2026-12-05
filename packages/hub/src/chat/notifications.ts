@@ -30,6 +30,8 @@ const RESOLVE_WINDOW = 200;
 
 /** The words for what became of an approval, a question, a pairing or a run once nobody needs to act on it. */
 const APPROVAL_END = { approved: 'Approved', denied: 'Denied', expired: 'Timed out' } as const satisfies Record<Exclude<Approval['status'], 'pending'>, string>;
+/** An approval that expired because its run ended some other way (cancelled, failed, its chat no longer shared). */
+const APPROVAL_NOT_NEEDED = 'No longer needed';
 const HANDLER_END = { answered: 'Answered', failed: 'No longer needed' } as const satisfies Record<Exclude<HandlerCall['status'], 'pending'>, string>;
 const PAIRING_END = { approved: 'Paired', rejected: 'Rejected', expired: 'Expired' } as const satisfies Record<Exclude<PairingRequest['status'], 'pending'>, string>;
 const RUN_END = { done: 'Run finished', 'invalid-input': 'Sent back to the model', failed: 'Run failed', cancelled: 'Run cancelled', undone: 'Run undone' } as const satisfies Record<SettledRunStatus, string>;
@@ -198,9 +200,16 @@ export class StoreNotifications implements NotificationService {
     }));
   }
 
+  /** Whether a run ended by running out of time (its last error is a timeout), so its expired approvals timed out. */
+  async #timedOut(id: Approval['run']): Promise<boolean> {
+    const run = await this.#deps.store.table('runs').get(id);
+    return run?.errors.at(-1)?.error.code === 'timeout';
+  }
+
   async #approval(approval: Approval, approvers: readonly ActorId[]): Promise<void> {
     if (approval.status !== 'pending') {
-      await this.#resolve(['approval-needed'], (link) => 'run' in link && link.run === approval.run, APPROVAL_END[approval.status]);
+      const outcome = approval.status === 'expired' && !(await this.#timedOut(approval.run)) ? APPROVAL_NOT_NEEDED : APPROVAL_END[approval.status];
+      await this.#resolve(['approval-needed'], (link) => 'run' in link && link.run === approval.run, outcome);
       return;
     }
     if (!this.#seen.add(`approval:${approval.id}`)) { return; }

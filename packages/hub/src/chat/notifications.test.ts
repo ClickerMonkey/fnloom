@@ -2,7 +2,7 @@ import { IDS, SystemName, type Approval, type HandlerCall, type PairingRequest }
 import { describe, expect, it, vi } from 'vitest';
 import { StoreNotifications } from './notifications.ts';
 import { MemoryPresence } from './presence.ts';
-import { chatWorld, gin, settle } from './testing.ts';
+import { chatWorld, gin, makeRun, settle } from './testing.ts';
 
 const approval = (status: Approval['status'] = 'pending'): Approval => ({
   id: IDS.approval.parse('apr_1'), run: IDS.run.parse('run_1'), fn: 'fs/write', approver: { by: 'turn-user' }, status, decisions: [], createdAt: 0,
@@ -166,6 +166,27 @@ describe('notifications from hub events', () => {
     // only git still needs someone
     expect((await w.chat.notifications.list(w.admin.id, { unread: true })).items.map((n) => n.title)).toEqual(['git needs config']);
     expect(w.bus.of('notification').filter((e) => e.notification.resolved !== undefined)).toHaveLength(4);
+    stop();
+  });
+
+  it('says an approval whose run ended is no longer needed, and one whose run ran out of time timed out', async () => {
+    const w = await chatWorld();
+    const stop = w.chat.start();
+    const ended = (id: string, code?: string) => makeRun({
+      id: IDS.run.parse(id), fn: 'fs/write', turn: IDS.turn.parse('trn_1'), actor: w.admin.id, status: 'failed',
+      errors: code === undefined ? [] : [{ attempt: 1, error: { class: 'fatal', message: 'Out of time.', code }, cost: 0, at: 0 }],
+    });
+    await w.store.table('runs').putAll([ended('run_cancelled'), ended('run_late', 'timeout')]);
+    const asked = (id: string, run: string, status: Approval['status']): Approval => ({ ...approval(status), id: IDS.approval.parse(id), run: IDS.run.parse(run) });
+    w.bus.publish('approval', { approval: asked('apr_a', 'run_cancelled', 'pending'), approvers: [w.admin.id], turnUser: w.admin.id });
+    w.bus.publish('approval', { approval: asked('apr_b', 'run_late', 'pending'), approvers: [w.admin.id], turnUser: w.admin.id });
+    await settle();
+    w.bus.publish('approval', { approval: asked('apr_a', 'run_cancelled', 'expired'), approvers: [w.admin.id], turnUser: w.admin.id });
+    w.bus.publish('approval', { approval: asked('apr_b', 'run_late', 'expired'), approvers: [w.admin.id], turnUser: w.admin.id });
+    await settle();
+    const items = (await w.chat.notifications.list(w.admin.id, {})).items;
+    const outcome = (run: string): string | undefined => items.find((n) => 'run' in n.link && n.link.run === run)?.resolved;
+    expect([outcome('run_cancelled'), outcome('run_late')]).toEqual(['No longer needed', 'Timed out']);
     stop();
   });
 
