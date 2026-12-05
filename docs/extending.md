@@ -169,6 +169,10 @@ and the desktop app, on a personal hub too.
   `fnloom` range doesn't include the running version is skipped, and the page says why: a license's updates cover the
   releases out by their end, so a newer fnloom runs without it until the updates are renewed and the release for it is
   installed. One that fails to load never stops the hub.
+- **The release day.** fnloom's release packing writes the release's day into every shipped `package.json`
+  (`released`, `YYYY-MM-DD`: the day of the commit packed, or `--released`); `HUB_INFO.released` (in
+  `@fnloom/hub/extend`) reads it, and a checkout has none. An extension whose license covers releases until a day
+  compares it, and counts a hub without one as covered.
 - **Starting again.** After an install the hub asks its launcher (`fnloom start`, the desktop app) for the short stop an
   update uses (`instance.start` with the same runtime: the hub stops, starts again, and is kept once ready). A hub
   without a launcher says to start it again by hand.

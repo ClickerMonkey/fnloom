@@ -34,6 +34,7 @@ export { clearCookie, HANDOFF_TTL, safeNext, setCookie, SIGN_IN_REDEEM_PATH, Sig
 export { randomSecret, sameText, sha256Url, SignedPayloads } from './api/signed.ts';
 export { cookiesOf } from './api/connect.ts';
 export { API_PREFIX } from './api/http.ts';
+export { HUB_INFO } from './boot/info.ts';
 export { clientAddress, proxyTrust } from './api/client-address.ts';
 export { breakGlassAdmin, findUserByEmail, normalEmail, signInLimits } from './api/identities.ts';
 export { GROUPS_MANAGE, hubOwner, ONE_PERSON_SIGN_IN, PEOPLE_MANAGE, PeopleRules, SHARING_PEOPLE } from './access/people.ts';
