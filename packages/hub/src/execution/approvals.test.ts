@@ -53,6 +53,18 @@ describe('fns that always ask', () => {
     expect(await settled).toMatchObject({ status: 'done' });
   });
 
+  it('ends its approval when the waiting run is cancelled, so nobody is left asked', async () => {
+    const r = await started();
+    r.connect('fs');
+    const turn = await r.turn();
+    const { run, settled } = await r.module.runs.start(input(turn, 'fs/write', { table: 'orders' }));
+    const approval = lastApproval(r);
+    expect((await r.module.runs.cancel(run, ALICE)).accepted).toBe(true);
+    expect(await settled).toMatchObject({ status: 'cancelled' });
+    expect((await r.store.table('approvals').get(approval.id))?.status).toBe('expired');
+    expect(lastApproval(r)).toMatchObject({ id: approval.id, status: 'expired' });
+  });
+
   it('settles as invalid input with the system’s reason when it refuses the preview', async () => {
     const r = await started();
     const fs = r.connect('fs');

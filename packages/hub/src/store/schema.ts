@@ -76,7 +76,8 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   sessions: [['owner', 'updatedAt'], ['updatedAt'], ['forkOf']],
   sessionShares: [['user']],
   messages: [['session', 'createdAt'], ['turn']],
-  turns: [['session', 'createdAt'], ['status']],
+  // and a turn's subagents' turns (`Turn.parentTurn`: the ledger counts their calls and tokens against the calling turn)
+  turns: [['session', 'createdAt'], ['status'], ['parentTurn']],
   compactions: [['session', 'createdAt']],
   // and the runs list newest first, all or a person's own
   runs: [['createdAt'], ['actor', 'createdAt'], ['turn', 'createdAt'], ['parent'], ['root'], ['session', 'createdAt'], ['status'], ['fn', 'createdAt']],

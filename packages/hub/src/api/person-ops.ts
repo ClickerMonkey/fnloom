@@ -12,7 +12,7 @@ import type { HubServices } from '../boot/index.ts';
 import { allRows } from '../store/rows.ts';
 import { knownSystem, providerViews } from './admin-ops.ts';
 import { DEFAULT_AGENT } from '../chat/sessions.ts';
-import { visibleRun, visibleSession, visibleTurn } from './web/access.ts';
+import { refuseChatViewer, visibleRun, visibleSession, visibleTurn } from './web/access.ts';
 import { maskedInstance, MAX_PAIRINGS } from './web/systems.ts';
 import { injectionDeps, injectionsPage } from './injections.ts';
 import { storeOps } from './store-ops.ts';
@@ -54,7 +54,8 @@ export function personOperations(hub: HubServices): PersonOperations {
       return { deleted: await chat.sessions.delete(data.session, user.id) };
     },
     run_background: async (data, user) => {
-      await visibleRun(hub, data.run, user);
+      const run = await visibleRun(hub, data.run, user);
+      await refuseChatViewer(hub, run.session, user);
       return { accepted: await execution.runs.background(data.run) };
     },
     turn_undo: async (data, user) => {

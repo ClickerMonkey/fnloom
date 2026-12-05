@@ -176,6 +176,39 @@ describe('approvals and handler answers', () => {
   });
 });
 
+describe('someone a chat is shared with only to read', () => {
+  it('can\'t approve, answer a question or move a run to the background in it, nor in its subagents\' chats', async () => {
+    const acted: unknown[] = [];
+    const { r, web, as, me } = await recorded({
+      execution: {
+        policies: { answer: (approval) => { acted.push(approval); return Promise.resolve({ id: approval, run: runId, fn: QualifiedName.parse('fs/read'), approver: { by: 'turn-user' }, status: 'approved', decisions: [], createdAt: 1 }); } },
+        handlers: { answer: (call) => { acted.push(call); return Promise.resolve(); } },
+        runs: { background: (run) => { acted.push(run); return Promise.resolve(true); } },
+      },
+    });
+    const owner = ActorId.parse('act_owner');
+    await r.store.table('sessions').insert({
+      ...session(owner), participants: [{ actor: owner, role: 'owner', notify: 'all', joinedAt: 1 }, { actor: me, role: 'viewer', notify: 'all', joinedAt: 1 }],
+    });
+    await r.store.table('approvals').insert({ id: ApprovalId.parse('apr_1'), run: runId, fn: QualifiedName.parse('fs/read'), approver: { by: 'turn-user' }, status: 'pending', decisions: [], createdAt: 1 });
+    await r.store.table('runs').insert(run());
+    await r.store.table('handlerCalls').insert({
+      id: HandlerCallId.parse('hcl_1'), run: runId, handler: 'confirm', args: {}, decl: { description: 'Sure?', args: { name: 'object' }, returns: { name: 'boolean' } },
+      answerer: { user: me }, status: 'pending', createdAt: 1,
+    });
+    await expect(web.client.call('approve', { approval: ApprovalId.parse('apr_1'), approve: true, remember: 'once' }, as)).rejects.toMatchObject({ status: 403 });
+    await expect(web.client.call('answer', { call: HandlerCallId.parse('hcl_1'), value: true }, as)).rejects.toMatchObject({ status: 403 });
+    await expect(web.client.call('background', { run: runId }, as)).rejects.toMatchObject({ status: 403 });
+    // a subagent's chat acts in the chat it came from
+    await r.store.table('sessions').update(sessionId, { participants: [{ actor: owner, role: 'owner', notify: 'all', joinedAt: 1 }] });
+    const chat = SessionId.parse('ses_chat');
+    await r.store.table('sessions').insert({ ...session(owner), id: chat, participants: [{ actor: me, role: 'viewer', notify: 'all', joinedAt: 1 }] });
+    await r.store.table('sessions').update(sessionId, { subagent: { run: runId, turn: TurnId.parse('trn_1'), chat, level: 1, depthLeft: 0, limits: { maxSpend: 1, timeout: 1, depth: 0 } } });
+    await expect(web.client.call('approve', { approval: ApprovalId.parse('apr_1'), approve: true, remember: 'once' }, as)).rejects.toMatchObject({ status: 403 });
+    expect(acted).toEqual([]);
+  });
+});
+
 describe('finding handlers', () => {
   it('suggest, mentions, hover and resource reach the index, chat and link modules', async () => {
     const calls: unknown[][] = [];

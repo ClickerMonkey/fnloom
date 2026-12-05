@@ -218,11 +218,31 @@ export class HubPolicyEngine implements PolicyEngine {
     return { effect: 'ask', approval: await this.#ask(approval, input.turnUser, input.session) };
   }
 
-  propose(input: ProposeApproval): Promise<Approval> {
+  async propose(input: ProposeApproval): Promise<Approval> {
+    // a proposal made under a subagent's run is shown live in the chat the subagent came from, as its other asks are
     return this.#ask({
       id: mintId('approval', this.#deps.random), run: input.run, fn: input.fn, approver: input.approver, status: 'pending', decisions: [],
       createdAt: this.#deps.clock(), preview: input.preview, proposed: true, ...(input.ask === undefined ? {} : { ask: input.ask }),
-    }, input.turnUser, input.session);
+    }, input.turnUser, await this.#chatOf(input.session));
+  }
+
+  async expire(id: RunId): Promise<void> {
+    const { store, log } = this.#deps;
+    const pending = await allRows(store.table('approvals'), { where: { run: id, status: 'pending' } });
+    if (pending.length === 0) return;
+    const run = await store.table('runs').get(id);
+    const turnUser = (run === undefined ? undefined : (await store.table('turns').get(run.turn))?.user.id) ?? run?.actor;
+    for (const approval of pending) {
+      const updated = await store.table('approvals').update(approval.id, { status: 'expired' });
+      if (turnUser !== undefined) await this.#publish(updated, turnUser, await this.#chatOf(run?.session));
+      log.info('approval.expired', { approval: approval.id, run: id, fn: approval.fn });
+    }
+  }
+
+  /** The chat a run's approvals show in: its own, or for a subagent's run the chat the subagent came from. */
+  async #chatOf(session: SessionId | undefined): Promise<SessionId | undefined> {
+    if (session === undefined) return undefined;
+    return (await this.#deps.store.table('sessions').get(session))?.subagent?.chat ?? session;
   }
 
   /** Store a new approval, tell its approvers, and have a judge or the hub decide it when it names no person. */
@@ -326,8 +346,7 @@ export class HubPolicyEngine implements PolicyEngine {
     const updated = await store.table('approvals').update(id, { decisions, status });
     if (status !== 'pending' && input.remember === 'always') await this.#remember(updated, run.actor, input.by, input.approve);
     // a subagent's approval was asked in the chat it was started from, and is answered there
-    const chat = run.session === undefined ? undefined : (await store.table('sessions').get(run.session))?.subagent?.chat;
-    await this.#publish(updated, turnUser, chat ?? run.session);
+    await this.#publish(updated, turnUser, await this.#chatOf(run.session));
     this.#deps.log.info('approval.answered', { approval: id, run: run.id, fn: approval.fn, status, by: input.by });
     return updated;
   }

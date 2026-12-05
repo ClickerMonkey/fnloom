@@ -122,6 +122,26 @@ describe('context spend', () => {
     expect(counting.read('contextGroups')).toBe(2);
     const source = await contextUsed(counting, { scope: 'source', source: 'src_none' }, AT - DAY);
     expect(source).toEqual({ cost: 0, tokens: 0, calls: 0 });
+    // a budget that caps calls counts the split line once all time too (the rollup has it in two rows)
+    expect((await contextUsed(counting, { scope: 'contextGroup', group: 'grp_team' }, undefined, { exactCalls: true })).calls).toBe(2);
+    expect(counting.read('ledger') + counting.read('modelCallShares')).toBe(0);
+  });
+
+  it('adds up an open subtree (a well-known parent) without reading every group spend names', async () => {
+    const { store, ledger } = await rig();
+    // a group made under a person's own group (which has no row), and spend in many people's groups and elsewhere
+    await store.table('contextGroups').put(group('grp_mine', 'people/act_alice'));
+    await ledger.record(line({ cost: 0.25, attribution: { op: 'wording', group: 'grp_mine' } }));
+    for (let i = 0; i < 30; i++) await ledger.record(line({ cost: 0.01, attribution: { op: 'wording', group: `people/act_p${String(i)}` } }));
+    await ledger.record(line({ cost: 5, attribution: { op: 'wording', group: 'grp_team' } }));
+    await ledger.record(line({ cost: 7, attribution: { op: 'wording', group: 'peoplex' } }));
+    const counting = new ReadCountingStore(store);
+    for (const since of [AT - DAY, undefined]) {
+      expect((await contextUsed(counting, { scope: 'contextGroup', group: 'people' }, since)).cost).toBeCloseTo(0.25 + 0.3);
+    }
+    // the spend's groups are never read into the hub to be checked one by one
+    expect(counting.read('contextGroups')).toBe(0);
+    expect(counting.read('contextSpendDaily') + counting.read('modelCallShares')).toBe(0);
   });
 
   it("counts a well-known group's children that have no row (a person's own group) under it", async () => {

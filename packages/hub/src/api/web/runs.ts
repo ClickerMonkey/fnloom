@@ -11,7 +11,7 @@ import { selectOf, type HubStore } from '../../store/index.ts';
 import { subagentTurns } from '../../chat/subagents.ts';
 import type { HubServices } from '../../boot/index.ts';
 import { personOperations } from '../person-ops.ts';
-import { visibleRun, visibleSession, visibleTurn, type FullHandlers } from './access.ts';
+import { refuseChatViewer, visibleRun, visibleSession, visibleTurn, type FullHandlers } from './access.ts';
 import { allRows, someRows } from '../../store/rows.ts';
 import type { authPlugin } from './auth.ts';
 import type { HubReads } from '../reads.ts';
@@ -105,8 +105,10 @@ export function runsPlugin(hub: HubServices, auth: ReturnType<typeof authPlugin>
       approve: async ({ data: { approval, ...answer }, user }) => {
         const pending = await store.table('approvals').get(approval);
         if (pending === undefined) { throw reject(404, 'APPROVAL_NOT_FOUND', 'no such approval'); }
-        await visibleRun(hub, pending.run, user);
+        const run = await visibleRun(hub, pending.run, user);
         if (pending.status !== 'pending') { throw reject(409, 'APPROVAL_SETTLED', `this approval is already ${pending.status}`); }
+        // someone who only reads the chat doesn't decide what runs in it
+        await refuseChatViewer(hub, run.session, user);
         const answered = await execution.policies.answer(approval, { ...compact(answer), by: user.id });
         hub.log.info('approval.answered', { approval, approve: answer.approve, remember: answer.remember, user: user.id });
         return answered;
@@ -118,6 +120,8 @@ export function runsPlugin(hub: HubServices, auth: ReturnType<typeof authPlugin>
           throw reject(404, 'HANDLER_CALL_NOT_FOUND', 'no such handler call');
         }
         if (call.status !== 'pending') { throw reject(409, 'HANDLER_CALL_SETTLED', 'this has already been answered'); }
+        // asked while they could send, and since made someone who only reads the chat: they no longer answer in it
+        await refuseChatViewer(hub, (await store.table('runs').get(call.run))?.session, user);
         await execution.handlers.answer(data.call, data.value, user.id);
       },
       act: async ({ data, user }) => {

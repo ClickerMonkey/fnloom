@@ -125,7 +125,7 @@ export class DriverTable<Row, Key> implements Table<Row, Key> {
   }
 
   async removeWhere(where: Where<Row>, options: { readonly limit?: number } = {}): Promise<number> {
-    const condition = whereCondition(this.name, this.#codec.layout, where, this.#sql);
+    const condition = whereCondition(this.name, this.#codec.layout, where, this.#sql, true);
     const { limit } = options;
     if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) throw new StoreError('bad-query', `table ${this.name}: the limit must be a whole number of at least 1, not ${limit}`);
     const key = sql.ref(KEY_COLUMN);
@@ -149,7 +149,7 @@ export class DriverTable<Row, Key> implements Table<Row, Key> {
       if (value === undefined) return sql`${sql.ref(column)} = null`;
       return sql`${sql.ref(column)} = ${encodeCell(kind, value, `${this.name}.${column}`, 'bad-query')}`;
     });
-    const result = await sql`update ${sql.table(this.name)} set ${sql.join(assignments)} where ${whereCondition(this.name, layout, where, this.#sql)}`.execute(this.#scope.db);
+    const result = await sql`update ${sql.table(this.name)} set ${sql.join(assignments)} where ${whereCondition(this.name, layout, where, this.#sql, true)}`.execute(this.#scope.db);
     return Number(result.numAffectedRows ?? 0n);
   }
 

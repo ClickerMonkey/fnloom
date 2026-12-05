@@ -78,20 +78,32 @@ export class SqlSource<L extends ListName, K extends TableName> implements ListS
     const items: Array<RowOf<K>> = [];
     let offset = offsetOf(query.cursor);
     const counted = this.#o.total === true ? await this.#count(base) : undefined;
+    // the database's count holds every row SQL lets through; when the hub's own check left one out, the count is made
+    // again here over what the check keeps, so a total never counts rows the viewer can't see
+    let dropped = false;
+    const total = async () => (counted === undefined ? {} : dropped ? await this.#countChecked(base, read) : counted);
     // one past the page first; when the viewer's check left rows out, each next chunk is twice as large (to a bound), so
     // a viewer who sees few rows of a large table takes a few reads, not one per page's worth of rows
     let chunkSize = limit + 1;
     for (;;) {
       const chunk = await store.lists.find({ ...base, offset, limit: chunkSize, count: false });
       for (const [index, row] of chunk.items.entries()) {
-        if (!read.sees(row)) continue;
-        if (items.length === limit) return { items, cursor: String(offset + index), ...(counted ?? {}) };
+        if (!read.sees(row)) { dropped = true; continue; }
+        if (items.length === limit) return { items, cursor: String(offset + index), ...(await total()) };
         items.push(row);
       }
       offset += chunk.items.length;
-      if (chunk.items.length < chunkSize) return { items, ...(counted ?? {}) };
+      if (chunk.items.length < chunkSize) return { items, ...(await total()) };
       chunkSize = Math.max(chunkSize, Math.min(MAX_CHUNK, chunkSize * 2));
     }
+  }
+
+  /** The matches the hub's check keeps, counted here over at most the scan bound of them (`partial` past it). */
+  async #countChecked(base: Omit<Parameters<HubStore['lists']['find']>[0], 'offset' | 'limit' | 'count'>, read: Reader<RowOf<K>>): Promise<{ total: number; partial?: true }> {
+    const { store, scan } = this.#o;
+    const found = await store.lists.find({ ...base, table: this.#o.table, sort: [], offset: 0, limit: scan + 1, count: false });
+    const total = found.items.slice(0, scan).filter(read.sees).length;
+    return found.items.length > scan ? { total, partial: true } : { total };
   }
 
   /** The matches counted by the database, up to the scan bound (`partial` past it). */

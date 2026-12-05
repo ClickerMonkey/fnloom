@@ -118,6 +118,21 @@ describe('bulk removal', () => {
     expect(await lines.removeWhere({})).toBe(11);
     expect((await refusal(lines.removeWhere({}, { limit: 0 }))).code).toBe('bad-query');
   });
+
+  it('refuses a where with a column left undefined, which would otherwise reach every row', async () => {
+    const lines = store.table('ledger');
+    await lines.putAll(Array.from({ length: 3 }, (_, i) => ledger(i + 1)));
+    // the types refuse it; a value that is undefined at run time (read from JSON, an optional field passed on) gets past them
+    const loose: Where<LedgerEntry> = {};
+    Reflect.set(loose, 'actor', undefined);
+    expect((await refusal(lines.removeWhere(loose))).code).toBe('bad-query');
+    expect((await refusal(lines.updateWhere(loose, { model: undefined }))).code).toBe('bad-query');
+    expect((await refusal(lines.removeWhere({ $or: [loose] }))).code).toBe('bad-query');
+    expect((await refusal(lines.removeWhere({ run: { inSelect: { from: 'runs', select: 'id', where: { session: undefined } } } }))).code).toBe('bad-query');
+    expect(await lines.count()).toBe(3);
+    // a read still takes it as left out
+    expect((await lines.find({ where: loose, limit: 10 })).items).toHaveLength(3);
+  });
 });
 
 describe('rows', () => {
@@ -190,6 +205,8 @@ describe('rows', () => {
     const row = { group: actorId('g'), user: actorId(1), addedBy: actorId(1), addedAt: 1 };
     await memberships.insert(row);
     expect(await memberships.get({ user: actorId(1), group: actorId('g') })).toEqual(row);
+    // a part holding the separator would make two keys one, so it is refused
+    expect(() => HUB_TABLES.contextSpendDaily.rowKey({ day: 'd', group: 'a\u0000b', owner: '', source: '', op: 'crawl', model: 'm', actor: actorId(1), cost: 0, tokens: 0, calls: 0, computeMs: 0, updatedAt: 0 })).toThrow(/NUL/);
   });
 
   it('refuses an insert of an existing key', async () => {

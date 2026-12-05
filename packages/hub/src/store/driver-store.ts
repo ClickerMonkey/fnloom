@@ -23,7 +23,8 @@ import { bumpAccessGeneration, rebuildGroupTree, syncGroupTree } from './context
 import { SqlRecordQueries, type RecordQueries } from './records.ts';
 import { SqlListQueries, type ListQueries } from './lists.ts';
 import { createAuxTable } from './auxTables.ts';
-import type { HubMetaPort } from './hub-meta.ts';
+import { BUDGETS_GENERATION, type HubMetaPort } from './hub-meta.ts';
+import { randomUUID } from 'node:crypto';
 
 /** The `_hub` rows on a driver's connection: reads never make the table (a missing one reads as empty); the first write does. */
 class DriverHubMeta implements HubMetaPort {
@@ -98,12 +99,14 @@ function codecOf<K extends TableName>(name: K): RowCodec<RowOf<K>, KeyOf<K>> {
  */
 type WriteHook = (store: HubStore, keys: readonly string[] | 'all') => Promise<unknown>;
 
-/** The tables whose writes keep others up to date: a group's tree and grants (`context-tree.ts`). */
+/** The tables whose writes keep others up to date: a group's tree and grants (`context-tree.ts`), and the generations kept reads follow. */
 const WRITE_HOOKS: { readonly [K in TableName]?: WriteHook } = {
   contextGroups: (store, keys) => (keys === 'all' ? rebuildGroupTree(store) : syncGroupTree(store, keys)),
   // who sees what may have changed: a person's kept scope is read again (`AccessService.scope`)
   memberships: (store) => bumpAccessGeneration(store),
   access: (store) => bumpAccessGeneration(store),
+  // the ledger's kept budgets are read again (`execution/ledger.ts`)
+  budgets: async (store) => { await store.meta?.set(BUDGETS_GENERATION, randomUUID()); },
 };
 
 /** A table whose writes run a hook in the same transaction; reads go straight to the table. */

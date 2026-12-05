@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Chunk } from '@aeye/core';
-import { ActorId, mintId, PolicyId, QualifiedName, SubagentResult, SUBAGENT_KEY, type Run, type Session, type SessionId, type Turn, type TurnId } from '@fnloom/core';
+import { ActorId, BudgetId, mintId, PolicyId, QualifiedName, SubagentResult, SUBAGENT_KEY, type Run, type Session, type SessionId, type Turn, type TurnId } from '@fnloom/core';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { recordingPush, TEST_KEYS, testSettings } from '../api/testing/rig.ts';
 import { treeRuns, buildTree } from '../api/web/runs.ts';
@@ -246,6 +246,21 @@ describe('handing work to a subagent', () => {
     const lateResult = SubagentResult.parse(late?.outcome?.status === 'done' ? late.outcome.result : undefined);
     expect(lateResult).toMatchObject({ status: 'stopped', limits: { timeout: 1_000 } });
     expect(lateResult.reason).toMatch(/time/);
+  });
+
+  it('gets what the calling turn\'s call cap has left, not the cap whole', async () => {
+    const { store } = running.services;
+    const cap = BudgetId.parse(mintId('budget'));
+    await store.table('budgets').insert({ id: cap, target: { scope: 'hub' }, period: 'per-turn', maxCost: 10, maxCalls: 5, onLimit: 'refuse', setBy: ADA });
+    try {
+      provider.script(calls([['hub__subagent', { command: 'Say hi.' }]]), says('hi'), says('It said hi.'));
+      const { turn } = await chat('Have a helper say hi.');
+      const [call] = await subagentRuns(turn);
+      // the chat's own model call (the one that asked for the subagent) has used one of the five
+      expect(SubagentResult.parse(call?.outcome?.status === 'done' ? call.outcome.result : undefined).limits).toMatchObject({ maxCalls: 4 });
+    } finally {
+      await store.table('budgets').remove(cap);
+    }
   });
 
   it('is cancelled with its caller: its agent and its turn stop too', async () => {

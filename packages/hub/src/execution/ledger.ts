@@ -14,13 +14,15 @@
  * no run. On an `ask` its features fall back while the admins are asked (once per budget per window).
  */
 import {
-  BudgetId, mintId, type ActorId, type AttributionShare, type BudgetRule, type LedgerEntry, type LimitScope, type ReservationId, type ResolvedLimits, type RunId, type Turn, type TurnId, type Usd,
+  BudgetId, mintId, type ActorId, type AttributionShare, type BudgetRule, type LedgerEntry, type LimitScope, type ReservationId, type ResolvedLimits, type Turn, type TurnId, type Usd,
 } from '@fnloom/core';
 import type { SiteAttribution } from '../models/index.ts';
 import { contextReach, coversContext, groupReader, type ContextReach } from '../context-costs/scope.ts';
 import { isAttributed, writeContextSpend } from '../context-costs/spend.ts';
 import type { CallSite, Ledger } from './index.ts';
 import { allRows } from '../store/rows.ts';
+import { selectOf, type HubStore } from '../store/index.ts';
+import { BUDGETS_GENERATION } from '../store/hub-meta.ts';
 import type { ExecutionBase } from './ports.ts';
 import { budgetLabel, NO_USE, TURN_LABEL, type SpendReader, type SpendUse } from './spend.ts';
 
@@ -105,6 +107,8 @@ export class HubLedger implements Ledger {
   readonly #holds = new Map<ReservationId, Hold>();
   /** The last reservation being checked; the next one starts after it. */
   #checking: Promise<unknown> = Promise.resolve();
+  /** Every budget as last read, kept while the budgets' generation stays the same (`BUDGETS_GENERATION`). */
+  #budgets: { readonly generation: string; readonly rules: readonly BudgetRule[] } | undefined;
 
   constructor(deps: LedgerDeps, spend: SpendReader) {
     this.#deps = deps;
@@ -158,7 +162,7 @@ export class HubLedger implements Ledger {
     const want: Want = { estimate: input.estimate, tokens: input.tokens ?? 0 };
     const groups = new Set((await allRows(this.#deps.store.table('memberships'), { where: { user: input.work.actor } })).map((m) => m.group));
     const reach = await this.#reach(input.work);
-    const rules = (await allRows(this.#deps.store.table('budgets')))
+    const rules = (await this.#allBudgets())
       .filter((rule) => rule.period !== 'per-turn' && coversWork(rule.target, { actor: input.work.actor, groups, model: input.model, reach }));
     // a budget that asks has the admins asked to raise it (`budget.reached` with no run); the work falls back meanwhile
     const refused = await this.#check(rules, input.work.actor, want, now, (rule, reason) => {
@@ -210,50 +214,69 @@ export class HubLedger implements Ledger {
     return { ok: true, reservation: id };
   }
 
-  /** The context groups (with those above them) and sources a call's attribution reaches; none without one. */
+  /**
+   * The context groups (with those above them) and sources a call's attribution reaches; none without one. Shares
+   * without an attribution reach nothing: such a line writes no context spend (`isAttributed`), so holding it against
+   * a context budget would count what is never charged.
+   */
   async #reach(site: SiteAttribution): Promise<ContextReach | undefined> {
-    if (site.attribution === undefined && (site.shares ?? []).length === 0) return undefined;
+    if (site.attribution === undefined) return undefined;
     // only the named groups and those above them are read from the tree
-    const named = [site.attribution?.group, ...(site.shares ?? []).map((share) => share.group)].filter((group): group is string => group !== undefined);
+    const named = [site.attribution.group, ...(site.shares ?? []).map((share) => share.group)].filter((group): group is string => group !== undefined);
     return contextReach(site.attribution, site.shares, await groupReader(this.#deps.store, named));
   }
 
   async settle(reservation: ReservationId, entry: Omit<LedgerEntry, 'id' | 'at'>, shares?: readonly AttributionShare[]): Promise<void> {
     const { store, clock } = this.#deps;
-    const held = await store.table('reservations').get(reservation);
-    if (held === undefined) throw new Error(`no reservation ${reservation}`);
-    this.#holds.delete(held.id);
-    if (held.settled !== undefined) return;
-    const at = clock();
-    await store.table('reservations').update(held.id, { settled: { cost: entry.cost, at } });
-    await this.record(entry, shares);
+    try {
+      // the reservation marked settled, its line, its context spend and its turns' cost: one transaction, so a failure
+      // part way leaves the reservation open (settling it again records it once), never a cost half written
+      await store.tx(async (tx) => {
+        const held = await tx.table('reservations').get(reservation);
+        if (held === undefined) throw new Error(`no reservation ${reservation}`);
+        if (held.settled !== undefined) return;
+        await tx.table('reservations').update(held.id, { settled: { cost: entry.cost, at: clock() } });
+        await this.#write(tx, entry, shares);
+      });
+    } finally {
+      // the hold goes only once what it stood for is written (or failed): a reservation checked meanwhile counts one
+      // or the other, never neither
+      this.#holds.delete(reservation);
+    }
   }
 
   async record(entry: Omit<LedgerEntry, 'id' | 'at'>, shares?: readonly AttributionShare[]): Promise<void> {
-    const { store, clock } = this.#deps;
+    await this.#deps.store.tx((tx) => this.#write(tx, entry, shares));
+  }
+
+  /**
+   * Write a line with everything it adds to, in the caller's transaction: its context spend (shares, the day's rollup
+   * and its receipt) and the cost of its turn and every turn above it. Transactions run one at a time on every driver,
+   * so the turns' read-then-write never loses a cost added at the same moment.
+   */
+  async #write(store: HubStore, entry: Omit<LedgerEntry, 'id' | 'at'>, shares?: readonly AttributionShare[]): Promise<void> {
     // an A/B compare variant's spend is its chat's, so the chat's budget counts every variant
     const chat = entry.session === undefined ? undefined : (await store.table('sessions').get(entry.session))?.forkOf;
-    const line = await store.table('ledger').insert({ ...entry, ...(chat === undefined ? {} : { session: chat }), id: mintId('ledger', this.#deps.random), at: clock() });
+    const line = await store.table('ledger').insert({ ...entry, ...(chat === undefined ? {} : { session: chat }), id: mintId('ledger', this.#deps.random), at: this.#deps.clock() });
     // context work: its shares, the day's rollup and its receipt (`context-costs/spend.ts`)
     if (isAttributed(line)) await writeContextSpend(store, line, shares);
     // the hub's own work has no turn to add to
     if (entry.cost === 0 || entry.run === undefined) return;
     const run = await store.table('runs').get(entry.run);
     if (run === undefined) return;
-    await store.tx(async (tx) => {
-      // a subagent's turn adds to the turn that started it too (and so on up), so that turn's cap counts its spend
-      let id: TurnId | undefined = run.turn;
-      for (let depth = 0; id !== undefined && depth < MAX_TURN_CHAIN; depth++) {
-        const turn = await tx.table('turns').get(id);
-        if (turn === undefined) break;
-        await tx.table('turns').update(turn.id, { cost: turn.cost + entry.cost });
-        id = turn.parentTurn;
-      }
-    });
+    // a subagent's turn adds to the turn that started it too (and so on up), so that turn's cap counts its spend
+    let id: TurnId | undefined = run.turn;
+    for (let depth = 0; id !== undefined && depth < MAX_TURN_CHAIN; depth++) {
+      const turn = await store.table('turns').get(id);
+      if (turn === undefined) break;
+      await store.table('turns').update(turn.id, { cost: turn.cost + entry.cost });
+      id = turn.parentTurn;
+    }
   }
 
-  async remaining(limits: ResolvedLimits, who?: { turn: TurnId; actor: ActorId }): Promise<{ cost: Usd; limitedBy: string }> {
+  async remaining(limits: ResolvedLimits, who?: { turn: TurnId; actor: ActorId }): Promise<{ cost: Usd; limitedBy: string; tokens?: number; calls?: number }> {
     const now = this.#deps.clock();
+    const counts = who === undefined ? {} : await this.#countsLeft(who.turn, limits.turn);
     let cost = limits.turn.cost - (who === undefined ? 0 : await this.#turnSpent(who.turn));
     let limitedBy = TURN_LABEL;
     for (const rule of await this.#rules(limits)) {
@@ -263,7 +286,24 @@ export class HubLedger implements Ledger {
         limitedBy = budgetLabel(rule.target, rule.share);
       }
     }
-    return { cost: Math.max(0, cost), limitedBy };
+    return { cost: Math.max(0, cost), limitedBy, ...counts };
+  }
+
+  /**
+   * What a turn's token and call caps have left, the lowest over the turn and every turn above it (a subagent's calls
+   * count against its caller's caps too); a cap none of them has is left out.
+   */
+  async #countsLeft(turn: TurnId, cap: ResolvedLimits['turn']): Promise<{ tokens?: number; calls?: number }> {
+    const chain = [{ id: turn, cap }, ...(await this.#turnsAbove(turn)).map((one) => ({ id: one.id, cap: one.limits.turn }))];
+    let tokens: number | undefined;
+    let calls: number | undefined;
+    for (const one of chain) {
+      if (one.cap.tokens === undefined && one.cap.calls === undefined) continue;
+      const used = await this.#turnUsed(one.id, true);
+      if (one.cap.tokens !== undefined) tokens = Math.min(tokens ?? Number.POSITIVE_INFINITY, Math.max(0, one.cap.tokens - used.tokens));
+      if (one.cap.calls !== undefined) calls = Math.min(calls ?? Number.POSITIVE_INFINITY, Math.max(0, one.cap.calls - used.calls));
+    }
+    return { ...(tokens === undefined ? {} : { tokens }), ...(calls === undefined ? {} : { calls }) };
   }
 
   /** The turns above a subagent's turn, nearest first (`Turn.parentTurn`); none for any other turn. */
@@ -284,9 +324,24 @@ export class HubLedger implements Ledger {
     return (await this.#turnUsed(turn, false)).cost;
   }
 
+  /** The turns of a turn's subagents, and of theirs (`Turn.parentTurn`, by its index), nearest first. */
+  async #turnsBelow(id: TurnId): Promise<TurnId[]> {
+    const found: TurnId[] = [];
+    let level: TurnId[] = [id];
+    for (let depth = 0; level.length > 0 && depth < MAX_TURN_CHAIN; depth++) {
+      const next = (await allRows(this.#deps.store.table('turns'), { where: { parentTurn: { in: level } } }))
+        .map((turn) => turn.id).filter((child) => child !== id && !found.includes(child));
+      found.push(...next);
+      level = next;
+    }
+    return found;
+  }
+
   /**
    * What a turn has used and holds: its cost, and with `counts` (a per-turn token or call cap applies) its tokens and
-   * model calls, from the ledger lines of its runs.
+   * model calls, from the ledger lines of its runs and its subagents' runs (their turns sit under it), so subagents
+   * never use more of the calling turn's tokens or calls than it may. Holds count once: a subagent's name every turn
+   * above it.
    */
   async #turnUsed(turn: TurnId, counts: boolean): Promise<SpendUse> {
     const row = await this.#deps.store.table('turns').get(turn);
@@ -294,13 +349,11 @@ export class HubLedger implements Ledger {
     let tokens = 0;
     let calls = 0;
     if (counts) {
-      const runs: RunId[] = (await allRows(this.#deps.store.table('runs'), { where: { turn } })).map((r) => r.id);
-      if (runs.length > 0) {
-        // added up by the database, never line by line
-        const [total] = await this.#deps.store.table('ledger').totals({ where: { run: { in: runs } }, sum: ['tokens'] });
-        tokens = total?.sums['tokens'] ?? 0;
-        calls = total?.count ?? 0;
-      }
+      const turns = [turn, ...await this.#turnsBelow(turn)];
+      // added up by the database, never line by line; the turns' runs found in the same statement
+      const [total] = await this.#deps.store.table('ledger').totals({ where: { run: selectOf('runs', 'id', { turn: { in: turns } }) }, sum: ['tokens'] });
+      tokens = total?.sums['tokens'] ?? 0;
+      calls = total?.count ?? 0;
     }
     return { cost: (row?.cost ?? 0) + held.cost, tokens: tokens + held.tokens, calls: calls + held.calls };
   }
@@ -329,7 +382,22 @@ export class HubLedger implements Ledger {
     const named = (await Promise.all(limits.budgets.map((b) => table.get(b.rule)))).filter((r): r is BudgetRule => r !== undefined);
     if (site === undefined) return named;
     const ids = new Set(named.map((r) => r.id));
-    const covering = (await allRows(table)).filter((r) => r.period !== 'per-turn' && !ids.has(r.id) && coversSite(r.target, site, reach));
+    const covering = (await this.#allBudgets()).filter((r) => r.period !== 'per-turn' && !ids.has(r.id) && coversSite(r.target, site, reach));
     return [...named, ...covering];
+  }
+
+  /**
+   * Every budget, read again only when one was written since (`BUDGETS_GENERATION`, set in the write's transaction by
+   * any hub process on the database): a call reads one `_hub` row instead of the whole table. A store without
+   * bookkeeping reads the table each time.
+   */
+  async #allBudgets(): Promise<readonly BudgetRule[]> {
+    const { store } = this.#deps;
+    const generation = store.meta === undefined ? undefined : (await store.meta.get(BUDGETS_GENERATION)) ?? '';
+    const kept = this.#budgets;
+    if (generation !== undefined && kept?.generation === generation) return kept.rules;
+    const rules = await allRows(store.table('budgets'));
+    if (generation !== undefined) this.#budgets = { generation, rules };
+    return rules;
   }
 }

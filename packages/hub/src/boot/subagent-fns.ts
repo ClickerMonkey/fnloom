@@ -11,7 +11,8 @@
  *   An exact name that names no fn the person may use is refused as invalid input, so the model fixes it.
  * - **Its limits.** Spend and time are what was asked, never more than the calling run has left (`budget` in its
  *   request: the turn's cap lowered to every budget's remainder, and the turn's time); tokens and model calls never
- *   more than the turn's own caps. Nothing left to spend refuses it.
+ *   more than the calling turn's caps have left (its subagents' calls count against them too: `Ledger.remaining`).
+ *   Nothing left to spend, or no tokens or model calls left, refuses it.
  * - **Its model**, a category the hub has or a model it offers (one ZDR rules out is refused).
  *
  * Then it starts the subagent (its chat, its turn, its agent run as this run's child) and waits for it. While it works,
@@ -36,6 +37,7 @@ import { AGENT_KIND } from '../execution/index.ts';
 import { fnError, RunRefused } from '../execution/errors.ts';
 import { InvalidArgs, type HubFnCtx, type HubFns } from '../execution/executors.ts';
 import type { EngineModel } from '../execution/ports.ts';
+import type { Ledger } from '../execution/index.ts';
 import { isSubagentAgent, type HubRunService } from '../execution/runs.ts';
 import type { HubStore } from '../store/index.ts';
 import { allRows } from '../store/rows.ts';
@@ -53,6 +55,8 @@ export interface SubagentFnDeps {
   readonly bus: () => EventBus;
   /** `FNLOOM_SUBAGENT_MAX_DEPTH`. */
   readonly maxDepth: () => number;
+  /** What the calling turn's token and call caps have left. */
+  readonly ledger: () => Pick<Ledger, 'remaining'>;
   /** What the hub MCP a run's caller acts as exposes (undefined for any other caller): a subagent it starts keeps to it. */
   readonly mcpScope?: (caller: Run['caller']) => Promise<{ readonly fns: ReadonlySet<string> } | undefined>;
 }
@@ -151,14 +155,19 @@ async function scopeOf(
   if (left <= 0) refuse(`hub/subagent was not started: nothing is left to spend (${at.budget.limitedBy}). Finish with what you have.`, 'budget');
   const time = Math.max(0, at.budget.time);
   if (time < 1_000) refuse('hub/subagent was not started: this turn has no time left for it. Finish with what you have.', 'timeout');
+  // what the calling turn's token and call caps have left (and those of every turn above it), not the caps whole
+  const counts = await deps.ledger().remaining(turn.limits, { turn: turn.id, actor: self.actor });
+  if (counts.tokens === 0 || counts.calls === 0) {
+    refuse(`hub/subagent was not started: this message has no ${counts.calls === 0 ? 'model calls' : 'tokens'} left. Finish with what you have.`, 'budget');
+  }
   const asked = args.limits;
   const model = asked?.model;
   if (model !== undefined) await checkModel(deps, model);
   const limits: SubagentResolvedLimits = {
     maxSpend: Math.min(asked?.maxSpend ?? left, left),
     timeout: Math.min(asked?.timeout ?? time, time),
-    ...optional('maxTokens', lower(asked?.maxTokens, turn.limits.turn.tokens)),
-    ...optional('maxCalls', lower(asked?.maxCalls, turn.limits.turn.calls)),
+    ...optional('maxTokens', lower(asked?.maxTokens, counts.tokens)),
+    ...optional('maxCalls', lower(asked?.maxCalls, counts.calls)),
     ...(asked?.maxSteps === undefined ? {} : { maxSteps: asked.maxSteps }),
     depth: depthLeft,
     ...(model === undefined ? {} : { model }),
@@ -173,7 +182,7 @@ async function scopeOf(
   };
 }
 
-/** The lower of what was asked and the turn's own cap; undefined when neither says. */
+/** The lower of what was asked and what the turn's cap has left; undefined when neither says. */
 function lower(asked: number | undefined, cap: number | undefined): number | undefined {
   return asked === undefined ? cap : cap === undefined ? asked : Math.min(asked, cap);
 }

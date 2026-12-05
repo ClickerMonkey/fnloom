@@ -40,8 +40,12 @@ export const HUB_DATA_STEPS = {
   widgets: { id: 'tables.widgets-to-widgets-system', rev: 1, kind: 'data', since: '0.0.0' },
   /** Build 1's single-instance system rows onto instances; per-service api instances onto services. */
   legacyInstances: { id: 'link.legacy-instances', rev: 1, kind: 'data', since: '0.0.0' },
-  /** The context-group tree and grants (`context-tree.ts`), made from the groups stored before them; kept with every write after. */
-  contextGroupTree: { id: 'store.context-group-tree', rev: 1, kind: 'expand', since: '0.9.0' },
+  /**
+   * The context-group tree and grants (`context-tree.ts`), made from the groups stored before them; kept with every write
+   * after. Rev 2: a write that changes nothing the tree holds leaves it (and the access generation) alone; the tree it
+   * makes is the same.
+   */
+  contextGroupTree: { id: 'store.context-group-tree', rev: 2, kind: 'expand', since: '0.9.0' },
   /** Changes stored before they kept their item's group (`column-fills.ts`), so Activity picks a scope's changes in SQL. */
   changeGroups: { id: 'store.context-change-groups', rev: 1, kind: 'data', since: '0.9.0' },
   /** Votes stored before their items had a row each, so Review and Activity pick a scope's votes in SQL. */

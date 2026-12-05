@@ -453,13 +453,15 @@ describe('asking a person', () => {
   async function withPeople() {
     const BOB = ActorId.parse('act_bob');
     const CAROL = ActorId.parse('act_carol');
+    const DAN = ActorId.parse('act_dan');
     const user = (id: ActorId, name: string) => ({ id, kind: 'user' as const, name, about: '', email: `${name.toLowerCase()}@example.com`, role: 'member' as const, createdAt: 1, disabled: false });
-    const joined = (actor: ActorId, role: 'owner' | 'member' | 'agent') => ({ actor, role, notify: 'all' as const, joinedAt: 1 });
-    const started_ = await started([], { participants: [joined(ALICE, 'owner'), joined(BOB, 'member'), joined(AGENT, 'agent')] });
+    const joined = (actor: ActorId, role: 'owner' | 'member' | 'viewer' | 'agent') => ({ actor, role, notify: 'all' as const, joinedAt: 1 });
+    const started_ = await started([], { participants: [joined(ALICE, 'owner'), joined(BOB, 'member'), joined(DAN, 'viewer'), joined(AGENT, 'agent')] });
     const actors = started_.r.store.table('actors');
     if (await actors.get(ALICE) === undefined) { await actors.insert({ ...user(ALICE, 'Alice'), role: 'admin' }); }
     await actors.insert(user(BOB, 'Bob'));
     await actors.insert(user(CAROL, 'Carol'));
+    await actors.insert(user(DAN, 'Dan'));
     return { ...started_, BOB, CAROL };
   }
 
@@ -484,6 +486,11 @@ describe('asking a person', () => {
     expect(outside).toMatchObject({ status: 'failed', error: { code: NOT_ASKABLE } });
     expect(outside.status === 'failed' && outside.error.message).toContain('Bob (bob@example.com)');
     expect(await call(r, turn, 'ask_user', { question: 'Which branch?', user: AGENT })).toMatchObject({ status: 'failed', error: { code: NOT_ASKABLE } });
+    // someone the chat is shared with only to read is in it, but can't answer there
+    const reader = await call(r, turn, 'ask_user', { question: 'Which branch?', user: 'Dan' });
+    expect(reader).toMatchObject({ status: 'failed', error: { code: NOT_ASKABLE } });
+    expect(reader.status === 'failed' && reader.error.message).toContain('only reads this chat');
+    expect(outside.status === 'failed' && outside.error.message).not.toContain('Dan');
     // naming the run's own person is the same as leaving user out
     const self = call(r, turn, 'ask_user', { question: 'Mine?', user: 'Alice' });
     await until(async () => (await r.store.table('handlerCalls').find({ limit: 1 })).items.length === 1, 'the question to be asked');
