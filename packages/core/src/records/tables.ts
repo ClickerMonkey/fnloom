@@ -5,7 +5,7 @@
  */
 import { z } from 'zod';
 import { Actor, ActorSetting, Approval, AuthSession, Credential, Membership, Policy } from './actors.ts';
-import { ChatMessage, Session } from './chat.ts';
+import { ChatMessage, Session, SessionShare } from './chat.ts';
 import { Compaction } from './compaction.ts';
 import { IndexEntry, Notification, PushSubscription, ResourceRecord, SectionRule } from './content.ts';
 import { DeliveryRecord, HandlerCall, LlmInteraction, Run, StateField, Turn } from './runs.ts';
@@ -174,6 +174,8 @@ export const HUB_TABLES = {
   updateCommands: byField(UpdateCommandRecord, 'id'),
   updateAsks: byField(UpdateAsk, 'id'),
   updateActions: byField(UpdateActionRecord, 'id'),
+  // chats shared with people (`sharing.people`): one row per chat and person, found by person
+  sessionShares: byFields(SessionShare, 'session', 'user'),
 } as const;
 
 /** The table names. */

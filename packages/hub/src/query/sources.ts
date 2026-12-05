@@ -27,6 +27,7 @@ import type { ColumnFilter, Order, ScalarKey, Table, Where } from '../store/inde
 import { allowed, evaluate, numberOf, valuesOf, type Evaluation } from './evaluate.ts';
 import type { FieldAccessors, ListSource, QueryViewer } from './index.ts';
 import type { QueryEnv } from './env.ts';
+import { sharedSessions } from '../chat/sessions.ts';
 
 /** Each list's row: the record its endpoint lists. */
 export interface ListRows {
@@ -296,7 +297,8 @@ export function listSources(
         // an A/B compare's forks and subagents' chats are never listed (`Session.forkOf`, `Session.subagentOf`)
         { owner: viewer.id, forkOf: { exists: false }, subagentOf: { exists: false }, ...column('createdAt', bound(query.filters, 'createdAt')), ...column('updatedAt', bound(query.filters, 'updatedAt')) },
         scanOrder('sessions', query, { createdAt: 'createdAt', updatedAt: 'updatedAt' }, [['updatedAt', 'desc']]), max,
-      ), (rows) => rows.map((s) => SessionSummary.parse(s))),
+        // and the chats shared with them, among their own (the query's filters and order then apply to both)
+      ), async (rows) => [...rows, ...await sharedSessions(store, viewer.id)].map((s) => SessionSummary.parse(s))),
       fields: {
         title: (s) => s.title, agent: (s) => s.agent, status: (s) => s.status, archived: (s) => s.archived, createdAt: (s) => s.createdAt, updatedAt: (s) => s.updatedAt,
       },

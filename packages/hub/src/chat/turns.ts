@@ -24,7 +24,7 @@ import type { People } from './people.ts';
 import { continuableTurn, UNTITLED, type StoreSessionService } from './sessions.ts';
 import type { StoreCompareService } from './compare.ts';
 import type { StreamBuffer, StreamedText } from './streams.ts';
-import { allowsFn, allowsSystem, clip, participantOf, peopleOf, unmark } from './support.ts';
+import { allowsFn, allowsSystem, clip, participantOf, peopleOf, refuseViewer, unansweredMessages, unmark } from './support.ts';
 import { allRows } from '../store/rows.ts';
 import { timeInfo } from '../execution/time.ts';
 
@@ -119,7 +119,9 @@ export class StoreTurnService implements TurnService {
       ...(variants === undefined ? {} : { compared: true as const }),
     };
     const answerers = variants === undefined ? this.#parts.reply.answerers({ session, message: draft, ...(repliedTo === undefined ? {} : { repliedTo }) }) : [];
-    const message: ChatMessage = { ...draft, answerers: [...answerers] };
+    // the messages still unanswered: this one takes over from them, and its answer covers each, by name
+    const covers = answerers.length > 0 ? (await unansweredMessages(this.#deps.store, session.id)).map((earlier) => earlier.id) : [];
+    const message: ChatMessage = { ...draft, answerers: [...answerers], ...(covers.length === 0 ? {} : { covers }) };
     const record = this.#turn({ id: turn, session, message: message.id, user, actor: asker.actor, client: input.client, limits, running: answerers.length > 0 || variants !== undefined });
     await this.#deps.store.tx(async (store) => {
       await store.table('turns').insert(record);
@@ -386,6 +388,7 @@ export class StoreTurnService implements TurnService {
     const session = await this.#parts.sessions.require(id, author);
     if (session.archived) { throw new ChatError('conflict', 'This session is archived.'); }
     if (participantOf(session, author)?.role === 'agent') { throw new ChatError('forbidden', 'Agents answer through their runs.'); }
+    refuseViewer(session, author);
     const asker = await this.#parts.people.asker(session.id, author, client);
     return { session, user: asker.user, asker };
   }
@@ -413,6 +416,7 @@ export class StoreTurnService implements TurnService {
     const session = await this.#parts.sessions.require(turn.session, by);
     if (session.archived) { throw new ChatError('conflict', 'This session is archived.'); }
     if (participantOf(session, by)?.role === 'agent') { throw new ChatError('forbidden', 'Agents answer through their runs.'); }
+    refuseViewer(session, by);
     const root = turn.root === undefined ? undefined : await store.table('runs').get(turn.root);
     if (!continuableTurn(turn, root)) { throw new ChatError('conflict', 'Only a turn whose agent stopped at its step limit or was cancelled can continue.'); }
     if ((await this.#parts.sessions.lastTurn(session.id))?.id !== id) { throw new ChatError('conflict', 'Only the last turn of the session can continue.'); }

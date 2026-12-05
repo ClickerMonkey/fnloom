@@ -23,6 +23,7 @@ import type { CompareService, TurnEnd } from './index.ts';
 import type { People } from './people.ts';
 import type { StoreSessionService } from './sessions.ts';
 import type { StreamBuffer } from './streams.ts';
+import { refuseViewer } from './support.ts';
 import { AGENT_KIND } from '../execution/index.ts';
 import { onlyReads } from '../execution/policies.ts';
 import type { HubStore } from '../store/index.ts';
@@ -171,6 +172,7 @@ export class StoreCompareService implements CompareService {
   async choose(input: { turn: TurnId; variant: VariantIndex; adopt?: boolean | undefined; by: ActorId }): Promise<CompareView> {
     const { store, clock, bus, log } = this.#deps;
     const { turn, compare } = await this.#compared(input.turn, input.by);
+    refuseViewer(await this.#parts.sessions.require(turn.session, input.by), input.by);
     if (compare.chosen !== undefined) { throw new ChatError('conflict', 'A variant was already chosen.'); }
     // an undone compared turn took its message out of the chat: no answer can join it
     if (turn.status === 'undone') { throw new ChatError('conflict', 'This message was undone, so none of its answers can be used.'); }

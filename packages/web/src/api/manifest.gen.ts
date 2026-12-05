@@ -306,6 +306,7 @@ export const manifest = {
         "instructions",
         "citations",
         "compactionSettings",
+        "addressedOnly",
         "session"
       ],
       "f": [],
@@ -318,6 +319,48 @@ export const manifest = {
       "method": "POST",
       "path": "/deleteSession",
       "ws": "deleteSession",
+      "httpOnly": false,
+      "streamIn": null,
+      "itemsIn": false,
+      "streamOut": null,
+      "items": false,
+      "p": [],
+      "q": [],
+      "b": [
+        "session"
+      ],
+      "f": [],
+      "hasBody": true,
+      "hasHeaders": false,
+      "multi": false,
+      "bodyEnc": "json"
+    },
+    "shareSession": {
+      "method": "POST",
+      "path": "/shareSession",
+      "ws": "shareSession",
+      "httpOnly": false,
+      "streamIn": null,
+      "itemsIn": false,
+      "streamOut": null,
+      "items": false,
+      "p": [],
+      "q": [],
+      "b": [
+        "session",
+        "user",
+        "access"
+      ],
+      "f": [],
+      "hasBody": true,
+      "hasHeaders": false,
+      "multi": false,
+      "bodyEnc": "json"
+    },
+    "sessionPeople": {
+      "method": "POST",
+      "path": "/sessionPeople",
+      "ws": "sessionPeople",
       "httpOnly": false,
       "streamIn": null,
       "itemsIn": false,

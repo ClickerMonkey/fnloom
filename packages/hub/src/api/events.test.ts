@@ -40,7 +40,7 @@ async function make() {
 const shapes = (sent: unknown[][]) => sent.map(([name, params, data]) => [name, params, typeof data === 'object' && data !== null && 'type' in data ? data.type : data]);
 
 const summary: SessionSummary = {
-  id: session, title: 'Plans', owner: ann, agent: QualifiedName.parse('hub/chat'), status: 'idle', createdAt: 1, updatedAt: 2, archived: false,
+  id: session, title: 'Plans', owner: ann, agent: QualifiedName.parse('hub/chat'), status: 'idle', createdAt: 1, updatedAt: 2, archived: false, participants: [],
 };
 const approval: Approval = {
   id: ApprovalId.parse('apr_1'), run, fn, approver: { by: 'turn-user' }, status: 'pending', decisions: [], createdAt: 1,

@@ -16,6 +16,7 @@ import type { CompareService, StateService, UndoService } from './index.ts';
 import { isActiveRun, type StoreSessionService } from './sessions.ts';
 import { someRows } from '../store/rows.ts';
 import { subagentTurns } from './subagents.ts';
+import { refuseViewer } from './support.ts';
 
 /** The tag of fns that only read, so a turn that ran them has nothing to undo there. */
 export { READ_TAG };
@@ -77,7 +78,7 @@ export class RunUndoService implements UndoService {
     if (turn.session === undefined) {
       if (turn.actor !== by) { throw new ChatError('not-found', `No turn ${id}.`); }
     } else {
-      await this.#sessions.require(turn.session, by);
+      refuseViewer(await this.#sessions.require(turn.session, by), by);
     }
     if (turn.status === 'running' || turn.status === 'paused') { throw new ChatError('conflict', 'Stop the turn before undoing it.'); }
     if (turn.status === 'undone') { throw new ChatError('conflict', 'This turn was already undone.'); }

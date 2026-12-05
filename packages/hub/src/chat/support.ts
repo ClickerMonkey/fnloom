@@ -1,7 +1,7 @@
 /** Small helpers the chat services share: a monotonic clock, agent actors, session scoping, paging and system calls. */
 import {
   IDS, QualifiedName, splitName, subagentAllows, type SystemName, type ActorId, type AgentActor, type FnRecord, type Json, type ManifestSection, type Participant, type Session, type SessionId,
-  type TurnId,
+  type TurnId, type ChatMessage,
 } from '@fnloom/core';
 import { canonicalJson } from '@fnloom/sdk';
 import { HUB_SYSTEM, systemOf } from '../catalog/availability.ts';
@@ -64,9 +64,45 @@ export function asQualified(name: string): QualifiedName | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
+/** What an agent's earlier answer says when a new message takes over (`execution/agent.ts` writes it). */
+export const INTERRUPTED = 'A new message came in; carrying on there.';
+
+/** How many of a chat's latest messages a new message looks back through for ones still unanswered. */
+export const UNANSWERED_SCAN = 50;
+
+/**
+ * The user messages of a chat still unanswered, oldest first: those after its last answer that settled (done or
+ * failed, never one a newer message took over), that an agent was to answer, and whose turn wasn't undone. A new
+ * message that wakes an agent takes over from them, and its answer covers them (`ChatMessage.covers`, Phil
+ * 2026-12-04: "Keep "newest takes over", but the answer must address every unanswered message, by name").
+ */
+export async function unansweredMessages(store: HubStore, session: Session['id']): Promise<ChatMessage[]> {
+  const recent = await store.table('messages').find({ where: { session }, order: [['createdAt', 'desc']], limit: UNANSWERED_SCAN });
+  const out: ChatMessage[] = [];
+  for (const message of recent.items) {
+    if (message.role === 'assistant') {
+      const text = message.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('');
+      if (message.status === 'streaming' || text === INTERRUPTED) continue;
+      break;
+    }
+    if (message.role !== 'user' || message.answerers.length === 0 || message.compared === true) continue;
+    if ((await store.table('turns').get(message.turn))?.status === 'undone') continue;
+    out.push(message);
+  }
+  return out.reverse();
+}
+
 /** A session's participant entry for an actor. */
 export function participantOf(session: Session, actor: ActorId): Participant | undefined {
   return session.participants.find((p) => p.actor === actor);
+}
+
+/**
+ * Refuse someone a chat is shared with only to read (a `viewer`): sending, stopping, undoing, choosing and acting are
+ * for its owner and the people it is shared with to send (`member`).
+ */
+export function refuseViewer(session: Session, actor: ActorId): void {
+  if (participantOf(session, actor)?.role === 'viewer') { throw new ChatError('forbidden', 'This chat is shared with you to read, not to send in or change.'); }
 }
 
 /** The people (not agents) in a session. */

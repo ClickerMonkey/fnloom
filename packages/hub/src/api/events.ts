@@ -32,6 +32,8 @@ export interface WebAudience {
   everyone(event: UserEvent): void;
   /** The hub's admins (read from the database when the event happens). */
   admins(event: UserEvent): Promise<void>;
+  /** End a person's live events of one session (it is no longer shared with them): their sockets watching it close. */
+  leave(user: ActorId, session: SessionId): void;
 }
 
 /** How one bus event reaches browsers. */
@@ -48,6 +50,12 @@ export const ROUTES: { readonly [E in HubEventName]?: Route<E> } = {
     to.people(participants, { type: 'session', session });
   },
   'session.deleted': ({ session, participants }, to) => { to.people(participants, { type: 'session-deleted', session }); },
+  // a chat shared with someone joins their list; one no longer shared leaves it, and their windows of it stop hearing it
+  'session.shared': ({ session, user, access }, to) => {
+    if (access !== 'none') { to.people([user], { type: 'session', session }); return; }
+    to.people([user], { type: 'session-deleted', session: session.id });
+    to.leave(user, session.id);
+  },
   'session.controls': ({ session, controls }, to) => { to.session(session, { type: 'controls', controls }); },
   'turn.compare': ({ session, turn }, to) => { to.session(session, { type: 'compare', turn }); },
   'compaction': ({ compaction }, to) => { to.session(compaction.session, { type: 'compaction', compaction }); },
@@ -94,20 +102,32 @@ export function crossHubEvents(): HubEventName[] {
   return [...routedEvents(), 'access.ended'];
 }
 
-/** Who a socket listens as: the person and the sign-in its token belongs to. */
+/** Who a socket listens as: the person and the sign-in its token belongs to, and the chat it watches when it does. */
 export interface Listener {
   readonly user: ActorId;
   readonly session: AuthSessionId;
+  /** The chat (a `session` event subscription) this socket was let in to watch. */
+  readonly watches?: SessionId | undefined;
 }
 
 /** Which person and sign-in each listening socket subscribed as. A socket is forgotten when it closes or is ended. */
 export class Listeners {
   readonly #by = new Map<WsConn, Listener>();
+  /** The chats each socket watches. */
+  readonly #watching = new Map<WsConn, Set<SessionId>>();
 
-  /** Remember a socket that passed an event guard. */
+  /** Remember a socket that passed an event guard (and the chat it watches, for a session's events). */
   add(conn: WsConn, who: Listener): void {
-    if (!this.#by.has(conn)) { conn.req.signal.addEventListener('abort', () => { this.#by.delete(conn); }, { once: true }); }
-    this.#by.set(conn, who);
+    if (!this.#by.has(conn)) { conn.req.signal.addEventListener('abort', () => { this.#by.delete(conn); this.#watching.delete(conn); }, { once: true }); }
+    this.#by.set(conn, { user: who.user, session: who.session });
+    if (who.watches !== undefined) { this.#watching.set(conn, new Set([...(this.#watching.get(conn) ?? []), who.watches])); }
+  }
+
+  /** The sockets of a person that watch a chat; each is forgotten as watching it. */
+  watchers(user: ActorId, session: SessionId): WsConn[] {
+    const found = [...this.#watching].filter(([conn, watched]) => watched.has(session) && this.#by.get(conn)?.user === user).map(([conn]) => conn);
+    for (const conn of found) { this.#watching.get(conn)?.delete(session); }
+    return found;
   }
 
   /** The people listening now, each once. */
@@ -118,13 +138,20 @@ export class Listeners {
   /** Forget and return the sockets of one sign-in (`session`) or, without one, all of a person's. */
   take(ended: { readonly user: ActorId; readonly session?: AuthSessionId | undefined }): WsConn[] {
     const gone = [...this.#by].filter(([, who]) => who.user === ended.user && (ended.session === undefined || who.session === ended.session)).map(([conn]) => conn);
-    for (const conn of gone) { this.#by.delete(conn); }
+    for (const conn of gone) { this.#by.delete(conn); this.#watching.delete(conn); }
     return gone;
   }
 }
 
-/** What ends a socket's subscriptions: the web API server's `ws` side. */
-export type WebSockets = Pick<Server<AnySpec>['ws'], 'close'>;
+/**
+ * What ends a socket's subscriptions: the web API server's `ws` side (`close`), and closing the socket itself (`end`,
+ * the browser front's), after which the browser connects again and asks for each subscription anew, so one it may no
+ * longer have (a chat no longer shared with them) is refused.
+ */
+export type WebSockets = Pick<Server<AnySpec>['ws'], 'close'> & { readonly end?: (conn: WsConn, code: number, reason: string) => void };
+
+/** The close code of a socket closed because what it watched is no longer the person's to see; the browser reconnects. */
+export const ACCESS_CHANGED_CLOSE = 4003;
 
 /** How many admins one read takes. */
 const ADMIN_PAGE = 100;
@@ -154,6 +181,7 @@ export interface RelayDeps {
 export class BusEventRelay implements EventRelay {
   readonly #deps: RelayDeps;
   readonly #listeners = new Listeners();
+  #sockets: WebSockets | undefined;
 
   constructor(deps: RelayDeps) {
     this.#deps = deps;
@@ -164,6 +192,7 @@ export class BusEventRelay implements EventRelay {
   }
 
   start(emit: WebEmit, sockets: WebSockets): () => void {
+    this.#sockets = sockets;
     const audience = this.#audience(emit);
     const stops = routedEvents().map((event) => this.#relay(event, audience));
     stops.push(this.#deps.bus.subscribe('access.ended', (ended) => {
@@ -190,6 +219,15 @@ export class BusEventRelay implements EventRelay {
       people,
       everyone: (event) => { people(this.#listeners.people(), event); },
       admins: async (event) => { people(await activeAdmins(this.#deps.store), event); },
+      leave: (user, session) => {
+        const watching = this.#listeners.watchers(user, session);
+        // once what was emitted just before (their `session-deleted`) has gone out on those sockets
+        setImmediate(() => {
+          for (const conn of watching) {
+            if (this.#sockets?.end === undefined) { this.#sockets?.close(conn); } else { this.#sockets.end(conn, ACCESS_CHANGED_CLOSE, 'access changed'); }
+          }
+        });
+      },
     };
   }
 

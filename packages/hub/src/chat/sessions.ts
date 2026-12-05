@@ -1,9 +1,11 @@
 /**
  * Sessions: create, read, list and change them; their messages; what their controls can do given what is running;
  * and presence. A session starts with its owner and its agent as participants. Only participants see a session, and
- * only its owner changes it (anyone in it picks their own notify choice).
+ * only its owner changes it (anyone in it picks their own notify choice). Its owner may share it with other people
+ * (`share`, while the hub shares with named people): a `member` sends in it too, a `viewer` only reads it.
  */
 import {
+  type ChatAccess, type Participant, type SessionShare,
   ACTIVE_RUN_STATUSES, IDS, SessionSummary, isUnsettled, mintId, type ActorId, type ChatMessage, type Page, type Presence, type Priority, type PriorityRule, type QualifiedName,
   type Run, type RunId, type Session, type Turn, type SessionControls, type SessionId, type SessionPatch, type SystemName, type Compact, type SessionListQuery, type MessageListQuery, type SessionControlAction, type Detail,
 } from '@fnloom/core';
@@ -13,7 +15,7 @@ import { ChatError, messageOf } from './errors.ts';
 import type { PresenceTracker, SessionService } from './index.ts';
 import type { People } from './people.ts';
 import type { StreamBuffer } from './streams.ts';
-import { agentActorId, participantOf, peopleOf } from './support.ts';
+import { agentActorId, participantOf, peopleOf, refuseViewer } from './support.ts';
 import { allRows, filteredPage } from '../store/rows.ts';
 import { AGENT_KIND } from '../execution/index.ts';
 import { continuable } from '../execution/agent.ts';
@@ -45,6 +47,16 @@ export function sessionPriorityRule(session: SessionId): PriorityRule['id'] {
 /** The people (not agents) of a session, who hear about it. */
 export function audienceOf(session: Session): ActorId[] {
   return peopleOf(session).map((p) => p.actor);
+}
+
+/** How many chats shared with one person a list reads at most. */
+export const MAX_SHARED_SESSIONS = 500;
+
+/** The chats shared with a person that they are still in (a compare's forks never), at most `max`. */
+export async function sharedSessions(store: ChatDeps['store'], viewer: ActorId, max = MAX_SHARED_SESSIONS): Promise<Session[]> {
+  const shares = await store.table('sessionShares').find({ where: { user: viewer }, limit: max });
+  const rows = await Promise.all(shares.items.map((share) => store.table('sessions').get(share.session)));
+  return rows.filter((row): row is Session => row !== undefined && row.forkOf === undefined && participantOf(row, viewer) !== undefined);
 }
 
 /** Sessions on the store. */
@@ -101,7 +113,38 @@ export class StoreSessionService implements SessionService {
       { where: { owner: viewer, archived: false, forkOf: { exists: false }, subagentOf: { exists: false } }, order: [['updatedAt', 'desc']], limit: query.limit ?? this.#deps.settings.chat.FNLOOM_SESSION_PAGE, cursor: query.cursor },
       () => true,
     );
-    return { items: page.items.map((s) => SessionSummary.parse(s)), ...(page.cursor === undefined ? {} : { cursor: page.cursor }) };
+    // the chats shared with them go on the first page, among their own by time
+    const shared = query.cursor === undefined ? (await sharedSessions(this.#deps.store, viewer)).filter((s) => !s.archived) : [];
+    const items = [...page.items, ...shared].sort((a, b) => b.updatedAt - a.updatedAt);
+    return { items: items.map((s) => SessionSummary.parse(s)), ...(page.cursor === undefined ? {} : { cursor: page.cursor }) };
+  }
+
+  async share(id: SessionId, user: ActorId, access: ChatAccess | 'none', by: ActorId): Promise<Session> {
+    const session = await this.require(id, by);
+    if (session.owner !== by) { throw new ChatError('forbidden', 'Only the owner can share this chat.'); }
+    if (session.forkOf !== undefined) { throw new ChatError('invalid', 'A compared answer is not a chat of its own.'); }
+    if (user === session.owner) { throw new ChatError('invalid', 'This chat is already yours.'); }
+    const was = participantOf(session, user);
+    if (was?.role === 'agent') { throw new ChatError('invalid', 'Agents join a chat as its agent, not by sharing.'); }
+    const person = await this.#deps.store.table('actors').get(user);
+    if (access !== 'none' && (person?.kind !== 'user' || person.disabled)) { throw new ChatError('invalid', 'A chat is shared with a person who can sign in.'); }
+    const { store, clock, bus, log } = this.#deps;
+    const now = clock();
+    const others = session.participants.filter((p) => p.actor !== user);
+    const participants: Participant[] = access === 'none' ? others
+      : [...others, { actor: user, role: access === 'send' ? 'member' : 'viewer', notify: was?.notify ?? 'all', joinedAt: was?.joinedAt ?? now }];
+    const updated = await store.tx(async (tx) => {
+      const row = await tx.table('sessions').update(id, { participants });
+      if (access === 'none') { await tx.table('sessionShares').remove({ session: id, user }); }
+      else { await tx.table('sessionShares').put({ session: id, user, access, by, at: now } satisfies SessionShare); }
+      return row;
+    });
+    this.changed(updated);
+    bus.publish('session.shared', { session: SessionSummary.parse(updated), user, access, by });
+    const named = person?.kind === 'user' ? { name: person.name, email: person.email } : {};
+    bus.publish('permission.changed', { by, change: { kind: 'chat', session: id, owner: session.owner, user, access, title: updated.title, ...named } });
+    log.info('chat.session.shared', { session: id, user, access, by, before: was?.role ?? 'none' });
+    return updated;
   }
 
   async update(
@@ -127,6 +170,8 @@ export class StoreSessionService implements SessionService {
       ...(owned.systems === undefined ? {} : { systems: owned.systems }),
       ...(owned.agent === undefined ? {} : { agent: owned.agent }),
       ...(owned.archived === undefined ? {} : { archived: owned.archived }),
+      // "Only answer when someone addresses it" (`chat/reply.ts`)
+      ...(owned.addressedOnly === undefined ? {} : { addressedOnly: owned.addressedOnly }),
       ...(model === undefined || model === null ? {} : { model }),
       ...(mode === undefined || mode === null ? {} : { mode }),
       ...(contextor === undefined || contextor === null ? {} : { contextor }),
@@ -168,6 +213,8 @@ export class StoreSessionService implements SessionService {
         }
         await tx.table('sessions').remove(gone);
       }
+      // the people it was shared with stop finding it
+      for (const person of audienceOf(session)) { await tx.table('sessionShares').remove({ session: id, user: person }); }
       await tx.table('priorityRules').remove(sessionPriorityRule(id));
       return count;
     });
@@ -199,7 +246,7 @@ export class StoreSessionService implements SessionService {
   }
 
   async control(session: SessionId, action: SessionControlAction, by: ActorId, runs?: readonly RunId[]): Promise<SessionControls> {
-    await this.require(session, by);
+    refuseViewer(await this.require(session, by), by);
     const chosen = runs === undefined ? undefined : new Set(runs);
     const all = await this.#active(session);
     const active = all.filter((run) => chosen === undefined || chosen.has(run.id));

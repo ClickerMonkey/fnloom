@@ -7140,19 +7140,7 @@ This is the hub contract as the SDK declares it now:
 - `hub/sessions_list`: The person's chats (sessions), most recent first, each with its id, title and when it was last used. Tags: `read`.
 
   ```text
-  (obj{ cursor?, limit?, query? … }) => obj{
-    items: list<obj{
-      /* session id */ id: text,
-      title: text,
-      /* actor id */ owner: text,
-      agent: text,
-      status: enum<text>{idle, running, paused},
-      createdAt: num{whole=true},
-      updatedAt: num{whole=true},
-      archived: bool
-    }>,
-    cursor?: text
-  }
+  (obj{ cursor?, limit?, query? … }) => obj{ items, cursor? … }
   ```
 - `hub/session_messages`: A session's messages, newest first, paged backwards. Tags: `read`.
 
@@ -7285,12 +7273,12 @@ This is the hub contract as the SDK declares it now:
     agent?: text,
     systems?: or<list<text>, literal<text>{value="all"}>,
     title?: text
-  }) => obj{ id, title, owner, agent, model?, mode?, contextor?, fnMode?, systems, instructions?, citations?, selection?, participants, forkOf?, fork?, subagentOf?, subagent?, tools, context, loadDetails?, suggested?, announcedSystems?, citationsTold?, fixed?, status, transcript, compacted?, compactionSettings?, createdAt, updatedAt, archived … }
+  }) => obj{ id, title, owner, agent, model?, mode?, contextor?, fnMode?, systems, instructions?, citations?, selection?, participants, forkOf?, fork?, subagentOf?, subagent?, tools, context, loadDetails?, suggested?, announcedSystems?, citationsTold?, fixed?, status, transcript, compacted?, compactionSettings?, addressedOnly?, createdAt, updatedAt, archived … }
   ```
 - `hub/session_update`: Change a session: its title, systems, agent, priority, model, chat mode or contextor, or archive it.
 
   ```text
-  (obj{ title?, systems?, agent?, archived?, priority?, notify?, model?, mode?, contextor?, fnMode?, instructions?, citations?, compactionSettings?, session … }) => obj{ id, title, owner, agent, model?, mode?, contextor?, fnMode?, systems, instructions?, citations?, selection?, participants, forkOf?, fork?, subagentOf?, subagent?, tools, context, loadDetails?, suggested?, announcedSystems?, citationsTold?, fixed?, status, transcript, compacted?, compactionSettings?, createdAt, updatedAt, archived … }
+  (obj{ title?, systems?, agent?, archived?, priority?, notify?, model?, mode?, contextor?, fnMode?, instructions?, citations?, compactionSettings?, addressedOnly?, session … }) => obj{ id, title, owner, agent, model?, mode?, contextor?, fnMode?, systems, instructions?, citations?, selection?, participants, forkOf?, fork?, subagentOf?, subagent?, tools, context, loadDetails?, suggested?, announcedSystems?, citationsTold?, fixed?, status, transcript, compacted?, compactionSettings?, addressedOnly?, createdAt, updatedAt, archived … }
   ```
 - `hub/session_delete`: Delete a session and its messages.
 

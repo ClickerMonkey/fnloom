@@ -4,7 +4,7 @@
  * embedding index suggested for a message.
  * Pure, so they are tested alone.
  */
-import { SKIP_REASON_LABELS, type ActorId, type ChatCapabilities, type ChatMessage, type LimitScope, type ModelChoice, type QualifiedName, type ResolvedLimits, type Session, type SkipReason, type SuggestionDecider } from '@fnloom/core';
+import { addressesAgent, SKIP_REASON_LABELS, type ActorId, type ChatCapabilities, type ChatMessage, type LimitScope, type ModelChoice, type QualifiedName, type ResolvedLimits, type Session, type SkipReason, type SuggestionDecider } from '@fnloom/core';
 import type { Tone } from '../../ui/index.ts';
 import { formatCost } from './format.ts';
 import { agentName, fnLabel, humanize, localName, systemOf } from './labels.ts';
@@ -18,17 +18,29 @@ export interface Answerers {
 }
 
 /**
- * The reply rule: with one person in the session, the session's agent answers every message. With more, an agent
- * answers a reply to one of its own messages, and every agent answers a reply-all.
+ * The reply rule (the hub's `chat/reply.ts`): the session's agent answers every person's message, with one person in
+ * the chat or several. A reply to an agent's message is answered by that agent, every agent answers a reply-all, and
+ * a reply to another person's message is between people: no agent answers it (unless it is a reply-all). With the
+ * chat's "Only answer when someone addresses it" on, the agent answers only a message that addresses it: a reply to
+ * its message, Reply all, or `@agent` (or `@` and its name) in the words being written (`text`).
  */
-export function whoAnswers(session: Pick<Session, 'agent' | 'participants'>, replyTo: Pick<ChatMessage, 'author'> | undefined, replyAll: boolean): Answerers {
+export function whoAnswers(
+  session: Pick<Session, 'agent' | 'participants'> & Partial<Pick<Session, 'addressedOnly'>>, replyTo: Pick<ChatMessage, 'author'> & Partial<Pick<ChatMessage, 'role'>> | undefined,
+  replyAll: boolean, me?: string, text = '',
+): Answerers {
   const people = session.participants.filter((p) => p.role !== 'agent');
   const agents = session.participants.filter((p) => p.role === 'agent').map((p) => p.actor);
   const name = agentName(session.agent);
-  if (people.length <= 1) { return { agents: agents.slice(0, 1), text: `${name} will answer`, usual: true }; }
+  const quiet = session.addressedOnly === true;
+  if (!quiet && people.length <= 1) { return { agents: agents.slice(0, 1), text: `${name} will answer`, usual: true }; }
   if (replyAll) { return { agents, text: agents.length === 1 ? `${name} will answer` : `${agents.length} agents will answer`, usual: false }; }
   if (replyTo !== undefined && agents.includes(replyTo.author)) { return { agents: [replyTo.author], text: 'The agent you reply to will answer', usual: false }; }
-  return { agents: [], text: 'No agent will answer; reply to one or use Reply all', usual: false };
+  if (quiet) {
+    return addressesAgent(text, session.agent) ? { agents: agents.slice(0, 1), text: `${name} will answer: you addressed it with @`, usual: false }
+      : { agents: [], text: 'No agent will answer: it answers only when addressed (reply to its message, Reply all, or write @agent)', usual: false };
+  }
+  if (replyTo !== undefined && replyTo.role !== 'assistant' && replyTo.author !== me) { return { agents: [], text: 'No agent will answer a reply to a person; use Reply all to ask them too', usual: false }; }
+  return { agents: agents.slice(0, 1), text: `${name} will answer`, usual: true };
 }
 
 /** A budget's scope for people: "Session", "Your budget", "Group", "Hub". */

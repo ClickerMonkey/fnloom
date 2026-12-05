@@ -9,7 +9,7 @@
  * manifest entries (`Catalog.entries`).
  */
 import type {
-  ActorId, AnnouncedSystems, Approver, Asker, ChatMessage, ClientInfo, DeliveryId, DeliveryRecord, HookBlock, InstanceName, Json, MentionHover, MentionOption,
+  ActorId, AnnouncedSystems, ChatAccess, Approver, Asker, ChatMessage, ClientInfo, DeliveryId, DeliveryRecord, HookBlock, InstanceName, Json, MentionHover, MentionOption,
   MessageId, MessagePart, Notification, NotificationId, NotificationReason, OutgoingPart, Page, Presence, QualifiedName, RunId,
   Session, SessionControls, SessionId, Suggestion, SuggestDecision, SuggestDecisionView, SuggestionRecord, SessionPatch, SessionSummary, StateFieldValue, StateOwner, SystemName, TurnId, TurnStatus, UndoReport, UserInfo,
   Compact, DecideAnswer, DecideRequest, SessionListQuery, MessageListQuery, NotificationListQuery, SessionControlAction, CompareVariantInput, CompareView, KeptVariant, Turn, VariantIndex, Detail,
@@ -31,6 +31,12 @@ export interface SessionService {
    * state, deliveries and its own priority rule go with it. Runs, turns and the ledger stay, for the admin's history.
    */
   delete(session: SessionId, by: ActorId): Promise<boolean>;
+  /**
+   * Share a session with a person (its owner only): `send` makes them a `member` who sends in it, `view` a `viewer`
+   * who only reads it, `none` takes them out. Whether the hub may share with people at all is the caller's check
+   * (`sharing.people`). Tells them (`session.shared`) and the audit log (`permission.changed`).
+   */
+  share(session: SessionId, user: ActorId, access: ChatAccess | 'none', by: ActorId): Promise<Session>;
   /** Messages, newest first. A message still streaming carries the text streamed so far. */
   messages(session: SessionId, viewer: ActorId, query: Compact<Omit<MessageListQuery, 'session'>>): Promise<Page<ChatMessage>>;
   controls(session: SessionId): Promise<SessionControls>;

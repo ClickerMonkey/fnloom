@@ -61,7 +61,10 @@ export function session(overrides: Loose<Session> = {}): Session {
 /** A session's summary. */
 export function summary(overrides: Loose<SessionSummary> = {}): SessionSummary {
   const n = next();
-  return SessionSummary.parse({ id: `ses_${n}`, title: `Chat ${n}`, owner: ME, agent: 'hub/chat', status: 'idle', createdAt: T0 - n * 60_000 - 1_000, updatedAt: T0 - n * 60_000, archived: false, ...overrides });
+  return SessionSummary.parse({
+    id: `ses_${n}`, title: `Chat ${n}`, owner: ME, agent: 'hub/chat', status: 'idle', createdAt: T0 - n * 60_000 - 1_000, updatedAt: T0 - n * 60_000, archived: false,
+    participants: [{ actor: ME, role: 'owner', notify: 'all', joinedAt: T0 }, { actor: AGENT, role: 'agent', notify: 'none', joinedAt: T0 }], ...overrides,
+  });
 }
 
 /** A message. */
@@ -226,6 +229,8 @@ export function fakeChatApi() {
     act: fakeCaller<'act'>(() => Promise.resolve(({ delivery: DeliveryId.parse('dlv_act') }))),
     submit: fakeCaller<'submit'>(() => Promise.resolve(({ delivery: DeliveryId.parse('dlv_form') }))),
     deleteSession: fakeCaller<'deleteSession'>(() => Promise.resolve({ deleted: true })),
+    shareSession: fakeCaller<'shareSession'>(() => Promise.reject(new Error('no sharing here'))),
+    sessionPeople: fakeCaller<'sessionPeople'>(() => Promise.resolve([])),
     state: fakeCaller<'state'>(() => Promise.resolve({ system: SystemName.parse('fs'), fields: [] })),
     previewSelection: fakeCaller<'previewSelection'>(() => Promise.resolve(selectionReport())),
     compactions: fakeCaller<'compactions'>(() => Promise.resolve(compactionsView())),

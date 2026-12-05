@@ -54,6 +54,8 @@ export class SessionListStore {
   readonly loaded = ref(false);
   readonly problem = ref('');
   readonly creating = ref(false);
+  /** The last chat the hub said is gone for the person: deleted, or no longer shared with them. */
+  readonly gone = shallowRef<SessionId | undefined>(undefined);
   /** The hub stopped at its scan bound for this search: more chats may match. */
   readonly partial = ref(false);
   readonly #hasMore = ref(false);
@@ -232,7 +234,11 @@ export class SessionListStore {
   }
 
   #onEvent(event: UserEvent): void {
-    if (event.type === 'session-deleted') { this.items.value = this.items.value.filter((s) => s.id !== event.session); return; }
+    if (event.type === 'session-deleted') {
+      this.items.value = this.items.value.filter((s) => s.id !== event.session);
+      this.gone.value = event.session;
+      return;
+    }
     if (event.type !== 'session') { return; }
     const known = this.items.value.some((s) => s.id === event.session.id);
     if (known || this.loaded.value) { this.#upsert(event.session); }

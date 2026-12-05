@@ -1,6 +1,6 @@
-import { IDS, InstanceName, SystemName, type OutgoingPart, type Participant } from '@fnloom/core';
+import { IDS, InstanceName, SystemName, type ChatMessage, type OutgoingPart, type Participant } from '@fnloom/core';
 import { describe, expect, it } from 'vitest';
-import { agentActorId } from './support.ts';
+import { agentActorId, INTERRUPTED } from './support.ts';
 import { CLIENT, LIMITS, chatWorld, gin, makeRun, settle } from './testing.ts';
 import { plainText } from './turns.ts';
 
@@ -140,18 +140,20 @@ describe('sending a message', () => {
     expect(w.agents.started).toHaveLength(1);
   });
 
-  it('wakes no agent when several people talk among themselves, and tells the person replied to', async () => {
+  it('with several people, the agent answers each person, but a reply to another person wakes none, and tells them', async () => {
     const w = await chatWorld();
     const bo = await addPerson(w, 'Bo');
     const first = await w.chat.turns.send({ session: w.session.id, author: bo.id, client: CLIENT, parts: [{ type: 'text', text: 'Lunch?' }] });
-    expect(first.message.answerers).toEqual([]);
-    const quiet = await w.store.table('turns').get(first.turn);
-    expect(quiet?.status).toBe('done');
-    expect(quiet?.endedAt).toBeTypeOf('number');
+    expect(first.message.answerers).toEqual([agentActorId('hub/chat')]);
+    expect(w.agents.started).toHaveLength(1);
     w.push.subscribed.add(bo.id);
     const reply = await w.chat.turns.send({ session: w.session.id, author: w.admin.id, client: CLIENT, replyTo: first.message.id, parts: [{ type: 'text', text: 'Sure, at noon.' }] });
     expect(reply.message.replyTo).toBe(first.message.id);
-    expect(w.agents.started).toHaveLength(0);
+    expect(reply.message.answerers).toEqual([]);
+    const quiet = await w.store.table('turns').get(reply.turn);
+    expect(quiet?.status).toBe('done');
+    expect(quiet?.endedAt).toBeTypeOf('number');
+    expect(w.agents.started).toHaveLength(1);
     const inbox = await w.chat.notifications.list(bo.id, {});
     expect(inbox.items).toEqual([expect.objectContaining({ reason: 'replied', body: 'Sure, at noon.', link: { session: w.session.id }, pushed: true })]);
     expect(w.push.sent.map((p) => p.user)).toEqual([w.admin.id, bo.id]);
@@ -526,5 +528,32 @@ describe('continuing a turn', () => {
     await expect(w.chat.turns.continueTurn(w.turn, w.admin.id)).rejects.toMatchObject({ code: 'conflict', message: 'The run is no longer stopped.' });
     expect(await w.store.table('turns').get(w.turn)).toEqual(before);
     expect((await w.store.table('sessions').get(w.session.id))?.status).toBe('idle');
+  });
+});
+
+describe('a message that takes over', () => {
+  /** An agent's settled answer to `from`. */
+  const answer = (from: ChatMessage, id: string, text: string): ChatMessage => {
+    const { covers: _covers, ...rest } = from;
+    return { ...rest, id: IDS.message.parse(id), role: 'assistant', author: chatAgent, parts: [{ type: 'text', text }], answerers: [], createdAt: from.createdAt + 1 };
+  };
+
+  it('covers every earlier message still unanswered, oldest first, until an answer that settled', async () => {
+    const w = await chatWorld();
+    const bo = await addPerson(w, 'Bo');
+    const say = (author: typeof bo.id, text: string) => w.chat.turns.send({ session: w.session.id, author, client: CLIENT, parts: [{ type: 'text', text }] });
+    const one = await say(w.admin.id, 'one');
+    expect(one.message.covers).toBeUndefined();
+    const two = await say(bo.id, 'two');
+    expect(two.message.covers).toEqual([one.message.id]);
+    const three = await say(w.admin.id, 'three');
+    expect(three.message.covers).toEqual([one.message.id, two.message.id]);
+    // an answer that settled ends what is unanswered; one a newer message took over doesn't
+    await w.store.table('messages').insert(answer(three.message, 'msg_answer', 'Answered all three.'));
+    const four = await say(bo.id, 'four');
+    expect(four.message.covers).toBeUndefined();
+    await w.store.table('messages').insert(answer(four.message, 'msg_took', INTERRUPTED));
+    const five = await say(w.admin.id, 'five');
+    expect(five.message.covers).toEqual([four.message.id]);
   });
 });

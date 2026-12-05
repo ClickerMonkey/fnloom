@@ -10,7 +10,7 @@ import {
   compositeKey, isSettled, type ActorId, type Approval, type ApprovalId, type ChatMessage, type Compaction, type CompactionCheck, type CompactionSettings, type CompactionsView, type ModelChoice, type Citation, type StreamedCite, type ClientInfo, type DeliveryId, type DeliveryView, type HandlerCall,
   type HandlerCallId, type InstanceName, type Json, type MessageId, type NotifyChoice, type OutgoingPart, type Presence, type QualifiedName, type Remember,
   type ResolvedLimits, type RunId, type Session, type SessionControls, type SessionEvent, type SessionId, type SessionSummary, type StateFieldValue,
-  type SystemName, type TurnId, type UndoReport,
+  type SystemName, type TurnId, type UndoReport, type ChatAccess, type SessionPerson,
 } from '@fnloom/core';
 import { computed, ref, shallowRef } from 'vue';
 import { problemText } from '../../state/problems.ts';
@@ -33,7 +33,9 @@ export type ControlAction = BodyOf<'control'>['action'];
 /** The callers a thread uses. */
 export type ThreadApi = Pick<ChatApi,
   'session' | 'messages' | 'send' | 'invoke' | 'control' | 'controls' | 'background' | 'undoTurn' | 'continueTurn' | 'run' | 'approve' | 'answer' | 'updateSession' | 'limits' | 'presence' | 'act' | 'submit' | 'waiting' | 'state'
-  | 'setBudget' | 'compactions' | 'compact' | 'compactionCheck' | 'undoCompaction'>;
+  | 'setBudget' | 'compactions' | 'compact' | 'compactionCheck' | 'undoCompaction'>
+  // a chat shared with people: who is in it by name, and its owner sharing it
+  & Partial<Pick<ChatApi, 'sessionPeople' | 'shareSession'>>;
 
 /** A used-up budget a run here waits on until someone raises it: the budget, the run, and which budget and how much in words. */
 export type BudgetAsk = Omit<Extract<SessionEvent, { type: 'budget' }>, 'type'>;
@@ -247,6 +249,14 @@ export class ThreadStore {
   });
   /** Others typing now. */
   readonly typing = computed(() => this.presence.value.filter((p) => p.typing && p.user !== this.#deps.me()));
+  /** Who is in the chat by name (its owner, the people it is shared with, its agents), once read. */
+  readonly people = shallowRef<readonly SessionPerson[]>([]);
+  /** The person's own part in the chat: `owner`, `member` (shared with them to send), `viewer` (to read). */
+  readonly role = computed(() => this.session.value?.participants.find((p) => p.actor === this.#deps.me())?.role);
+  /** Whether the person may send here: everyone but someone it is shared with only to read. */
+  readonly maySend = computed(() => this.role.value !== 'viewer');
+  /** Whether other people are in the chat (it is shared). */
+  readonly shared = computed(() => (this.session.value?.participants.filter((p) => p.role !== 'agent').length ?? 0) > 1);
   /** The person's own notification choice for this session. */
   readonly notify = computed<NotifyChoice>(() => this.session.value?.participants.find((p) => p.actor === this.#deps.me())?.notify ?? 'all');
   /** The turns undone so far. */
@@ -278,6 +288,7 @@ export class ThreadStore {
       void this.loadWaiting();
       void this.loadControls();
       void this.loadCompactions();
+      void this.loadPeople();
       void this.#fetchRuns(merged.flatMap((m) => m.runs).slice(-this.#settings.runsOnOpen));
     } catch (error) {
       // a chat already on screen stays there when catching up fails; only a chat that never loaded shows the error
@@ -423,6 +434,35 @@ export class ThreadStore {
   }
 
   /** Read the budgets the next turn would get. */
+  /** Read who is in the chat by name; a failed read keeps what was shown. */
+  async loadPeople(): Promise<void> {
+    const api = this.#deps.api.sessionPeople;
+    if (api === undefined) { return; }
+    try {
+      this.people.value = await api.call({ session: this.id });
+    } catch {
+      // names fall back to "Someone" until the next read
+    }
+  }
+
+  /**
+   * Share the chat with a person (its owner): to read it (`view`), to send in it too (`send`), or no more (`none`).
+   * Answers the hub's reason when it refuses.
+   */
+  async share(user: ActorId, access: ChatAccess | 'none'): Promise<{ readonly ok: true } | { readonly ok: false; readonly problem: string }> {
+    const api = this.#deps.api.shareSession;
+    if (api === undefined) { return { ok: false, problem: 'Sharing chats is not available here.' }; }
+    try {
+      const session = await api.call({ session: this.id, user, access });
+      this.session.value = session;
+      this.#deps.changed(summaryOf(session));
+      void this.loadPeople();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, problem: problemText(error, "Couldn't change who this chat is shared with.") };
+    }
+  }
+
   async loadLimits(): Promise<void> {
     try {
       this.limits.value = await this.#deps.api.limits.call({ session: this.id });
@@ -952,6 +992,8 @@ export class ThreadStore {
       case 'session': {
         const current = this.session.value;
         if (current !== undefined) { this.session.value = { ...current, ...event.session }; }
+        // someone joined or left, or what they may do changed: read the names again
+        if (current !== undefined && peopleKey(current.participants) !== peopleKey(event.session.participants)) { void this.loadPeople(); }
         if (event.session.status === 'idle') {
           this.awaiting.value = undefined;
           this.stopping.value = false;
@@ -1026,4 +1068,9 @@ export class ThreadStore {
       this.presence.value = this.presence.value.map((p) => (p.user === presence.user ? { ...p, typing: false } : p));
     }, this.#settings.typingFor));
   }
+}
+
+/** Who is in a chat and as what, as one string to compare. */
+function peopleKey(participants: Session['participants']): string {
+  return participants.map((p) => `${p.actor}:${p.role}`).sort().join(',');
 }

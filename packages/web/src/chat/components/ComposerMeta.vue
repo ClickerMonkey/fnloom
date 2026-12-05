@@ -2,7 +2,8 @@
 /**
  * The quiet row under the composer: the agent answering (a menu switches it), how far it may go with fns (a menu of
  * the chat's fn modes: none, read, write, delete, auto), the model it answers with (opening the model picker to change it), how many systems the chat uses (and how many are offline), background work, Compare (an A/B compare of the draft), and the
- * cost and budget meter. On a phone it keeps to one line, dropping words before numbers.
+ * cost and budget meter. On a phone it keeps to one line, dropping words before numbers. Someone a chat is shared with
+ * (`owner` false) sees only what they may use: not the agent, fn mode, model or systems, which are its owner's.
  */
 import type { ChatFnMode, QualifiedName } from '@fnloom/core';
 import { computed } from 'vue';
@@ -24,7 +25,9 @@ const props = withDefaults(defineProps<{
   spent: number;
   meter?: Meter | undefined;
   compact: boolean;
-}>(), { agents: () => [], model: '', meter: undefined });
+  /** The person owns the chat, so its settings are theirs to change. */
+  owner?: boolean;
+}>(), { agents: () => [], model: '', meter: undefined, owner: true });
 
 const emit = defineEmits<{ settings: []; model: []; background: []; agent: [fn: QualifiedName]; fnMode: [mode: ChatFnMode]; compare: [] }>();
 
@@ -52,35 +55,37 @@ function chooseAgent(value: QualifiedName | 'settings'): void {
 
 <template>
   <div class="meta" :class="{ compact }" data-testid="composer-meta">
-    <UiMenu :items="agentItems" label="Who answers" side="top" align="start" @select="chooseAgent">
-      <template #trigger="{ toggle, attrs }">
-        <button type="button" class="item agent" :title="`${agent} answers here`" v-bind="attrs" data-testid="agent-picker" @click="toggle">
-          <UiIcon name="sparkles" :size="14" />
-          <span class="text">{{ agent }}</span>
-          <UiIcon name="chevron-down" :size="12" />
-        </button>
-      </template>
-    </UiMenu>
-    <UiMenu :items="modeItems" label="What the agent may do" side="top" align="start" @select="chooseMode">
-      <template #trigger="{ toggle, attrs }">
-        <button
-          type="button" class="item mode" :class="{ warn: fnMode === 'delete' }" :title="FN_MODE_WORDS[fnMode].about" v-bind="attrs" data-testid="fn-mode-picker"
-          :data-mode="fnMode" @click="toggle"
-        >
-          <UiIcon name="shield" :size="14" />
-          <span class="text">{{ FN_MODE_WORDS[fnMode].label }}</span>
-          <UiIcon name="chevron-down" :size="12" />
-        </button>
-      </template>
-    </UiMenu>
-    <button v-if="model !== '' && !compact" type="button" class="item model" :title="`Answers with ${model}`" data-testid="model-chip" @click="emit('model')">
-      <UiIcon name="cpu" :size="14" />
-      <span class="text">{{ model }}</span>
-    </button>
-    <button type="button" class="item" :class="{ warn: systems.offline > 0 }" :title="`${systems.total} systems, ${systems.offline} offline`" @click="emit('settings')">
-      <UiIcon name="server" :size="14" />
-      <span class="text">{{ systems.total }}<span v-if="!compact"> system{{ systems.total === 1 ? '' : 's' }}</span><span v-if="systems.offline > 0"> · {{ systems.offline }} offline</span></span>
-    </button>
+    <template v-if="owner">
+      <UiMenu :items="agentItems" label="Who answers" side="top" align="start" @select="chooseAgent">
+        <template #trigger="{ toggle, attrs }">
+          <button type="button" class="item agent" :title="`${agent} answers here`" v-bind="attrs" data-testid="agent-picker" @click="toggle">
+            <UiIcon name="sparkles" :size="14" />
+            <span class="text">{{ agent }}</span>
+            <UiIcon name="chevron-down" :size="12" />
+          </button>
+        </template>
+      </UiMenu>
+      <UiMenu :items="modeItems" label="What the agent may do" side="top" align="start" @select="chooseMode">
+        <template #trigger="{ toggle, attrs }">
+          <button
+            type="button" class="item mode" :class="{ warn: fnMode === 'delete' }" :title="FN_MODE_WORDS[fnMode].about" v-bind="attrs" data-testid="fn-mode-picker"
+            :data-mode="fnMode" @click="toggle"
+          >
+            <UiIcon name="shield" :size="14" />
+            <span class="text">{{ FN_MODE_WORDS[fnMode].label }}</span>
+            <UiIcon name="chevron-down" :size="12" />
+          </button>
+        </template>
+      </UiMenu>
+      <button v-if="model !== '' && !compact" type="button" class="item model" :title="`Answers with ${model}`" data-testid="model-chip" @click="emit('model')">
+        <UiIcon name="cpu" :size="14" />
+        <span class="text">{{ model }}</span>
+      </button>
+      <button type="button" class="item" :class="{ warn: systems.offline > 0 }" :title="`${systems.total} systems, ${systems.offline} offline`" @click="emit('settings')">
+        <UiIcon name="server" :size="14" />
+        <span class="text">{{ systems.total }}<span v-if="!compact"> system{{ systems.total === 1 ? '' : 's' }}</span><span v-if="systems.offline > 0"> · {{ systems.offline }} offline</span></span>
+      </button>
+    </template>
     <button v-if="background > 0" type="button" class="item" data-testid="background-count" @click="emit('background')">
       <UiIcon name="clock" :size="14" />
       <span class="text">{{ background }}<span v-if="!compact"> in background</span></span>

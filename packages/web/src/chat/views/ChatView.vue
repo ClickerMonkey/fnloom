@@ -42,7 +42,7 @@ import ModelPicker from '../components/ModelPicker.vue';
 import SessionPeople from '../components/SessionPeople.vue';
 import { modelChoiceOf, modelLabel, modelPick, type ModelPick } from '../logic/session.ts';
 import { switchText } from '../logic/compaction.ts';
-import type { CompactionCheck, CompactionSettings, ModelChoice } from '@fnloom/core';
+import type { ActorId, ChatAccess, CompactionCheck, CompactionSettings, ModelChoice } from '@fnloom/core';
 import CompareResults from '../components/CompareResults.vue';
 import type { CompareStore } from '../state/compare.ts';
 import { variantLetter, type VariantParam } from '../logic/compare.ts';
@@ -153,6 +153,14 @@ const listOn = {
   open, create, search, archived: showArchived, rename, archive, remove: askRemove, more: () => { void sessions.loadMore(); }, retry: () => { void sessions.load(); },
 };
 
+// the open chat went away for this person (its owner deleted it, or stopped sharing it with them): leave it, saying so
+watch(sessions.gone, (id) => {
+  if (id === undefined || id !== url.session.value) { return; }
+  const theirs = record.value !== undefined && record.value.owner !== auth.user.value?.id;
+  url.go(undefined);
+  if (theirs) { toasts.ok('This chat was deleted, or is no longer shared with you'); }
+});
+
 function step(by: number): void {
   const items = sessions.items.value;
   const at = items.findIndex((s) => s.id === url.session.value);
@@ -228,7 +236,32 @@ watch(url.details, async (turn) => {
 watch(() => thread.value?.runs.value, () => { if (url.treeTurn.value !== undefined) { chat.inspector.refreshTree(); } });
 
 const liveStatus = (run: Parameters<typeof chat.inspector.openRun>[0]) => thread.value?.runs.value.get(run)?.status;
-const nameOf = (p: { actor: string; role: string }): string => (p.actor === auth.user.value?.id ? (auth.user.value.name) : p.role === 'agent' ? (record.value === undefined ? 'Agent' : agentName(record.value.agent)) : 'Someone');
+const nameOf = (p: { actor: string; role: string }): string => (p.actor === auth.user.value?.id ? (auth.user.value.name)
+  : p.role === 'agent' ? (record.value === undefined ? 'Agent' : agentName(record.value.agent))
+    : (thread.value?.people.value.find((one) => one.actor === p.actor)?.name ?? 'Someone'));
+/** The open chat is the person's own, so they may share it. */
+const owned = computed(() => record.value !== undefined && record.value.owner === auth.user.value?.id);
+
+/** Turn the open chat's "Only answer when someone addresses it" on or off (its owner, from the People panel). */
+async function setAddressedOnly(on: boolean): Promise<boolean> {
+  const current = thread.value;
+  if (current === undefined) { return false; }
+  const done = await current.update({ addressedOnly: on });
+  if (!done) { toasts.error("Couldn't change when the agent answers", current.problem.value); return false; }
+  toasts.ok(on ? 'The agent answers only when someone addresses it' : 'The agent answers every message');
+  return true;
+}
+
+/** Share the open chat with a person, change what they may do, or take them out (its people panel). */
+async function share(user: ActorId, access: ChatAccess | 'none'): Promise<boolean> {
+  const current = thread.value;
+  if (current === undefined) { return false; }
+  const name = current.people.value.find((one) => one.actor === user)?.name;
+  const outcome = await current.share(user, access);
+  if (!outcome.ok) { toasts.error("Couldn't change who this chat is shared with", outcome.problem); return false; }
+  toasts.ok(access === 'none' ? `No longer shared${name === undefined ? '' : ` with ${name}`}` : access === 'send' ? 'Shared: they can send here' : 'Shared: they can read this chat');
+  return true;
+}
 
 /** A model switch that compacts the chat first, waiting for the person to confirm: the model, and what the check said. */
 const switching = shallowRef<{ readonly model: ModelChoice; readonly check: CompactionCheck; readonly text: string } | undefined>(undefined);
@@ -398,7 +431,11 @@ onBeforeUnmount(() => {
           @notice="(text, tone) => (tone === 'ok' ? toasts.ok(text) : toasts.error(text))"
           @context="contextMade"
         />
-        <SessionPeople v-else-if="url.top.value === 'panel' && url.panel.value === 'people' && record" :participants="record.participants" :name-of="nameOf" />
+        <SessionPeople
+          v-else-if="url.top.value === 'panel' && url.panel.value === 'people' && record" :participants="record.participants" :name-of="nameOf"
+          :people="thread?.people.value ?? []" :owner="owned" :share="share"
+          :addressed-only="record.addressedOnly === true" :set-addressed-only="setAddressedOnly"
+        />
         <ModelPicker
           v-else-if="url.top.value === 'panel' && url.panel.value === 'model' && record && thread" :models="chat.capabilities.value.value?.models ?? []"
           :current="modelPick(record.model)" @pick="pickModel"

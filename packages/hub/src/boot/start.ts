@@ -366,7 +366,7 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
         name: COMPONENTS.plugins, deps: [COMPONENTS.store],
         up: async () => {
           const views = (): ReturnType<typeof extensionViews> => extensionViews(extensions.loaded, capabilities);
-          for (const plugin of webPlugins(hub, { secret: keys.jwtSecret, sockets: web.ws, extensions: views, keySignIns: new KeySignIns(added.keySignIns, has), updates: () => updates })) { await webHost.install(plugin); }
+          for (const plugin of webPlugins(hub, { secret: keys.jwtSecret, sockets: { close: (conn) => { web.ws.close(conn); }, end: (conn, code, reason) => { front.closeBrowser(conn, code, reason); } }, extensions: views, keySignIns: new KeySignIns(added.keySignIns, has), updates: () => updates })) { await webHost.install(plugin); }
           // extensions' web API slices, merged into the same spec (and its docs)
           for (const plugin of added.apiSlices) { await webHost.install(plugin); }
           for (const plugin of built.flatMap((m) => m.linkPlugins ?? [])) { await linkHost.install(plugin); }

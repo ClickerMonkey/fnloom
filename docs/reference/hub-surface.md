@@ -261,7 +261,7 @@ Chat agents and subagents, sessions and their messages, searching and reading a 
   systems?: or<list<text>, literal<text>{value="all"}>,
   title?: text
 }` |
-| `hub/session_update` | Change a session: its title, systems, agent, priority, model, chat mode or contextor, or archive it. | anyone who sees it | yes, unless a policy allows | the model and people | `obj{ title?, systems?, agent?, archived?, priority?, notify?, model?, mode?, contextor?, fnMode?, instructions?, citations?, compactionSettings?, session … }` |
+| `hub/session_update` | Change a session: its title, systems, agent, priority, model, chat mode or contextor, or archive it. | anyone who sees it | yes, unless a policy allows | the model and people | `obj{ title?, systems?, agent?, archived?, priority?, notify?, model?, mode?, contextor?, fnMode?, instructions?, citations?, compactionSettings?, addressedOnly?, session … }` |
 | `hub/session_delete` | Delete a session and its messages. | anyone who sees it | yes, unless a policy allows | the model and people | `obj{/* session id */ session: text}` |
 | `hub/chat_search` | Search this chat's own earlier messages (what the person asked and what was answered), including those a compaction summary stands for: by exact text, a regular expression, words or meaning. Gives each hit's message id, turn, author, time and the text around the match. | anyone who sees it | no (`read`) | the model and people | `obj{ query, mode?, role?, offset?, limit? … }` |
 | `hub/chat_read` | Read this chat's own messages around one of them, oldest first: the message, and as many before and after it as asked (each with its author, time and text). | anyone who sees it | no (`read`) | the model and people | `obj{ message, before?, after? … }` |
@@ -676,7 +676,7 @@ from its own plugin (`packages/hub/src/api/web/`). Every endpoint is served on `
 the table says `GET`) and on the `/ws` socket by its `ws` id, except the ones marked "HTTP only" (a cookie, a redirect
 or a file). Event channels are on the socket only.
 
-271 endpoints and 3 event channels; 116 endpoints are for admins only, and 129 are also hub fns.
+273 endpoints and 3 event channels; 116 endpoints are for admins only, and 129 are also hub fns.
 
 **Guards.** "signed in" is the `bearerAuth` guard (a valid access token); "admin" is `adminOnly`, which refuses anyone
 who isn't an admin. Inside an endpoint the hub also applies the person's access (what they may see) and checks that
@@ -709,11 +709,13 @@ the spec (health checks, presigned files, API docs, hub MCPs, systems' client bu
 | `sessions` | POST | signed in | `SessionListQuery` | `{ items: SessionSummary[], cursor?: string }` | `hub/sessions_list` | The person's chats (sessions), most recent first, each with its id, title and when it was last used. |
 | `session` | POST | signed in | `{ session: SessionId }` | `Session` |  | One session the person is in (404 for anyone else). |
 | `createSession` | POST | signed in | `{ agent?: QualifiedName, systems?: SystemName[] \| 'all', title?: string }` | `Session` | `hub/session_create` | Start a chat session for the person, with an agent and the systems it may use. |
-| `updateSession` | POST | signed in | `{ title?, systems?, agent?, archived?, priority?, notify?, model?, mode?, contextor?, fnMode?, instructions?, citations?, compactionSettings?, session }` | `Session` | `hub/session_update` | Change a session: its title, systems, agent, priority, model, chat mode or contextor, or archive it. |
+| `updateSession` | POST | signed in | `{ title?, systems?, agent?, archived?, priority?, notify?, model?, mode?, contextor?, fnMode?, instructions?, citations?, compactionSettings?, addressedOnly?, session }` | `Session` | `hub/session_update` | Change a session: its title, systems, agent, priority, model, chat mode or contextor, or archive it. |
 | `deleteSession` | POST | signed in | `{ session: SessionId }` | `{ deleted: boolean }` | `hub/session_delete` | Delete a session for good, with its messages and state; its owner only. Work still running in it is cancelled. |
+| `shareSession` | POST | signed in | `{ session: SessionId, user: ActorId, access: ChatAccess \| 'none' }` | `Session` |  | Share a chat with another person, its owner only, while the hub shares with named people (`sharing.people`): to read it (`view`), or to read it and send in it (`send`); `none` stops sharing it with them. They see it in their list and live from then on; stopped, it leaves their list and their open window. |
+| `sessionPeople` | POST | signed in | `{ session: SessionId }` | `SessionPerson[]` |  | Who is in a chat the person is in, by name: its owner, the people it is shared with and its agents. |
 | `limits` | POST | signed in | `{ session: SessionId }` | `ResolvedLimits` |  | The priority and budgets the next turn in a session would get, for the budget meter. |
 | `messages` | POST | signed in | `MessageListQuery` | `{ items: ChatMessage[], cursor?: string }` | `hub/session_messages` | Messages, newest first, paged backwards with the cursor. |
-| `send` | POST | signed in | `{ session: SessionId, parts: OutgoingPart[], replyTo?: MessageId, replyAll?: boolean, client: ClientInfo }` | `{ turn: TurnId, message: ChatMessage }` |  | Send a message to a session the person is in: it is kept and starts a turn. With one person there the agent answers; with more, only an agent replied to (or every agent, on reply-all). |
+| `send` | POST | signed in | `{ session: SessionId, parts: OutgoingPart[], replyTo?: MessageId, replyAll?: boolean, client: ClientInfo }` | `{ turn: TurnId, message: ChatMessage }` |  | Send a message to a session the person is in (its owner, or someone it is shared with to send): it is kept and starts a turn. The agent answers it; a reply to an agent's message goes to that agent, a reply-all to every agent, and a reply to another person's message to no agent. |
 | `compare` | POST | signed in | `CompareStart` | `{ turn: TurnId, message: ChatMessage }` |  | A/B compare: send a message answered by 2 to 4 variants of the chat's settings, each in a fork of the chat, each reserved its share of the turn's budget up front. Nothing joins the chat until one is chosen. |
 | `compareView` | POST | signed in | `{ turn: TurnId }` | `CompareView` |  | A compared turn: each variant's answer, spend, tokens, time and the approvals it waits on. |
 | `chooseVariant` | POST | signed in | `CompareChoose` | `CompareView` |  | Choose a variant: its answer and what it changed join the chat; the others are discarded, with what they did listed. |

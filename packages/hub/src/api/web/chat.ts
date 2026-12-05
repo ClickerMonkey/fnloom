@@ -12,6 +12,7 @@ import { AGENT_KIND } from '../../execution/index.ts';
 import { allRows } from '../../store/rows.ts';
 import { CLIENTS_PATH } from '../serve.ts';
 import { userInfo, visibleSession, type FullHandlers } from './access.ts';
+import { PeopleRules } from '../../access/people.ts';
 import type { authPlugin } from './auth.ts';
 import { dictationOf } from '../../models/roles.ts';
 import { visibleMade } from '../../resources/context.ts';
@@ -111,6 +112,19 @@ export function chatPlugin(hub: HubServices, auth: ReturnType<typeof authPlugin>
       createSession: ({ data, user }) => person.session_create(data, user),
       updateSession: ({ data, user }) => person.session_update(data, user),
       deleteSession: ({ data, user }) => person.session_delete(data, user),
+      shareSession: async ({ data, user }) => {
+        await visibleSession(hub, data.session, user);
+        // naming another person needs the hub to share with people (`sharing.people`); taking someone out never does
+        if (data.access !== 'none') { await new PeopleRules({ store: hub.store, capabilities: hub.capabilities }).onlyOwn([data.user], { sharing: true }); }
+        return chat.sessions.share(data.session, data.user, data.access, user.id);
+      },
+      sessionPeople: async ({ data, user }) => {
+        const session = await visibleSession(hub, data.session, user);
+        const actors = await Promise.all(session.participants.map(async (p) => ({ p, actor: await hub.store.table('actors').get(p.actor) })));
+        return actors.map(({ p, actor }) => ({
+          actor: p.actor, role: p.role, name: actor?.name ?? (p.role === 'agent' ? 'Agent' : 'Someone'), ...(actor?.kind === 'user' ? { email: actor.email } : {}),
+        }));
+      },
       limits: async ({ data, user }) => {
         await visibleSession(hub, data.session, user);
         return execution.limits.resolve({ user: await userInfo(hub, user), session: data.session });
