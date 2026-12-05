@@ -11,6 +11,7 @@
  * no grants: nobody views it by its rules.
  */
 import { ActorId, defaultGroup, grantsOf, type ContextGroupGrant, type ContextGroupId, type ContextGroupLink, type ContextGroupRecord } from '@fnloom/core';
+import { randomUUID } from 'node:crypto';
 import type { HubStore } from './index.ts';
 import { rows } from './rows.ts';
 
@@ -20,8 +21,22 @@ import { rows } from './rows.ts';
  */
 const HUB_STANDIN = ActorId.parse('act_hub');
 
+/**
+ * The `_hub` key whose value changes whenever who sees which group may have changed (a group, a membership or an access
+ * row written): a person's scope may keep what it read for them while it stays the same (`AccessService.scope`).
+ */
+export const ACCESS_GENERATION = 'access.generation';
+
+/** Say that who sees what may have changed (a new random value; any reader's kept scope is then read again). */
+export async function bumpAccessGeneration(store: Pick<HubStore, 'meta'>): Promise<void> {
+  await store.meta?.set(ACCESS_GENERATION, randomUUID());
+}
+
 /** How deep a walk goes at most (as `groupLineage`). */
 const MAX_DEPTH = 64;
+
+/** The most distinct groups the items name that a rebuild checks for tombstones. */
+const MAX_NAMED_GROUPS = 1_000_000;
 
 /** How many groups one read of the tree asks about. */
 const CHUNK = 200;
@@ -100,8 +115,18 @@ export async function syncGroupTree(store: HubStore, ids: readonly ContextGroupI
     for (const link of made.links) links.set(`${link.group}\u0000${link.ancestor}`, link);
     for (const grant of made.grants) grants.set(`${grant.group}\u0000${grant.rule}\u0000${grant.who}`, grant);
   }
-  // a group that is gone (and not well known) keeps nothing: its old steps and grants are removed with the rest
+  // a group that is gone (and not well known) keeps one step and no grants: a tombstone, so it stays known and keeps
+  // everyone out (`contextLevels` reads a missing group as viewed by nobody), in SQL and in each scope alike
+  for (const id of ids) {
+    if (!links.has(`${id}\u0000${id}`) && (await groupOf(id)) === undefined) links.set(`${id}\u0000${id}`, tombstone(id));
+  }
   await replace(store, [...touched], { links: [...links.values()], grants: [...grants.values()] });
+  await bumpAccessGeneration(store);
+}
+
+/** The one step a removed group keeps: itself, closed to everyone. */
+function tombstone(id: ContextGroupId): ContextGroupLink {
+  return { group: id, ancestor: id, depth: 0, open: false };
 }
 
 /**
@@ -110,6 +135,11 @@ export async function syncGroupTree(store: HubStore, ids: readonly ContextGroupI
  */
 export async function rebuildGroupTree(store: HubStore): Promise<number> {
   return store.tx(async (tx) => {
+    // the tombstones of removed groups stay (only a closed step of their own can be one; a group with a row isn't)
+    const kept: ContextGroupLink[] = [];
+    for await (const link of rows(tx.table('contextGroupTree'), { where: { depth: 0, open: false } })) {
+      if (defaultGroup(link.group, HUB_STANDIN) === undefined && (await tx.table('contextGroups').get(link.group)) === undefined) kept.push(tombstone(link.group));
+    }
     await tx.table('contextGroupTree').removeWhere({});
     await tx.table('contextGroupGrants').removeWhere({});
     let written = 0;
@@ -134,6 +164,18 @@ export async function rebuildGroupTree(store: HubStore): Promise<number> {
       if (++groups === CHUNK) await flush();
     }
     await flush();
+    // items whose group is gone keep it as a tombstone (`syncGroupTree`), from the groups the items name (each once,
+    // grouped by the database: there are as many as there are groups)
+    const named = await tx.lists.values({ table: 'context', fields: { group: { column: 'group' } }, field: 'group', filters: [], limit: MAX_NAMED_GROUPS });
+    const gone: ContextGroupLink[] = [];
+    for (const { value } of named) {
+      if (typeof value !== 'string' || defaultGroup(value, HUB_STANDIN) !== undefined) continue;
+      if (!kept.some((link) => link.group === value) && (await tx.table('contextGroupTree').get({ group: value, ancestor: value })) === undefined) gone.push(tombstone(value));
+    }
+    await tx.table('contextGroupTree').putAll([...kept, ...gone]);
+    written += kept.length;
+    written += gone.length;
+    await bumpAccessGeneration(tx);
     return written;
   });
 }

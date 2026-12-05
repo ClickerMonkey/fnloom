@@ -19,7 +19,6 @@ const DOT = ActorId.parse('act_dot');
 const TEAM = ActorId.parse('act_team');
 const CREW = ActorId.parse('act_crew');
 const PEOPLE = [ADA, BEN, CAL, DOT];
-const groupsOf = (actor: ActorId): ActorId[] => (actor === CAL || actor === DOT ? [TEAM] : actor === BEN ? [CREW] : []);
 
 const person = (id: ActorId, role: 'admin' | 'member'): Actor => ({ id, kind: 'user', name: id, email: `${id}@x`, role, about: '', createdAt: 0, disabled: false });
 const rule = (visibility: ShareRule['visibility'], ...with_: ActorId[]): ShareRule => ({ visibility, with: visibility === 'shared' ? with_ : [] });
@@ -79,7 +78,9 @@ describe('who sees which context item, in SQL', () => {
   it('lists exactly what the scope checks one item at a time would keep, for every person and in a chat', async () => {
     const store = await testStore();
     const access = await world(store);
-    await store.table('contextGroups').putAll(GROUPS);
+    await store.table('contextGroups').putAll([...GROUPS, group('grp_gone', { parent: 'shared' })]);
+    // a group removed while items still name it: nobody but their owners sees them, in SQL and item by item
+    await store.table('contextGroups').remove('grp_gone');
     await store.table('context').putAll(items());
     const all = await allRows(store.table('context'));
     for (const actor of PEOPLE) {
@@ -87,11 +88,7 @@ describe('who sees which context item, in SQL', () => {
         const scope = await access.scope(actor);
         const viewer = scope.viewer;
         if (viewer === undefined) throw new Error('the scope has no viewer');
-        // an item whose group is gone (and not well known) is seen by its owner only; the scope's checks one item at a
-        // time don't know which groups are gone (they read only the groups given to or kept from the person)
-        const orphan = (record: ContextRecord) => actor !== ADA && record.group === 'grp_gone' && !(record.owner === actor || (record.owner !== undefined && groupsOf(actor).includes(record.owner)))
-          && !(record.owner === undefined && (record.origin?.type === 'memory' ? record.origin.author === actor : record.createdBy === actor || groupsOf(actor).includes(record.createdBy ?? HUB)));
-        const expected = all.filter((record) => !orphan(record) && seesContextAs(scope, record, session)).map((r) => r.name).sort();
+        const expected = all.filter((record) => seesContextAs(scope, record, session)).map((r) => r.name).sort();
         const found = await store.lists.find({
           table: 'context', fields: CONTEXT_COLUMNS, filters: [], sort: [], offset: 0, limit: 10_000, count: false,
           conditions: [{ sql: (dialect) => contextVisible(dialect, { ...viewer, session }) }],
@@ -114,8 +111,9 @@ describe('who sees which context item, in SQL', () => {
     expect(kept).toEqual(made);
     // a moved group's sub-groups walk through its new parent
     expect(made.tree.filter((l) => l.group === 'grp_team_sub').sort((a, b) => a.depth - b.depth).map((l) => l.ancestor)).toEqual(['grp_team_sub', 'grp_team', 'documents']);
-    // a removed group keeps nothing
-    expect(made.tree.some((l) => l.group === 'grp_open' || l.ancestor === 'grp_open')).toBe(false);
+    // a removed group keeps only its tombstone: one closed step, no grants
+    expect(made.tree.filter((l) => l.group === 'grp_open' || l.ancestor === 'grp_open')).toEqual([{ group: 'grp_open', ancestor: 'grp_open', depth: 0, open: false }]);
+    expect(made.grants.some((g) => g.group === 'grp_open')).toBe(false);
   });
 
   it('reads a person\'s scope without the tree, the groups or every rule', async () => {
@@ -134,5 +132,37 @@ describe('who sees which context item, in SQL', () => {
     // the groups kept from them are read as ids (one row of the tree each), not as groups with their rules
     expect(counting.read('contextGroupTree')).toBe(2_000);
     expect(access).toBeDefined();
+    // kept while nothing that decides it changes: the next request reads none of it again
+    counting.reset();
+    await counted.scope(BEN);
+    expect(counting.read('contextGroupTree') + counting.read('access')).toBe(0);
+    // a group written (here, by another process on the same database) is seen at once
+    await base.table('contextGroups').put(group('grp_7', { parent: 'shared', owner: ADA, view: rule('public') }));
+    expect((await counted.scope(BEN)).seesContext({ ...contextRecord(QualifiedName.parse('hub/x')), group: 'grp_7' })).toBe(true);
+    // and so is a membership
+    await base.table('contextGroups').put(group('grp_8', { parent: 'shared', owner: TEAM, view: rule('private') }));
+    expect((await counted.scope(BEN)).seesContext({ ...contextRecord(QualifiedName.parse('hub/x')), group: 'grp_8' })).toBe(false);
+    await base.table('memberships').insert({ group: TEAM, user: BEN, addedBy: ADA, addedAt: 0 });
+    expect((await counted.scope(BEN)).seesContext({ ...contextRecord(QualifiedName.parse('hub/x')), group: 'grp_8' })).toBe(true);
+  });
+
+  it('hides the items of a removed group from everyone but their owners, kept as one closed step', async () => {
+    const store = await testStore();
+    const access = await world(store);
+    await store.table('contextGroups').putAll([group('grp_a', { parent: 'shared' }), group('grp_b', { parent: 'grp_a' })]);
+    await store.table('contextGroups').remove('grp_a');
+    expect((await allRows(store.table('contextGroupTree'))).filter((l) => l.group === 'grp_a')).toEqual([{ group: 'grp_a', ancestor: 'grp_a', depth: 0, open: false }]);
+    const scope = await access.scope(BEN);
+    expect(scope.seesContext({ ...contextRecord(QualifiedName.parse('hub/x')), group: 'grp_a' })).toBe(false);
+    expect(scope.seesContext({ ...contextRecord(QualifiedName.parse('hub/x')), group: 'grp_a', owner: BEN })).toBe(true);
+    // its sub-group stands on its own rules, as the levels read a missing parent
+    expect(scope.seesContext({ ...contextRecord(QualifiedName.parse('hub/x')), group: 'grp_b' })).toBe(true);
+    // made again from the groups and the items that name it, the same
+    await store.table('context').put({ ...contextRecord(QualifiedName.parse('hub/y')), group: 'grp_a' });
+    // (a well-known group stays in the tree once named, as an ancestor or not: it reads the same as its default)
+    const made = async () => (await allRows(store.table('contextGroupTree'))).filter((l) => l.group.startsWith('grp_'));
+    const kept = await made();
+    await rebuildGroupTree(store);
+    expect(await made()).toEqual(kept);
   });
 });

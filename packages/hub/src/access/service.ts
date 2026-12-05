@@ -1,9 +1,10 @@
 /**
  * Visibility on the hub store: the `access` rows, the people and groups they name, and the per-person connections' own
- * sharing (a connection's `share`, not an `access` row). Nothing is kept between requests: a one-target question
- * (`sharing`, `give`, `own`) reads that target's row by its key, and a person's scope reads, as they are now, only the
- * rows that can change what someone sees (`scopeReads`; none for an admin), so a second hub process or a direct write is seen at
- * once and a public row is never read for a scope.
+ * sharing (a connection's `share`, not an `access` row). A one-target question (`sharing`, `give`, `own`) reads that
+ * target's row by its key. A person's scope reads only the rows that keep them out and the groups given to or kept from
+ * them (none for an admin), and keeps them while the access generation stays the same: every write of a group, a
+ * membership or an access row changes it, so a second hub process or a direct write is seen at the next request, and a
+ * public row is never read for a scope.
  */
 import { reject } from '@ayepi/core';
 import {
@@ -12,6 +13,7 @@ import {
 import type { EventBus } from '../bus.ts';
 import type { Catalog } from '../catalog/index.ts';
 import { allRows, PAGE } from '../store/rows.ts';
+import { ACCESS_GENERATION } from '../store/context-tree.ts';
 import { accessRowsFor, letsInSharing, treeGroupsIn, type Viewer, type ViewerRules } from '../store/visibility.ts';
 import type { HubStore } from '../store/index.ts';
 import type { PeopleRules } from './people.ts';
@@ -41,6 +43,8 @@ export interface AccessDeps {
 /** Visibility over the store. */
 export class StoreAccessService implements AccessService {
   readonly #deps: AccessDeps;
+  /** Each person's kept scope reads, by person and groups, while the access generation stays the same (`#kept`). */
+  readonly #cache = new Map<string, Kept>();
 
   constructor(deps: AccessDeps) {
     this.#deps = deps;
@@ -58,10 +62,38 @@ export class StoreAccessService implements AccessService {
     const base: Viewer = { actor, groups: [...groups], admin };
     // an admin sees everything, so no row is read for them
     if (admin) return new ActorScope({ actor, admin, groups, rows: new Map(), gate: await this.#deps.gate(actor, groups), systemOf: this.#deps.systemOf, viewer: base });
-    const rows = await this.#scopedRows(base);
+    const { rows, sets } = await this.#kept(base);
     const viewer: Viewer = { ...base, rules: viewerRules(rows, base) };
-    const contextGroups = await this.#contextGroups(viewer);
+    const contextGroups = this.#contextGroups(viewer, sets);
     return new ActorScope({ actor, admin, groups, rows, gate: await this.#deps.gate(actor, groups), systemOf: this.#deps.systemOf, contextGroups, viewer });
+  }
+
+  /**
+   * What a person's scope reads from the access rows and the group tree, kept while the access generation stays the
+   * same (`ACCESS_GENERATION`: every write of a group, a membership or an access row changes it, in any hub process on
+   * the database), so a person's many requests read one `_hub` row instead. A store without bookkeeping keeps nothing.
+   */
+  async #kept(viewer: Viewer): Promise<Kept> {
+    const meta = this.#deps.store.meta;
+    const generation = meta === undefined ? undefined : (await meta.get(ACCESS_GENERATION)) ?? '';
+    const key = `${viewer.actor}\u0000${[...viewer.groups].sort().join(',')}`;
+    const known = generation === undefined ? undefined : this.#cache.get(key);
+    if (known !== undefined && known.generation === generation) {
+      // most recently used last, so the oldest goes first when the cache is full
+      this.#cache.delete(key);
+      this.#cache.set(key, known);
+      return known;
+    }
+    const rows = await this.#scopedRows(viewer);
+    const [managed, blocked, viewedOwn] = await Promise.all([
+      this.#treeGroups(viewer, 'managed'), this.#treeGroups(viewer, 'blocked'), this.#treeGroups(viewer, 'viewedOwnGroups'),
+    ]);
+    const kept: Kept = { generation: generation ?? '', rows, sets: { managed, blocked, viewedOwn } };
+    if (generation !== undefined) {
+      this.#cache.set(key, kept);
+      if (this.#cache.size > SCOPE_CACHE) { const oldest = this.#cache.keys().next().value; if (oldest !== undefined) this.#cache.delete(oldest); }
+    }
+    return kept;
   }
 
   /**
@@ -69,11 +101,9 @@ export class StoreAccessService implements AccessService {
    * group's level, as the database works it out from the group tree (`store/visibility.ts`). Only the groups given to
    * them or kept from them are read, never the whole tree; the rest follow the well-known defaults.
    */
-  async #contextGroups(viewer: Viewer): Promise<(record: ContextRef) => boolean> {
+  #contextGroups(viewer: Viewer, sets: TreeSets): (record: ContextRef) => boolean {
     const hub = this.#deps.hubActor;
-    const [managed, blocked, viewedOwn] = await Promise.all([
-      this.#treeGroups(viewer, 'managed'), this.#treeGroups(viewer, 'blocked'), this.#treeGroups(viewer, 'viewedOwnGroups'),
-    ]);
+    const { managed, blocked, viewedOwn } = sets;
     const { actor, groups } = viewer;
     const systemsViewed = managed.has(WELL_KNOWN_GROUPS.systems) || !blocked.has(WELL_KNOWN_GROUPS.systems);
     const views = (group: ContextGroupId): boolean => {
@@ -226,6 +256,23 @@ export class StoreAccessService implements AccessService {
       case 'system': case 'root': return this.#deps.hubActor;
     }
   }
+}
+
+/** How many people's scope reads one hub process keeps at most. */
+const SCOPE_CACHE = 1_000;
+
+/** The tree's sets a person's scope checks items against (`treeGroupsIn`). */
+interface TreeSets {
+  readonly managed: ReadonlySet<ContextGroupId>;
+  readonly blocked: ReadonlySet<ContextGroupId>;
+  readonly viewedOwn: ReadonlySet<ContextGroupId>;
+}
+
+/** What a scope reads for a person, at one access generation. */
+interface Kept {
+  readonly generation: string;
+  readonly rows: ReadonlyMap<string, AccessRecord>;
+  readonly sets: TreeSets;
 }
 
 /** The rules a person's scope gives SQL (`ViewerRules`), from the rows read for it: hidden systems, and every root's rule. */

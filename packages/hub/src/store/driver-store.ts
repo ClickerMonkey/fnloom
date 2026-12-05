@@ -19,7 +19,7 @@ import { EXTENSION_TABLE_PREFIX, type ExtensionTable, type ExtensionTableInfo } 
 import { type TableChange, ensureMeta, isChange, migrateTable } from './migrate.ts';
 import { TABLE_DEFS, TABLE_NAMES, tableIndexes, tableJsonIndexes, tableLayout } from './schema.ts';
 import { DriverTable } from './table.ts';
-import { rebuildGroupTree, syncGroupTree } from './context-tree.ts';
+import { bumpAccessGeneration, rebuildGroupTree, syncGroupTree } from './context-tree.ts';
 import { SqlRecordQueries, type RecordQueries } from './records.ts';
 import { SqlListQueries, type ListQueries } from './lists.ts';
 import { createAuxTable } from './auxTables.ts';
@@ -101,6 +101,9 @@ type WriteHook = (store: HubStore, keys: readonly string[] | 'all') => Promise<u
 /** The tables whose writes keep others up to date: a group's tree and grants (`context-tree.ts`). */
 const WRITE_HOOKS: { readonly [K in TableName]?: WriteHook } = {
   contextGroups: (store, keys) => (keys === 'all' ? rebuildGroupTree(store) : syncGroupTree(store, keys)),
+  // who sees what may have changed: a person's kept scope is read again (`AccessService.scope`)
+  memberships: (store) => bumpAccessGeneration(store),
+  access: (store) => bumpAccessGeneration(store),
 };
 
 /** A table whose writes run a hook in the same transaction; reads go straight to the table. */
