@@ -1,6 +1,6 @@
 /**
- * The secret scan a release runs over what it is about to ship (`pack.ts`), shared with other packaging scripts (the
- * Pro extension's package in fnloom-enterprise imports it from the fnloom checkout): files that must never ship, by
+ * The secret scan a release runs over what it is about to ship (`pack.ts`), shared with other packaging scripts (an
+ * extension's own package build can import it from a fnloom checkout): files that must never ship, by
  * name; content that looks like a real credential; and the values of secret-named settings in a `.env`.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
