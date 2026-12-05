@@ -7,12 +7,15 @@
 
 /** The verbs that start a changing endpoint's name. */
 export const CHANGE_VERBS = [
-  'add', 'answer', 'approve', 'check', 'clear', 'configure', 'create', 'decide', 'delete', 'enable', 'go', 'install', 'reextract', 'reimport', 'reject', 'remove', 'restart',
+  'add', 'answer', 'approve', 'clear', 'configure', 'create', 'decide', 'delete', 'enable', 'go', 'install', 'reextract', 'reimport', 'reject', 'remove', 'restart',
   'revoke', 'rollback', 'rotate', 'set', 'start', 'stop', 'switch', 'test', 'update', 'upgrade',
 ] as const;
 
-/** Changing endpoints whose names don't start with a verb. */
-export const CHANGES: ReadonlySet<string> = new Set(['systemStoreMove', 'systemStoreMoveAnswer', 'systemStoreBackupDelete']);
+/**
+ * Changing endpoints whose names don't start with a change verb. `check` isn't one: most `check…` endpoints are dry
+ * runs that change nothing (an extension's `checkModelPolicy`); the update checks record what they found.
+ */
+export const CHANGES: ReadonlySet<string> = new Set(['systemStoreMove', 'systemStoreMoveAnswer', 'systemStoreBackupDelete', 'checkUpdates', 'checkCompatibility']);
 
 /** Whether an admin-only endpoint only reads. */
 export function adminRead(endpoint: string): boolean {
