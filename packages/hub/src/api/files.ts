@@ -7,13 +7,15 @@
 import { randomBytes } from 'node:crypto';
 import { reject } from '@ayepi/core';
 import type { FileBody, FileInfo, FileObject, FileStore, ListOptions, ListResult, Presigner, PutOptions } from '@ayepi/files';
-import { CONTENT_HASH, ContentRef } from '@fnloom/core';
+import { ActorId, CONTENT_HASH, ContentRef } from '@fnloom/core';
 import { contentHash, contentHasher } from '@fnloom/sdk/server';
 import { z } from 'zod';
 import type { ContentStore } from './index.ts';
 
 const CONTENT = 'content/';
 const UPLOADS = 'uploads/';
+/** `uploaders/<hash>/<actor>`: an empty file saying that person uploaded those bytes. */
+const UPLOADERS = 'uploaders/';
 
 /** What the hub remembers about an upload until it is finished. */
 const UploadMeta = z.object({ mime: z.string(), size: z.number().int().min(0), expiresAt: z.number().int() });
@@ -146,7 +148,7 @@ export class FileContentStore implements ContentStore {
     return { url, upload };
   }
 
-  async finish(upload: string): Promise<ContentRef> {
+  async finish(upload: string, by?: ActorId): Promise<ContentRef> {
     if (!/^[A-Za-z0-9_-]+$/.test(upload)) { throw reject(400, 'BAD_UPLOAD', 'not an upload id'); }
     const metaFile = await this.#o.files.get(this.#metaKey(upload));
     if (metaFile === undefined) { throw reject(404, 'UPLOAD_NOT_FOUND', 'no such upload'); }
@@ -165,7 +167,24 @@ export class FileContentStore implements ContentStore {
       await this.#o.files.put(contentKey(hash), again.stream(), { contentType: meta.mime });
     }
     await this.#discard(upload);
+    if (by !== undefined) await this.markUploaded(hash, by);
     return ContentRef.parse({ hash, size, mime: meta.mime });
+  }
+
+  /** Remember that a person uploaded the bytes under a hash. */
+  async markUploaded(hash: string, by: ActorId): Promise<void> {
+    if (!CONTENT_HASH.test(hash)) { return; }
+    await this.#o.files.put(this.#uploaderKey(hash, by), new Uint8Array(0), { contentType: 'application/octet-stream' });
+  }
+
+  async uploadedBy(hash: string, by: ActorId): Promise<boolean> {
+    if (!CONTENT_HASH.test(hash) || !ActorId.safeParse(by).success) { return false; }
+    return (await this.#o.files.head(this.#uploaderKey(hash, by))) !== undefined;
+  }
+
+  async size(hash: string): Promise<number | undefined> {
+    if (!CONTENT_HASH.test(hash)) { return undefined; }
+    return (await this.#o.files.head(contentKey(hash)))?.size;
   }
 
   /** Remove uploads whose presigned URL has expired and that were never finished. Returns how many. */
@@ -190,6 +209,12 @@ export class FileContentStore implements ContentStore {
 
   async remove(hash: string): Promise<boolean> {
     if (!CONTENT_HASH.test(hash)) { return false; }
+    // who uploaded it goes with the bytes
+    for (;;) {
+      const page = await this.#o.files.list(`${UPLOADERS}${hash}/`, { limit: 100 });
+      for (const file of page.files) { await this.#o.files.delete(file.key); }
+      if (page.cursor === undefined || page.files.length === 0) { break; }
+    }
     return this.#o.files.delete(contentKey(hash));
   }
 
@@ -201,6 +226,10 @@ export class FileContentStore implements ContentStore {
   async #discard(upload: string): Promise<void> {
     await this.#o.files.delete(`${UPLOADS}${upload}`);
     await this.#o.files.delete(this.#metaKey(upload));
+  }
+
+  #uploaderKey(hash: string, by: ActorId): string {
+    return `${UPLOADERS}${hash}/${encodeURIComponent(by)}`;
   }
 
   #metaKey(upload: string): string {

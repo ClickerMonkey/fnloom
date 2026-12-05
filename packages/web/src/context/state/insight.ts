@@ -5,7 +5,7 @@
  */
 import { ContextTraceId } from '@fnloom/core';
 import type {
-  ContextActivityView, ContextBudgetSetArgs, ContextCostsQuery, ContextPagePrefs, ContextCostsView, ContextFeedbackPage, ContextHealthView, ContextScopeQuery, ContextTestSaveArgs, ContextTestsRunArgs, ContextTestsView, ContextTrace,
+  ContextActivityView, ContextBudgetResult, ContextBudgetSetArgs, ContextCostsQuery, ContextPagePrefs, ContextCostsView, ContextFeedbackPage, ContextHealthView, ContextScopeQuery, ContextTestSaveArgs, ContextTestsRunArgs, ContextTestsView, ContextTrace,
   ContextTraceArgs, ContextTracesPage, ContextUsage, QualifiedName, TraceCall, TraceHit, TraceNode, TurnId,
 } from '@fnloom/core';
 import { getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue';
@@ -170,7 +170,7 @@ export class ContextInsightStore {
   }
 
   /** Set or replace a group's budget (its managers); the costs reload. */
-  async setBudget(args: ContextBudgetSetArgs, reload: ContextCostsQuery): Promise<Outcome<unknown>> {
+  async setBudget(args: ContextBudgetSetArgs, reload: ContextCostsQuery): Promise<Outcome<ContextBudgetResult>> {
     const result = await this.budgeting.run(() => this.#api.setBudget.call(args), "Couldn't set the budget.");
     if (result.ok) { await this.loadCosts(reload, true); }
     return result;

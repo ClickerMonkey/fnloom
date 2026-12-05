@@ -1,6 +1,6 @@
 /**
  * A source's budget check (before every batch it decides) is added up by the database over its budget's period's
- * syncs: no sync is read into the hub.
+ * syncs: at most one sync is read into the hub (the one that started before the period, for what it spent in it).
  */
 import { describe, expect, it } from 'vitest';
 import { ActorId, ContextSourceId, NO_COUNTS, SourceSyncId, type SourceSyncRecord } from '@fnloom/core';
@@ -27,6 +27,6 @@ describe('a source budget’s spend', () => {
     const counting = new ReadCountingStore(store);
     expect(await sourceSpent(counting, { id: SOURCE, budget: { maxCost: 5, period: 'day' } }, NOW)).toBeCloseTo(0.75);
     expect(await sourceSpent(counting, { id: SOURCE, budget: { maxCost: 5, period: 'total' } }, NOW)).toBeCloseTo(365.75);
-    expect(counting.read('sourceSyncs')).toBe(0);
+    expect(counting.read('sourceSyncs')).toBeLessThanOrEqual(1);
   });
 });

@@ -402,6 +402,11 @@ export const SourceSyncRecord = z.object({
   /** What its deciding calls spent (`cost`'s decide and llm) and how many calls it made, for a cost per call summed the same way. */
   askSpent: Usd.optional(),
   calls: z.number().int().min(0).optional(),
+  /**
+   * What it spent on each UTC day (`2026-12-04` → USD), so a sync still running when a budget's period starts counts in
+   * that period for what it spent after the start, not in the period it started in.
+   */
+  spentByDay: z.record(z.string().regex(/^\d{4}-\d{2}-\d{2}$/), Usd).optional(),
   /** Rollback: the version it went back to. */
   to: z.number().int().min(0).optional(),
   /** A zip sync: the archive it was uploaded as (a file a person includes later is read from it). */

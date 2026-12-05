@@ -39,7 +39,15 @@ export interface ViewsDeps {
   readonly owners: () => Pick<ContextOwnership, 'tree'>;
   readonly usage: ContextUsageCounter;
   readonly tracer: ContextTracer;
+  /** Whether a capability is on (the edition's parts: Contributors); absent: every one is. */
+  readonly has?: ((capability: string) => boolean) | undefined;
 }
+
+/**
+ * What the Contributors tab needs on: it is fnloom Pro's and Enterprise's, whose licenses turn on more than one person
+ * (the free hub is for one person, who would be the only contributor).
+ */
+export const CONTRIBUTORS_CAPABILITY = 'people.manage';
 
 /** Words too common to name a gap by. */
 const STOP = new Set('a an and are as at be but by can do does for from how i if in is it me my of on or our should so that the their there this to was we what when where which who why will with you your'.split(' '));
@@ -243,6 +251,7 @@ export class ContextViews {
    * and edited in the window (counted per person), proposals in the window, uses, and spend per person.
    */
   async contributors(query: ContributorsQuery, who: Viewer): Promise<ContributorsView> {
+    if (this.#deps.has?.(CONTRIBUTORS_CAPABILITY) === false) throw reject(403, 'PRO_ONLY', 'Contributors comes with fnloom Pro and Enterprise (fnloom.com/pro).');
     const scope = await viewScope(this.#deps.owners(), query, who);
     if (!scope.manages) throw reject(403, 'NO_MANAGE', 'only a manager of this group sees its contributors');
     const { store } = this.#deps;

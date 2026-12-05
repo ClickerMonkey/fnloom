@@ -51,7 +51,7 @@ export function contentPlugin(hub: HubServices, auth: ReturnType<typeof authPlug
     .handlers((): FullHandlers<typeof contentSlice> => ({
       upload: ({ data }) => content.presignUpload({ mime: data.mime, size: data.size }),
       uploaded: async ({ data, user }) => {
-        const ref = await content.finish(data.upload);
+        const ref = await content.finish(data.upload, user.id);
         hub.log.info('content.uploaded', { user: user.id, hash: ref.hash, size: ref.size });
         return ref;
       },
