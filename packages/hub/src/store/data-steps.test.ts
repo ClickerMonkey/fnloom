@@ -13,7 +13,7 @@ const Lock = z.record(z.string(), z.object({ rev: z.number().int(), fingerprint:
 
 /** Each recorded step's revision and code fingerprint now. */
 function current(): z.infer<typeof Lock> {
-  return Object.fromEntries(hubDataStepHeaders().filter((header) => header.everyStart !== true).map((header) => {
+  return Object.fromEntries(hubDataStepHeaders().filter((header) => header.everyStart !== true && header.onVersionChange !== true).map((header) => {
     const sources = DATA_STEP_SOURCES[header.id];
     if (sources === undefined) throw new Error(`data step ${header.id} has no DATA_STEP_SOURCES entry`);
     return [header.id, { rev: header.rev, fingerprint: stepFingerprint(sources) }];
@@ -35,8 +35,8 @@ describe('the data steps', () => {
     }
   });
 
-  it('run the fn-names migration at every start, and fingerprint text, not formatting', () => {
-    expect(HUB_DATA_STEPS.fnNames.everyStart).toBe(true);
+  it('run the fn-names migration again after another version started, and fingerprint text, not formatting', () => {
+    expect(HUB_DATA_STEPS.fnNames.onVersionChange).toBe(true);
     const a = function step(): number { return 1; };
     const b = function step(): number { return 2; };
     expect(stepFingerprint([a])).toBe(stepFingerprint([a]));

@@ -12,8 +12,9 @@
  * Changing one: raise its `rev`, so every hub runs it again. A test fingerprints each step's code
  * (`data-steps.lock.json`) and fails when the code changed and the rev didn't.
  *
- * The fn-names migration (`migrate-fn-names.ts`) runs at every start, as it always has: an older hub running on the same
- * data (an update rolled back, two versions side by side) may write the old names again after it ran.
+ * The fn-names migration (`migrate-fn-names.ts`) runs again whenever another version has started on the data since it
+ * last ran (`onVersionChange`): an older hub running on the same data (an update rolled back, two versions side by side)
+ * may write the old names again after it ran. Starts of the same version skip it.
  */
 import { createHash } from 'node:crypto';
 import type { Logger } from '@ayepi/log';
@@ -40,8 +41,8 @@ export const HUB_DATA_STEPS = {
   legacyInstances: { id: 'link.legacy-instances', rev: 1, kind: 'data', since: '0.0.0' },
   /** The context-group tree and grants (`context-tree.ts`), made from the groups stored before them; kept with every write after. */
   contextGroupTree: { id: 'store.context-group-tree', rev: 1, kind: 'expand', since: '0.9.0' },
-  /** Stored tool calls and renamed fns under their one name: at every start (see above). */
-  fnNames: { id: 'store.fn-names', rev: 1, kind: 'data', since: '0.0.0', everyStart: true },
+  /** Stored tool calls and renamed fns under their one name: again after any other version started on the data (see above). */
+  fnNames: { id: 'store.fn-names', rev: 1, kind: 'data', since: '0.0.0', onVersionChange: true },
 } as const satisfies Record<string, DataStepHeader>;
 
 /** The code each recorded step runs, fingerprinted by the test that checks a changed step raised its rev. */
@@ -77,7 +78,7 @@ export function dataStep(header: DataStepHeaderInput, run: () => Promise<number>
   return { header, run };
 }
 
-/** The fn-names migration as a data step, run at every start. */
+/** The fn-names migration as a data step, run again after any other version started. */
 export function fnNamesStep(store: HubStore, log: Logger): DataStep {
   return dataStep(HUB_DATA_STEPS.fnNames, async () => {
     const report = await migrateFnNames(store, log);

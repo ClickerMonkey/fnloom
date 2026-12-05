@@ -77,6 +77,27 @@ describe('data steps', () => {
     expect((await metaAt('0.9.1').facts()).steps.map((step) => step.id)).toEqual(['demo.every', 'demo.once']);
   });
 
+  it('run a step on a version change only when another version started on the data since it last ran', async () => {
+    let runs = 0;
+    const steps = [dataStep({ id: 'demo.names', kind: 'data', since: '0.9.0', onVersionChange: true }, () => { runs += 1; return Promise.resolve(0); })];
+    const start = async (version: string): Promise<void> => {
+      await metaAt(version).recordStart();
+      await runDataSteps(store, memoryLog().log, steps, { version, clock });
+    };
+    await start('0.9.0');
+    await start('0.9.0');
+    expect(runs).toBe(1);
+    // an update runs it once
+    await start('0.9.1');
+    await start('0.9.1');
+    expect(runs).toBe(2);
+    // an older hub started on the same data meanwhile (a rollback): the newer one runs it again
+    await start('0.9.0');
+    expect(runs).toBe(3);
+    await start('0.9.1');
+    expect(runs).toBe(4);
+  });
+
   it('leave a step that fails unrecorded, so the next start runs it again', async () => {
     let fail = true;
     const steps = [dataStep({ id: 'demo.flaky', kind: 'data', since: '0.9.0' }, () => (fail ? Promise.reject(new Error('disk full')) : Promise.resolve(1)))];

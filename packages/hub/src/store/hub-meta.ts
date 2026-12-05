@@ -9,7 +9,8 @@
  * - **Data steps.** A data step (`DataStep`) is a change to stored rows the migrator can't derive from the schemas (a
  *   rename across tables, a record moved to a new shape). Each has a header (core's `DataStepHeader`: its id, kind and
  *   the version it shipped in) and runs once: once it has run, it is recorded and later starts skip it, so a start no
- *   longer rescans whole tables. A step whose work depends on more than the data says `everyStart`.
+ *   longer rescans whole tables. A step whose work depends on more than the data says `everyStart`; one
+ *   that an older hub's writes could undo says `onVersionChange` (it runs again after any other version started).
  *
  * The meta rows are plain JSON text by key (`epoch`, `version:<v>`, `step:<id>`), so a later release adds keys
  * without a migration, and an older hub ignores keys it doesn't know.
@@ -43,7 +44,11 @@ export const VersionRecord = z.object({ version: z.string(), firstAt: z.number()
 export type VersionRecord = z.infer<typeof VersionRecord>;
 
 /** A data step that ran: its header's kind, the version that ran it, when, and how many rows it changed. */
-export const StepRecord = z.object({ id: z.string(), rev: z.number().int().min(1).default(1), kind: z.string(), version: z.string(), at: z.number(), changed: z.number().int().min(0) });
+export const StepRecord = z.object({
+  id: z.string(), rev: z.number().int().min(1).default(1), kind: z.string(), version: z.string(), at: z.number(), changed: z.number().int().min(0),
+  /** How many starts each version had when it ran (a step run on a version change, `onVersionChange`). */
+  starts: z.record(z.string(), z.number().int().min(0)).optional(),
+});
 export type StepRecord = z.infer<typeof StepRecord>;
 
 /** A data step: its header and its work, which returns how many rows it changed. Idempotent: it may run again after a crash. */
@@ -144,6 +149,25 @@ export class HubMeta {
   }
 
   /**
+   * Whether a step needs no run now: recorded at its revision and, for one that runs on a version change
+   * (`onVersionChange`), last run by this version with no other version started on the data since.
+   */
+  async #done(header: DataStepHeader): Promise<boolean> {
+    const record = await this.ran(header.id, header.rev);
+    if (record === undefined) return false;
+    if (header.onVersionChange !== true) return true;
+    if (record.version !== this.#version) return false;
+    // another version started since it ran: its starts went up (or it is new)
+    const starts = record.starts ?? {};
+    return (await this.#starts()).every(([version, count]) => version === this.#version || starts[version] === count);
+  }
+
+  /** Each version's starts on this data. */
+  async #starts(): Promise<Array<[string, number]>> {
+    return (await this.#port.list(VERSION_PREFIX)).map((row) => VersionRecord.parse(JSON.parse(row.value))).map((seen) => [seen.version, seen.starts]);
+  }
+
+  /**
    * Run the steps in order: each one recorded skips (unless it runs at every start), each one that runs is recorded
    * once it succeeds. A step that throws stops the start, unrecorded, so the next start runs it again. Returns what
    * ran, by id, with the rows each changed.
@@ -155,11 +179,14 @@ export class HubMeta {
       const header = DataStepHeader.parse(step.header);
       if (seen.has(header.id)) throw new Error(`two data steps are named ${header.id}`);
       seen.add(header.id);
-      if (header.everyStart !== true && (await this.ran(header.id, header.rev)) !== undefined) continue;
+      if (header.everyStart !== true && await this.#done(header)) continue;
       const started = this.#clock();
       const changed = await step.run();
       ran[header.id] = changed;
-      const record: StepRecord = { id: header.id, rev: header.rev, kind: header.kind, version: this.#version, at: this.#clock(), changed };
+      const record: StepRecord = {
+        id: header.id, rev: header.rev, kind: header.kind, version: this.#version, at: this.#clock(), changed,
+        ...(header.onVersionChange === true ? { starts: Object.fromEntries(await this.#starts()) } : {}),
+      };
       await this.#port.set(`${STEP_PREFIX}${header.id}@${String(header.rev)}`, JSON.stringify(record));
       if (changed > 0 || header.everyStart !== true) this.#log.info('store.step.ran', { step: header.id, kind: header.kind, changed, ms: this.#clock() - started });
     }
