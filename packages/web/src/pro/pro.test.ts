@@ -127,14 +127,14 @@ describe('the admin nav', () => {
   it('has locked entries for the missing admin pages, tagged Pro, and People with its locked tabs', () => {
     const none = new Extensions();
     expect(group(none, 'models')?.entries.map((entry) => [entry.label, entry.tag])).toEqual([['Models', undefined], ['Budgets', undefined], ['Model policy', 'Pro']]);
-    expect(group(none, 'activity')?.entries.map((entry) => entry.label)).toEqual(['Runs', 'Model calls', 'Audit log']);
+    expect(group(none, 'activity')?.entries.map((entry) => entry.label)).toEqual(['Runs', 'Model calls', 'Workers', 'Audit log']);
     expect(group(none, 'people')?.entries.map((entry) => entry.id)).toEqual(['people']);
   });
 
   it('has the real pages instead once an extension brings them', () => {
     const on = registry(enterprise, ['people.manage', 'audit.export']);
     expect(group(on, 'models')?.entries.map((entry) => entry.id)).toEqual(['models', 'limits', 'extension-enterprise-model-policy']);
-    expect(group(on, 'activity')?.entries.map((entry) => entry.id)).toEqual(['runs', 'model-calls', 'extension-enterprise-audit']);
+    expect(group(on, 'activity')?.entries.map((entry) => entry.id)).toEqual(['runs', 'model-calls', 'workers', 'extension-enterprise-audit']);
   });
 });
 
