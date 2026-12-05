@@ -5,7 +5,7 @@
  */
 import { plugin } from '@ayepi/plugin';
 import { reject } from '@ayepi/core';
-import { contextInsightSlice, type ContextTrace } from '@fnloom/core';
+import { contextInsightSlice, levelReaches, type ContextTrace } from '@fnloom/core';
 import type { HubServices } from '../../boot/index.ts';
 import type { FullHandlers } from './access.ts';
 import type { authPlugin } from './auth.ts';
@@ -34,12 +34,35 @@ export function contextInsightPlugin(hub: HubServices, auth: ReturnType<typeof a
         }
         throw reject(404, 'NO_TRACE', 'there is no such trace');
       };
+      /**
+       * `readable` for a list of traces: the same rules, with each chat read once and the groups the person manages
+       * worked out once from the tree, not once per trace.
+       */
+      const listReadable = (who: Viewer): ((trace: ContextTrace) => Promise<boolean>) => {
+        const chats = new Map<string, Promise<boolean>>();
+        let managed: Promise<ReadonlySet<string>> | undefined;
+        return async (trace) => {
+          if (who.admin || trace.by === who.actor) return true;
+          if (trace.session !== undefined) {
+            const session = trace.session;
+            let inChat = chats.get(session);
+            if (inChat === undefined) {
+              inChat = hub.store.table('sessions').get(session).then((chat) => chat !== undefined && (chat.owner === who.actor || chat.participants.some((one) => one.actor === who.actor)));
+              chats.set(session, inChat);
+            }
+            if (await inChat) return true;
+          }
+          if (trace.group === undefined) return false;
+          managed ??= hub.resources.owners.tree({ actor: who.actor, admin: who.admin })
+            .then(({ groups }) => new Set(groups.filter((group) => levelReaches(group.level, 'manage')).map((group) => group.id)));
+          return (await managed).has(trace.group);
+        };
+      };
       return {
         traceContext: ({ data, user }) => insight().tracer.test(data, as(user), AbortSignal.timeout(TRACE_WAIT)),
         contextTraces: async ({ data, user }) => {
           const who = as(user);
-          const page = await insight().tracer.list(data, who, async (trace) => readable(trace, who).then(() => true, () => false));
-          return page;
+          return insight().tracer.list(data, who, listReadable(who));
         },
         contextTrace: async ({ data, user }) => readable(await hub.store.table('contextTraces').get(data.id), as(user)),
         contextCosts: ({ data, user }) => insight().costs.view(data, as(user)),

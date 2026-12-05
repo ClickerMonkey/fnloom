@@ -12,18 +12,19 @@
  * - **A dataset export**: a scope's items as JSON lines.
  */
 import {
-  ActorId, contextHomeGroup, ContextTestRecord, mintId, QualifiedName, type ContextDatasetResult, type ContextFeedbackArgs, type ContextFeedbackPage, type ContextFeedbackQuery,
+  ActorId, contextHomeGroup, ContextTestRecord, type ContextChangeAction, type ContextChangeRecord, mintId, QualifiedName, type ContextDatasetResult, type ContextFeedbackArgs, type ContextFeedbackPage, type ContextFeedbackQuery,
   type ContextFeedbackRecord, type ContextFeedbackResult, type ContextHealthView, type ContextRecord, type ContextScopeQuery, type ContextTestRun, type ContextTestSaveArgs,
   type ContextTestsRunArgs, type ContextTestsView, type ContributorRow, type ContributorsQuery, type ContributorsView, type IdRandom,
 } from '@fnloom/core';
 import { z } from 'zod';
 import { reject } from '@ayepi/core';
-import type { HubStore } from '../store/index.ts';
+import type { HubStore, Where } from '../store/index.ts';
 import { allRows, rows } from '../store/rows.ts';
 import type { ContextOwnership } from '../context-owners/service.ts';
-import { viewScope, type Viewer, type ViewScope } from './scope.ts';
+import { viewScope, type Viewer } from './scope.ts';
 import type { ContextTracer } from './trace.ts';
 import { useCount, type ContextUsageCounter } from './usage.ts';
+import { chunks, countItems, groupIn, homeGroups, newestKept, scopeItems, scopeNames, unplaced } from './reads.ts';
 
 const DAY = 86_400_000;
 
@@ -50,21 +51,17 @@ export function topicOf(text: string): string {
   return [...new Set(main)].slice(0, 2).sort().join(' ') || text.slice(0, 40);
 }
 
+/** Several reads, one after the other. */
+async function* chained<Row>(reads: ReadonlyArray<AsyncIterable<Row>>): AsyncGenerator<Row> {
+  for (const read of reads) yield* read;
+}
+
 /** The context views. */
 export class ContextViews {
   readonly #deps: ViewsDeps;
 
   constructor(deps: ViewsDeps) {
     this.#deps = deps;
-  }
-
-  /** The items of a scope (its groups' items), each once. */
-  async #items(scope: ViewScope): Promise<ContextRecord[]> {
-    const out: ContextRecord[] = [];
-    for await (const record of rows(this.#deps.store.table('context'))) {
-      if (scope.groups.has(contextHomeGroup(record))) out.push(record);
-    }
-    return out;
   }
 
   // ─── Feedback ───
@@ -99,19 +96,22 @@ export class ContextViews {
     return { id: record.id, items: record.items };
   }
 
-  /** Down votes on answers that used a scope's items, open ones first (Review). */
+  /**
+   * Down votes on answers that used a scope's items, newest first (Review). Whether a vote is open and whose it is (theirs
+   * alone for someone who doesn't manage the scope) are asked of the database; the items' groups are read by key, a page
+   * of votes at a time.
+   */
   async feedback(query: ContextFeedbackQuery, who: Viewer): Promise<ContextFeedbackPage> {
     const scope = await viewScope(this.#deps.owners(), query, who);
-    const groupOf = await this.#groupOf();
-    const out: ContextFeedbackRecord[] = [];
-    for await (const vote of rows(this.#deps.store.table('contextFeedback'), { where: { vote: 'down' }, order: [['at', 'desc']] })) {
-      if (query.open === true && vote.reviewed === true) continue;
-      if (!(scope.manages || vote.by === who.actor)) continue;
-      if (!vote.items.some((item) => scope.groups.has(groupOf(item) ?? ''))) continue;
-      out.push(vote);
-      if (out.length >= (query.limit ?? 50)) break;
-    }
-    return { items: out };
+    const { store } = this.#deps;
+    const memo = new Map<string, string | undefined>();
+    // only Review's "looked at" sets `reviewed`, and only to true
+    const where = { vote: 'down' as const, ...(query.open === true ? { reviewed: { exists: false } } : {}), ...(scope.manages ? {} : { by: who.actor }) };
+    const found = await newestKept(store.table('contextFeedback'), { where, order: [['at', 'desc']] }, query.limit ?? 50, async (page) => {
+      const groupOf = await homeGroups(store, page.flatMap((vote) => vote.items), memo);
+      return page.filter((vote) => vote.items.some((item) => scope.groups.has(groupOf(item) ?? '')));
+    });
+    return { items: found.rows };
   }
 
   /** Mark a down vote looked at. */
@@ -119,7 +119,7 @@ export class ContextViews {
     const table = this.#deps.store.table('contextFeedback');
     const vote = await table.get(id);
     if (vote === undefined) return { ok: false };
-    const groupOf = await this.#groupOf();
+    const groupOf = await homeGroups(this.#deps.store, vote.items, new Map());
     const tree = (await this.#deps.owners().tree({ actor: who.actor, admin: who.admin })).groups;
     const managed = new Set(tree.filter((group) => group.level === 'manage').map((group) => group.id));
     if (!who.admin && !vote.items.some((item) => managed.has(groupOf(item) ?? ''))) throw reject(403, 'NO_MANAGE', 'only a manager of a group the answer used can clear it');
@@ -127,26 +127,40 @@ export class ContextViews {
     return { ok: true };
   }
 
-  /** Each item's home group, read once. */
-  async #groupOf(): Promise<(name: string) => string | undefined> {
-    const groups = new Map<string, string>();
-    for await (const record of rows(this.#deps.store.table('context'))) groups.set(record.name, contextHomeGroup(record));
-    return (name) => groups.get(name);
-  }
-
   // ─── Health ───
 
   async health(query: ContextScopeQuery, who: Viewer): Promise<ContextHealthView> {
     const scope = await viewScope(this.#deps.owners(), query, who);
     const now = this.#deps.clock();
-    const items = (await this.#items(scope)).filter((record) => record.status === 'active' || record.status === 'pending_removal');
-    const used = await this.#deps.usage.used(now - 90 * DAY);
-    const times = items.map((record) => record.updatedAt);
+    const { store } = this.#deps;
+    // counted by the database over the scope's groups; only items not yet placed in a group are read
+    const live: Where<ContextRecord> = { status: { in: ['active', 'pending_removal'] } };
+    const loose = await unplaced(store, scope.groups, live);
+    const count = (where: Where<ContextRecord>, also: (record: ContextRecord) => boolean): Promise<number> => countItems(store, scope.groups, { ...live, ...where }, loose, also);
+    const used = await this.#deps.usage.used(now - 90 * DAY, loose.length === 0 ? scopeNames(scope.groups) : undefined);
+    const usedNames = [...used.values()].filter((usage) => useCount(usage) > 0).map((usage) => usage.item);
+    let usedItems = 0;
+    for (const names of chunks(usedNames)) usedItems += await count({ name: { in: names } }, () => false);
+    usedItems += loose.filter((record) => useCount(used.get(record.name)) > 0).length;
+    const [items, due, old, stale] = await Promise.all([
+      count({}, () => true),
+      count({ validUntil: { lt: now } }, (record) => record.validUntil !== undefined && record.validUntil < now),
+      count({ updatedAt: { lt: now - 180 * DAY } }, (record) => record.updatedAt < now - 180 * DAY),
+      count({ wantsMetadata: true }, (record) => record.wantsMetadata === true),
+    ]);
+    const edge = async (direction: 'asc' | 'desc'): Promise<number | undefined> => {
+      const [first] = (await store.table('context').find({ where: { ...live, group: groupIn(scope.groups) }, order: [['updatedAt', direction]], limit: 1 })).items;
+      const times = [...(first === undefined ? [] : [first.updatedAt]), ...loose.map((record) => record.updatedAt)];
+      return times.length === 0 ? undefined : direction === 'desc' ? Math.max(...times) : Math.min(...times);
+    };
+    const [newest, oldest] = await Promise.all([edge('desc'), edge('asc')]);
     const gaps = new Map<string, ContextHealthView['gaps'][number]>();
-    for await (const trace of rows(this.#deps.store.table('contextTraces'), { where: { at: { gte: now - 90 * DAY } } })) {
+    // done searches and crawls in the scope's groups (and, on the every-group view, those for no group)
+    const traced = { at: { gte: now - 90 * DAY }, status: 'done' as const };
+    const reads = [rows(store.table('contextTraces'), { where: { ...traced, group: groupIn(scope.groups) } }), ...(query.group === undefined ? [rows(store.table('contextTraces'), { where: { ...traced, group: { exists: false } } })] : [])];
+    for await (const trace of chained(reads)) {
       const text = trace.text?.trim() ?? '';
-      if (text === '' || trace.status !== 'done') continue;
-      if (trace.group === undefined ? query.group !== undefined : !scope.groups.has(trace.group)) continue;
+      if (text === '') continue;
       const kept = (trace.search?.hits ?? []).filter((hit) => hit.kept).length + trace.nodes.filter((node) => node.loaded).length;
       if (kept > 0) continue;
       const topic = topicOf(text);
@@ -157,12 +171,8 @@ export class ContextViews {
       });
     }
     return {
-      items: items.length,
-      due: items.filter((record) => record.validUntil !== undefined && record.validUntil < now).length,
-      old: items.filter((record) => record.updatedAt < now - 180 * DAY).length,
-      stale: items.filter((record) => record.wantsMetadata === true).length,
-      unused: items.filter((record) => useCount(used.get(record.name)) === 0).length,
-      ...(times.length === 0 ? {} : { newest: Math.max(...times), oldest: Math.min(...times) }),
+      items, due, old, stale, unused: items - usedItems,
+      ...(newest === undefined || oldest === undefined ? {} : { newest, oldest }),
       gaps: [...gaps.values()].sort((a, b) => b.count - a.count || b.lastAt - a.lastAt).slice(0, 20),
       crossSource: [],
     };
@@ -172,7 +182,7 @@ export class ContextViews {
 
   async tests(query: ContextScopeQuery, who: Viewer): Promise<ContextTestsView> {
     const scope = await viewScope(this.#deps.owners(), query, who);
-    const tests = (await allRows(this.#deps.store.table('contextTests'))).filter((test) => scope.groups.has(test.group));
+    const tests = await allRows(this.#deps.store.table('contextTests'), { where: { group: groupIn(scope.groups) } });
     return { tests: tests.sort((a, b) => a.createdAt - b.createdAt) };
   }
 
@@ -224,14 +234,20 @@ export class ContextViews {
 
   // ─── Contributors ───
 
+  /**
+   * The Contributors tab. Everything is asked of the database over the scope's items (a semi-join on their groups):
+   * who made each item (its create or import change, never a walk of all history), what each person and agent added
+   * and edited in the window (counted per person), proposals in the window, uses, and spend per person.
+   */
   async contributors(query: ContributorsQuery, who: Viewer): Promise<ContributorsView> {
     const scope = await viewScope(this.#deps.owners(), query, who);
     if (!scope.manages) throw reject(403, 'NO_MANAGE', 'only a manager of this group sees its contributors');
     const { store } = this.#deps;
     const to = this.#deps.clock();
     const from = to - query.days * DAY;
-    const items = await this.#items(scope);
-    const inScope = new Map<string, (typeof items)[number]>(items.map((record) => [record.name, record]));
+    // the scope's items as a filter on another table's name column: a semi-join, and the few items not yet placed by name
+    const loose = (await unplaced(store, scope.groups)).map((record) => record.name);
+    const nameFilters: Array<NonNullable<Where<ContextChangeRecord>['name']>> = [scopeNames(scope.groups), ...chunks(loose).map((names) => ({ in: names }))];
     const rowsBy = new Map<string, ContributorRow>();
     const row = (actor: ActorId, agent: boolean): ContributorRow => {
       const key = `${actor}\u0000${agent ? 'agent' : 'person'}`;
@@ -241,20 +257,28 @@ export class ContextViews {
       rowsBy.set(key, was);
       return was;
     };
-    // who made each item, and whether by an agent: its first change
-    const madeBy = new Map<string, { actor: ActorId; agent: boolean; at: number }>();
-    for await (const change of rows(store.table('contextChanges'))) {
-      if (!inScope.has(change.name)) continue;
-      if (change.action === 'create' || change.action === 'import') {
+    // who made each item, and whether by an agent: its first create or import (the changes' snapshots left unread)
+    const madeBy = new Map<QualifiedName, { actor: ActorId; agent: boolean; at: number }>();
+    for (const name of nameFilters) {
+      for await (const change of rows(store.table('contextChanges'), { where: { action: { in: ['create', 'import'] }, name }, unread: { snapshot: undefined } })) {
         const was = madeBy.get(change.name);
         if (was === undefined || change.at < was.at) madeBy.set(change.name, { actor: change.by, agent: change.run !== undefined, at: change.at });
       }
-      if (change.at < from) continue;
-      if (change.action === 'create' || change.action === 'import' || change.action === 'split') row(change.by, change.run !== undefined).added += 1;
-      else if (change.action === 'edit' || change.action === 'revert' || change.action === 'merge') row(change.by, change.run !== undefined).edited += 1;
     }
-    for await (const proposal of rows(store.table('contextProposals'), { where: { createdAt: { gte: from } } })) {
-      if (!scope.groups.has(proposal.group)) continue;
+    // the window's additions and edits, counted per person, by people and by their agents
+    const counted = async (actions: readonly ContextChangeAction[], agent: boolean, add: (one: ContributorRow, count: number) => void): Promise<void> => {
+      for (const name of nameFilters) {
+        for (const total of await store.table('contextChanges').totals({ where: { at: { gte: from }, action: { in: [...actions] }, run: { exists: agent }, name }, sum: [], by: 'by' })) {
+          const actor = ActorId.safeParse(total.group);
+          if (actor.success) add(row(actor.data, agent), total.count);
+        }
+      }
+    };
+    for (const agent of [false, true]) {
+      await counted(['create', 'import', 'split'], agent, (one, count) => { one.added += count; });
+      await counted(['edit', 'revert', 'merge'], agent, (one, count) => { one.edited += count; });
+    }
+    for await (const proposal of rows(store.table('contextProposals'), { where: { createdAt: { gte: from }, group: groupIn(scope.groups) } })) {
       const one = row(proposal.by, proposal.run !== undefined);
       one.proposals.made += 1;
       if (proposal.status !== 'open') one.proposals[proposal.status] += 1;
@@ -263,7 +287,7 @@ export class ContextViews {
         for (const name of proposal.items) { const maker = madeBy.get(name); if (maker !== undefined) row(maker.actor, maker.agent).problems += 1; }
       }
     }
-    const used = await this.#deps.usage.used(from);
+    const used = await this.#deps.usage.used(from, loose.length === 0 ? scopeNames(scope.groups) : undefined);
     for (const [name, maker] of madeBy) {
       const usage = used.get(name);
       const one = row(maker.actor, maker.agent);
@@ -271,26 +295,27 @@ export class ContextViews {
       one.feedback.up += usage?.liked ?? 0;
       one.feedback.down += usage?.disliked ?? 0;
     }
-    // survival: of what they made 30 (90) or more days ago, the share still in use
-    const survival = (days: number, actor: ActorId, agent: boolean): number | undefined => {
-      const made = [...madeBy].filter(([, maker]) => maker.actor === actor && maker.agent === agent && maker.at <= to - days * DAY);
+    // survival: of what they made 30 (90) or more days ago, the share still active, counted by the database
+    const survival = async (days: number, actor: ActorId, agent: boolean): Promise<number | undefined> => {
+      const made = [...madeBy].filter(([, maker]) => maker.actor === actor && maker.agent === agent && maker.at <= to - days * DAY).map(([name]) => name);
       if (made.length === 0) return undefined;
-      return made.filter(([name]) => { const record = inScope.get(name); return record !== undefined && record.status === 'active'; }).length / made.length;
+      let active = 0;
+      for (const names of chunks(made)) active += await store.table('context').count({ name: { in: names }, status: 'active' });
+      return active / made.length;
     };
-    for await (const share of rows(store.table('modelCallShares'), { where: { at: { gte: from } } })) {
-      const actor = ActorId.safeParse(share.actor);
-      if (!scope.groups.has(share.group) || !actor.success) continue;
-      row(actor.data, false).cost += share.cost;
+    for (const total of await store.table('modelCallShares').totals({ where: { at: { gte: from }, group: groupIn(scope.groups) }, sum: ['cost'], by: 'actor' })) {
+      const actor = ActorId.safeParse(total.group);
+      if (actor.success) row(actor.data, false).cost += total.sums['cost'] ?? 0;
     }
-    const out = [...rowsBy.values()].map((one): ContributorRow => {
+    const out = await Promise.all([...rowsBy.values()].map(async (one): Promise<ContributorRow> => {
       const decided = one.proposals.accepted + one.proposals.partial + one.proposals.rejected + one.proposals.expired;
-      const s30 = survival(30, one.actor, one.agent);
-      const s90 = survival(90, one.actor, one.agent);
+      const s30 = await survival(30, one.actor, one.agent);
+      const s90 = await survival(90, one.actor, one.agent);
       return {
         ...one, ...(decided === 0 ? {} : { acceptance: (one.proposals.accepted + one.proposals.partial) / decided }),
         ...(s30 === undefined ? {} : { survival30: s30 }), ...(s90 === undefined ? {} : { survival90: s90 }),
       };
-    });
+    }));
     return { rows: out.sort((a, b) => b.added + b.edited - (a.added + a.edited) || b.cost - a.cost), from, to };
   }
 
@@ -298,8 +323,8 @@ export class ContextViews {
 
   async dataset(query: ContextScopeQuery, who: Viewer): Promise<ContextDatasetResult> {
     const scope = await viewScope(this.#deps.owners(), query, who);
-    const items = (await this.#items(scope)).filter((record) => record.status === 'active');
-    const lines = items.map((record) => JSON.stringify({
+    const lines: string[] = [];
+    for await (const record of scopeItems(this.#deps.store, scope.groups, { status: 'active' })) lines.push(JSON.stringify({
       name: record.name, group: contextHomeGroup(record), title: record.decl.title ?? record.decl.description, question: record.decl.question ?? null,
       when: record.decl.when ?? null, text: record.decl.content ?? record.decl.description, tags: record.decl.tags, updatedAt: record.updatedAt,
     }));

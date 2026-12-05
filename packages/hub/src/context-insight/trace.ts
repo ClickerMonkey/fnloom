@@ -16,6 +16,7 @@ import {
   type TraceNode, type TraceStep, type TurnId,
 } from '@fnloom/core';
 import type { Logger } from '@ayepi/log';
+import { reject } from '@ayepi/core';
 import type { AccessScope } from '../access/index.ts';
 import { seesContextNamed } from '../access/scope.ts';
 import type { EventBus } from '../bus.ts';
@@ -27,7 +28,7 @@ import type { LlmGateway } from '../execution/index.ts';
 import type { Asker, FnSearch } from '../fns/index.ts';
 import type { Decider } from '../models/index.ts';
 import { structuredAnswer } from '../models/structured.ts';
-import type { HubStore } from '../store/index.ts';
+import type { HubStore, Where } from '../store/index.ts';
 
 /** What a test's model calls are recorded as. */
 export const TRACE_PURPOSE = 'ctx_trace';
@@ -220,26 +221,37 @@ export class ContextTracer {
 
   /**
    * Saved traces, newest first, that `may` lets the person read: of a turn, run or chat, or of a group (and those under
-   * it) or every group; a page at a time.
+   * it) or every group; a page at a time. The turn, run, chat, kind and groups are asked of the database; `may` (who
+   * may read a trace) runs on what that finds, and a read stops after `MAX_TRACE_PAGES` store pages with a cursor to
+   * go on from. The cursor is exact: it remembers where in a store page the last page stopped.
    */
   async list(query: ContextTracesQuery, who: TraceWho, may: (trace: ContextTrace) => Promise<boolean>): Promise<ContextTracesPage> {
     const limit = query.limit ?? 50;
-    const where = query.turn !== undefined ? { turn: query.turn } : query.run !== undefined ? { run: query.run } : query.session !== undefined ? { session: query.session } : {};
-    const groups = query.group === undefined ? undefined : query.justThisGroup === true ? new Set([query.group]) : subtreeOf(query.group, (await this.#deps.owners().tree({ actor: who.actor, admin: who.admin })).groups);
+    const where: Where<ContextTrace> = query.turn !== undefined ? { turn: query.turn } : query.run !== undefined ? { run: query.run } : query.session !== undefined ? { session: query.session } : {};
+    if (query.kind !== undefined) where.kind = query.kind;
+    if (query.group !== undefined) {
+      const groups = query.justThisGroup === true ? new Set([query.group]) : subtreeOf(query.group, (await this.#deps.owners().tree({ actor: who.actor, admin: who.admin })).groups);
+      where.group = { in: [...groups] };
+    }
+    const table = this.#deps.store.table('contextTraces');
     const items: ContextTraceSummary[] = [];
-    let cursor = query.cursor;
-    for (;;) {
-      const page = await this.#deps.store.table('contextTraces').find({ where, order: [['at', 'desc']], limit: 100, ...(cursor === undefined ? {} : { cursor }) });
-      for (const trace of page.items) {
-        if (query.kind !== undefined && trace.kind !== query.kind) continue;
-        if (groups !== undefined && (trace.group === undefined || !groups.has(trace.group))) continue;
-        if (!await may(trace)) continue;
+    let { store, skip } = traceCursor(query.cursor);
+    for (let pages = 0; pages < MAX_TRACE_PAGES; pages++) {
+      const page = await table.find({ where, order: [['at', 'desc']], limit: Math.min(100, limit + 1), ...(store === undefined ? {} : { cursor: store }) });
+      for (let i = skip; i < page.items.length; i++) {
+        const trace = page.items[i];
+        if (trace === undefined || !await may(trace)) continue;
         items.push(summaryOf(trace));
-        if (items.length >= limit) return { items, ...(page.cursor === undefined ? {} : { cursor: page.cursor }) };
+        if (items.length >= limit) {
+          const next = i + 1 < page.items.length ? `${String(i + 1)}:${store ?? ''}` : page.cursor === undefined ? undefined : `0:${page.cursor}`;
+          return { items, ...(next === undefined ? {} : { cursor: next }) };
+        }
       }
       if (page.cursor === undefined) return { items };
-      cursor = page.cursor;
+      store = page.cursor;
+      skip = 0;
     }
+    return { items, cursor: `0:${store ?? ''}` };
   }
 
   /** Remove the traces past their keeping; how many. */
@@ -430,6 +442,19 @@ export class ContextTracer {
     await this.save(done);
     return done;
   }
+}
+
+/** The most store pages one page of the traces list reads before it answers with a cursor to go on from. */
+const MAX_TRACE_PAGES = 20;
+
+/** The store cursor and the rows of its page already seen, from a traces list cursor (`<skip>:<store cursor>`). */
+function traceCursor(cursor: string | undefined): { store: string | undefined; skip: number } {
+  if (cursor === undefined) return { store: undefined, skip: 0 };
+  const at = cursor.indexOf(':');
+  const skip = at < 0 ? Number.NaN : Number.parseInt(cursor.slice(0, at), 10);
+  if (!Number.isSafeInteger(skip) || skip < 0) throw reject(400, 'BAD_CURSOR', 'That cursor is not one this list gave out.');
+  const store = cursor.slice(at + 1);
+  return { store: store === '' ? undefined : store, skip };
 }
 
 /** A group and every group under it, from the groups a person sees. */

@@ -5,15 +5,16 @@
  * receipts of its imports. A person who doesn't manage the scope sees only the spend on items they own.
  */
 import {
-  COST_OP_WORDS, ContextCostOp, ContextCostsQuery, spendDay, type BudgetRule, type ContextBudgetUse, type ContextCostsView, type ContextReceipt, type ContextSpendDay, type CostBucket,
+  ActorId, COST_OP_WORDS, ContextCostOp, ContextCostsQuery, spendDay, type BudgetRule, type ContextBudgetUse, type ContextCostsView, type ContextReceipt, type ContextSpendDay, type CostBucket,
   type CostPerUseful, type CostPoint, type CostSlice, type ModelCallShare,
 } from '@fnloom/core';
-import type { HubStore } from '../store/index.ts';
+import { selectOf, type HubStore, type Where } from '../store/index.ts';
 import { allRows, rows } from '../store/rows.ts';
 import type { SpendReader } from '../execution/spend.ts';
 import type { ContextOwnership } from '../context-owners/service.ts';
 import { budgetLabel } from '../execution/spend.ts';
 import { viewScope, type Viewer, type ViewScope } from './scope.ts';
+import { groupIn } from './reads.ts';
 import type { ContextUsageCounter } from './usage.ts';
 import { useCount } from './usage.ts';
 
@@ -77,7 +78,36 @@ export class ContextCosts {
     const scope = await viewScope(this.#deps.owners(), query, who);
     const to = this.#deps.clock();
     const from = to - query.days * DAY;
-    const names = await this.#names();
+    // the scope's groups, whose spend (theirs alone for someone who doesn't manage it) and the source asked about: all asked of the database
+    const kept = { group: groupIn(scope.groups), ...(scope.manages ? {} : { owner: who.actor }), ...(query.source === undefined ? {} : { source: query.source }) };
+    const series = buckets(from, to, query.bucket);
+    const at = new Map(series.map((point) => [point.bucket, point]));
+    const by = { op: new Map<string, CostSlice>(), source: new Map<string, CostSlice>(), owner: new Map<string, CostSlice>(), group: new Map<string, CostSlice>(), model: new Map<string, CostSlice>(), actor: new Map<string, CostSlice>() };
+    const stackKeys = new Map<string, number>();
+    let total = 0;
+    let calls = 0;
+    let computeMs = 0;
+    const fromDay = spendDay(from);
+    const daily = this.#deps.store.table('contextSpendDaily');
+    for await (const row of rows(daily, { where: { ...kept, day: { gte: fromDay } } })) {
+      total += row.cost;
+      calls += row.calls;
+      computeMs += row.computeMs;
+      for (const kind of ['op', 'source', 'owner', 'group', 'model', 'actor'] as const) addTo(by[kind], row[kind], '', row);
+      const point = at.get(bucketOf(row.day, query.bucket).key);
+      const stack = row[query.stack];
+      if (point !== undefined) {
+        point.total += row.cost;
+        point.parts[stack] = (point.parts[stack] ?? 0) + row.cost;
+      }
+      stackKeys.set(stack, (stackKeys.get(stack) ?? 0) + row.cost);
+    }
+    // the window before, added up per day by the database
+    let previous = 0;
+    for (const day of await daily.totals({ where: { ...kept, day: { gte: spendDay(from - query.days * DAY) } }, sum: ['cost'], by: 'day' })) {
+      if (String(day.group) < fromDay) previous += day.sums['cost'] ?? 0;
+    }
+    const names = await this.#names([...by.owner.keys(), ...by.actor.keys()]);
     const label = (kind: 'op' | 'source' | 'owner' | 'group' | 'model' | 'actor', key: string): string => {
       switch (kind) {
         case 'op': { const op = ContextCostOp.safeParse(key); return op.success ? COST_OP_WORDS[op.data] : key; }
@@ -87,88 +117,75 @@ export class ContextCosts {
         case 'model': return key === '' ? 'Computer time' : key;
       }
     };
-    const keep = (row: { readonly group: string; readonly owner: string; readonly source: string }): boolean => scope.groups.has(row.group)
-      && (scope.manages || row.owner === who.actor)
-      && (query.source === undefined || row.source === query.source);
-    const series = buckets(from, to, query.bucket);
-    const at = new Map(series.map((point) => [point.bucket, point]));
-    const by = { op: new Map<string, CostSlice>(), source: new Map<string, CostSlice>(), owner: new Map<string, CostSlice>(), group: new Map<string, CostSlice>(), model: new Map<string, CostSlice>(), actor: new Map<string, CostSlice>() };
-    const stackKeys = new Map<string, number>();
-    let total = 0;
-    let previous = 0;
-    let calls = 0;
-    let computeMs = 0;
-    const fromDay = spendDay(from);
-    for await (const row of rows(this.#deps.store.table('contextSpendDaily'), { where: { day: { gte: spendDay(from - query.days * DAY) } } })) {
-      if (!keep(row)) continue;
-      if (row.day < fromDay) { previous += row.cost; continue; }
-      total += row.cost;
-      calls += row.calls;
-      computeMs += row.computeMs;
-      for (const kind of ['op', 'source', 'owner', 'group', 'model', 'actor'] as const) addTo(by[kind], row[kind], label(kind, row[kind]), row);
-      const point = at.get(bucketOf(row.day, query.bucket).key);
-      const stack = row[query.stack];
-      if (point !== undefined) {
-        point.total += row.cost;
-        point.parts[stack] = (point.parts[stack] ?? 0) + row.cost;
-      }
-      stackKeys.set(stack, (stackKeys.get(stack) ?? 0) + row.cost);
-    }
-    const shares = await this.#shares(from, scope, keep);
+    const labelled = (kind: keyof typeof by): Map<string, CostSlice> => new Map([...by[kind]].map(([key, slice]) => [key, { ...slice, label: label(kind, key) }]));
+    const shares: Where<ModelCallShare> = { ...kept, at: { gte: from } };
+    const bySource = await this.#slices(shares, 'source', (key) => label('source', key));
     return {
       from, to, total, previous, calls, computeMs, stack: query.stack, series,
       keys: [...stackKeys].sort((a, b) => b[1] - a[1]).map(([key]) => ({ key, label: label(query.stack, key) })),
-      by: { op: sorted(by.op, 20), source: sorted(by.source), owner: sorted(by.owner), group: sorted(by.group), model: sorted(by.model), actor: sorted(by.actor) },
-      top: this.#top(shares, label),
-      perUseful: await this.#perUseful(shares, from, label),
+      by: { op: sorted(labelled('op'), 20), source: sorted(labelled('source')), owner: sorted(labelled('owner')), group: sorted(labelled('group')), model: sorted(labelled('model')), actor: sorted(labelled('actor')) },
+      top: await this.#top(shares, bySource),
+      perUseful: await this.#perUseful(shares, bySource, from),
       budgets: await this.#budgets(scope, to),
-      receipts: await this.#receipts(scope, from, who.actor, query.source),
+      receipts: await this.#receipts(kept, from, scope.manages ? undefined : who.actor),
     };
   }
 
-  /** People's names, by id. */
-  async #names(): Promise<Map<string, string>> {
-    return new Map((await allRows(this.#deps.store.table('actors'))).map((actor) => [actor.id, actor.name]));
+  /** Some people's names, by id (each read by key). */
+  async #names(ids: readonly string[]): Promise<Map<string, string>> {
+    const wanted = [...new Set(ids)].filter((id) => id !== '');
+    const table = this.#deps.store.table('actors');
+    const found = await Promise.all(wanted.map(async (id) => { const parsed = ActorId.safeParse(id); return parsed.success ? table.get(parsed.data) : undefined; }));
+    return new Map(found.flatMap((actor) => (actor === undefined ? [] : [[actor.id, actor.name] as const])));
   }
 
-  /** The share rows in the window the scope keeps. */
-  async #shares(from: number, scope: ViewScope, keep: (row: ModelCallShare) => boolean): Promise<ModelCallShare[]> {
-    const out: ModelCallShare[] = [];
-    const where = scope.group !== undefined && scope.groups.size === 1 ? { group: scope.group.id, at: { gte: from } } : { at: { gte: from } };
-    for await (const share of rows(this.#deps.store.table('modelCallShares'), { where })) {
-      if (keep(share)) out.push(share);
+  /**
+   * The share rows' spend per value of one column, added up by the database: cost, tokens and computer time, and as
+   * calls the shares that were model calls.
+   */
+  async #slices(where: Where<ModelCallShare>, column: 'item' | 'source' | 'sourceFile', label: (key: string) => string): Promise<Map<string, CostSlice>> {
+    const table = this.#deps.store.table('modelCallShares');
+    const [spent, called] = await Promise.all([
+      table.totals({ where, sum: ['cost', 'tokens', 'computeMs'], by: column }),
+      table.totals({ where: { ...where, call: { exists: true } }, sum: [], by: column }),
+    ]);
+    const calls = new Map(called.map((one) => [String(one.group ?? ''), one.count]));
+    const out = new Map<string, CostSlice>();
+    for (const one of spent) {
+      const key = String(one.group ?? '');
+      out.set(key, { key, label: label(key), cost: one.sums['cost'] ?? 0, calls: calls.get(key) ?? 0, tokens: one.sums['tokens'] ?? 0, computeMs: one.sums['computeMs'] ?? 0 });
     }
     return out;
   }
 
   /** The costliest items, files and sources. */
-  #top(shares: readonly ModelCallShare[], label: (kind: 'source', key: string) => string): ContextCostsView['top'] {
-    const items = new Map<string, CostSlice>();
+  async #top(where: Where<ModelCallShare>, bySource: ReadonlyMap<string, CostSlice>): Promise<ContextCostsView['top']> {
+    const items = await this.#slices(where, 'item', (key) => key);
+    items.delete('');
     const files = new Map<string, CostSlice>();
-    const sources = new Map<string, CostSlice>();
-    for (const share of shares) {
-      const row = { cost: share.cost, calls: share.call === undefined ? 0 : 1, tokens: share.tokens, computeMs: share.computeMs ?? 0 };
-      if (share.item !== '') addTo(items, share.item, share.item, row);
-      if (share.sourceFile !== undefined) addTo(files, `${share.source}\u0000${share.sourceFile}`, share.sourceFile, row);
-      if (share.source !== '') addTo(sources, share.source, label('source', share.source), row);
+    // files per source, so two sources' files of one name stay apart
+    for (const source of bySource.keys()) {
+      for (const [file, slice] of await this.#slices({ ...where, source, sourceFile: { exists: true } }, 'sourceFile', (key) => key)) {
+        const key = `${source}\u0000${file}`;
+        files.set(key, { ...slice, key });
+      }
     }
+    const sources = new Map([...bySource].filter(([key]) => key !== ''));
     return { items: sorted(items), files: sorted(files), sources: sorted(sources) };
   }
 
   /** Per source: what was spent on its items, how many were used at least once in the window, and the cost per used item. */
-  async #perUseful(shares: readonly ModelCallShare[], from: number, label: (kind: 'source', key: string) => string): Promise<CostPerUseful[]> {
-    const used = await this.#deps.usage.used(from);
-    const per = new Map<string, { cost: number; items: Set<string> }>();
-    for (const share of shares) {
-      const was = per.get(share.source) ?? { cost: 0, items: new Set<string>() };
-      was.cost += share.cost;
-      if (share.item !== '') was.items.add(share.item);
-      per.set(share.source, was);
+  async #perUseful(where: Where<ModelCallShare>, bySource: ReadonlyMap<string, CostSlice>, from: number): Promise<CostPerUseful[]> {
+    // the uses of the items that had spend here, the items read by the database from the same shares
+    const used = await this.#deps.usage.used(from, selectOf('modelCallShares', 'item', where));
+    const table = this.#deps.store.table('modelCallShares');
+    const out: CostPerUseful[] = [];
+    for (const [key, slice] of bySource) {
+      const items = (await table.totals({ where: { ...where, source: key }, sum: [], by: 'item' })).map((one) => String(one.group ?? '')).filter((item) => item !== '');
+      const count = items.filter((item) => useCount(used.get(item)) > 0).length;
+      out.push({ key, label: slice.label, cost: slice.cost, used: count, items: items.length, ...(count === 0 ? {} : { perUsed: slice.cost / count }) });
     }
-    return [...per].map(([key, { cost, items }]) => {
-      const count = [...items].filter((item) => useCount(used.get(item)) > 0).length;
-      return { key, label: label('source', key), cost, used: count, items: items.size, ...(count === 0 ? {} : { perUsed: cost / count }) };
-    }).sort((a, b) => b.cost - a.cost);
+    return out.sort((a, b) => b.cost - a.cost);
   }
 
   /** The budgets on the scope's groups (and the groups above the one asked about) and on sources, with their use and forecast. */
@@ -194,14 +211,10 @@ export class ContextCosts {
     return Math.max(spent, (recent / span) * rule.period.window);
   }
 
-  /** The scope's latest receipts. */
-  async #receipts(scope: ViewScope, from: number, who: string, source: string | undefined): Promise<ContextReceipt[]> {
-    const out: ContextReceipt[] = [];
-    for await (const receipt of rows(this.#deps.store.table('contextReceipts'), { where: { startedAt: { gte: from } }, order: [['startedAt', 'desc']] })) {
-      if (scope.groups.has(receipt.group) && (scope.manages || receipt.by === who) && (source === undefined || receipt.source === source)) out.push(receipt);
-      if (out.length >= 20) break;
-    }
-    return out;
+  /** The scope's latest receipts (by the same groups, person and source as the spend). */
+  async #receipts(kept: { readonly group: { in: string[] }; readonly source?: string }, from: number, by: ActorId | undefined): Promise<ContextReceipt[]> {
+    const where: Where<ContextReceipt> = { group: kept.group, startedAt: { gte: from }, ...(by === undefined ? {} : { by }), ...(kept.source === undefined ? {} : { source: kept.source }) };
+    return (await this.#deps.store.table('contextReceipts').find({ where, order: [['startedAt', 'desc']], limit: 20 })).items;
   }
 }
 
