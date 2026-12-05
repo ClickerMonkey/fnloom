@@ -58,7 +58,9 @@ export default feature({
       await ctx.shot('add-link');
       await page.click(tid('link-save'));
       await page.waitForFunction((n: number) => document.querySelectorAll('[data-testid="links-out"] [data-testid="context-link"]').length > n, { timeout: 15_000 }, before);
-      check(!new URL(page.url()).searchParams.has('link'), 'saving closes the dialog (and its URL key)');
+      // the new link can show a moment before the dialog's close reaches the URL
+      const closed = await page.waitForFunction(() => !new URL(location.href).searchParams.has('link'), { timeout: 5_000 }).then(() => true, () => false);
+      check(closed, 'saving closes the dialog (and its URL key)');
       await settle(page);
       await ctx.shot('linked');
 

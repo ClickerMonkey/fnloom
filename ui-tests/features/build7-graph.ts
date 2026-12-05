@@ -62,9 +62,14 @@ export default feature({
         await page.keyboard.press('Escape');
       } else {
         await page.mouse.move(fn.x, fn.y);
-        const hover = await page.waitForSelector(tid('graph-hover'), { timeout: 5_000 });
-        const text = await hover?.evaluate((el) => el.textContent);
-        check(text?.includes('Mode') === true && text.includes(fn.id.slice(3)), 'hovering a node shows its name and facts');
+        await page.waitForSelector(tid('graph-hover'), { timeout: 5_000 });
+        // the card shows at once; its facts follow when they load
+        const name = fn.id.slice(3);
+        const shown = await page.waitForFunction((n: string) => {
+          const text = document.querySelector('[data-testid="graph-hover"]')?.textContent ?? '';
+          return text.includes('Mode') && text.includes(n);
+        }, { timeout: 10_000 }, name).then(() => true, () => false);
+        check(shown, 'hovering a node shows its name and facts');
       }
       await settle(page);
       await shot('global');
