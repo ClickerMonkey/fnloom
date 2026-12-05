@@ -17,6 +17,11 @@ import {
 } from '../logic/sources.ts';
 import type { SourcePick, SourcesStore } from '../state/sources.ts';
 import SourcePicker from './SourcePicker.vue';
+import { useExtensions } from '../../../extensions/inject.ts';
+import { EDITIONS } from '../../../pro/catalog.ts';
+import { missingSourceKind } from '../../../pro/missing.ts';
+import ProLink from '../../../pro/ProLink.vue';
+import ProNote from '../../../pro/ProNote.vue';
 import SourcePreviewCard from './SourcePreviewCard.vue';
 
 const props = withDefaults(defineProps<{
@@ -52,6 +57,14 @@ const editing = computed(() => props.source !== undefined);
 const steps = computed(() => (editing.value ? EDIT_STEPS : NEW_STEPS));
 const at = computed(() => steps.value.indexOf(step.value));
 const kindInfo = computed(() => props.kinds.find((one) => one.kind === draft.value.kind));
+const registry = useExtensions();
+/** The edition a locked kind comes with (Google Drive and Dropbox: Pro; git and SharePoint: Enterprise). */
+const lockedBy = (kind: SourceKind) => missingSourceKind(registry, kind);
+/** What a locked kind says: which edition has it (or will). */
+function lockedWords(kind: SourceKind): string | undefined {
+  const feature = lockedBy(kind);
+  return feature === undefined ? undefined : `${feature.status === 'coming' ? 'Coming to' : 'With'} ${EDITIONS[feature.edition].name}.`;
+}
 const modes = computed(() => scheduleModes(props.kinds, draft.value.kind));
 
 watch(open, (isOpen) => {
@@ -186,9 +199,13 @@ const liveNote = computed(() => (draft.value.kind === 'local-folder' ? 'A folder
         <UiIcon :name="info.available ? KIND_ICONS[info.kind] : 'key'" :size="20" />
         <span class="kind-text">
           <strong>{{ info.label || KIND_WORDS[info.kind] }}</strong>
-          <span class="dim">{{ info.available ? info.about : (info.unavailable ?? 'Not on this hub yet.') }}</span>
+          <span class="dim">{{ info.available ? info.about : (lockedWords(info.kind) ?? info.unavailable ?? 'Not on this hub yet.') }}</span>
         </span>
       </button>
+      <p v-if="kinds.some((info) => !info.available && lockedBy(info.kind))" class="locked-links" data-testid="source-kinds-locked">
+        <ProLink v-if="kinds.some((info) => !info.available && lockedBy(info.kind)?.edition === 'pro')" edition="pro" quiet />
+        <ProLink v-if="kinds.some((info) => !info.available && lockedBy(info.kind)?.edition === 'enterprise')" edition="enterprise" quiet />
+      </p>
     </div>
 
     <div v-else-if="step === 'basics'" class="form">
@@ -197,6 +214,7 @@ const liveNote = computed(() => (draft.value.kind === 'local-folder' ? 'A folder
         v-if="!editing" :model-value="draft.group" :options="groupOptions" label="Group" hint="Everything it imports goes here, and the group decides who sees it." required
         @update:model-value="set('group', $event)"
       />
+      <ProNote v-if="!editing" page="source-group" />
     </div>
 
     <div v-else-if="step === 'files'" class="form">
@@ -281,6 +299,7 @@ const liveNote = computed(() => (draft.value.kind === 'local-folder' ? 'A folder
 .kind { display: flex; gap: var(--space-2); align-items: flex-start; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); color: var(--text); text-align: left; cursor: pointer; }
 .kind.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .kind.locked { opacity: 0.6; cursor: not-allowed; }
+.locked-links { display: flex; flex-wrap: wrap; gap: var(--space-4); margin: 0; grid-column: 1 / -1; }
 .kind-text { display: grid; gap: 2px; }
 .form { display: grid; gap: var(--space-3); }
 .row { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: flex-end; }

@@ -109,7 +109,7 @@ describe('the Context page', () => {
     const review = await start('/context?group=shared&tab=review');
     expect(review.app.get('[data-testid="review-feedback"]').text()).toContain('It quoted last year’s holiday rate.');
     const contributors = await start('/context?group=shared&tab=contributors');
-    expect(contributors.app.get('[data-testid="contributors-placeholder"]').text()).toContain('fnloom Enterprise');
+    expect(contributors.app.get('[data-testid="contributors-placeholder"]').text()).toContain('fnloom Pro');
   });
 
   it('keeps "Just this group" on the hub, and starts from the hub’s choice on another device', async () => {

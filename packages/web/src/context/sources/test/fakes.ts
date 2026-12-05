@@ -23,10 +23,10 @@ export const SAMPLE_KINDS: SourceKindInfo[] = [
   { kind: 'zip', label: 'Zip file', about: 'Upload a .zip; upload it again to sync.', listing: 'hub', schedules: ['manual'], available: true },
   { kind: 'files', label: 'Files', about: 'Pick files on this computer.', listing: 'client', schedules: ['manual'], available: true },
   { kind: 'local-folder', label: 'Folder on this computer', about: 'Pick a folder; keep the tab open while it syncs.', listing: 'client', schedules: ['manual', 'periodic'], available: true },
-  { kind: 'google-drive', label: 'Google Drive', about: 'A Drive folder.', listing: 'hub', schedules: ['manual', 'periodic', 'live'], available: false, unavailable: 'Coming later, in Pro and Enterprise.' },
+  { kind: 'google-drive', label: 'Google Drive', about: 'A Drive folder.', listing: 'hub', schedules: ['manual', 'periodic', 'live'], available: false, unavailable: 'Coming later, in Enterprise.' },
   { kind: 'sharepoint', label: 'SharePoint', about: 'A SharePoint library.', listing: 'hub', schedules: ['manual', 'periodic', 'live'], available: false, unavailable: 'Coming later, in Enterprise.' },
-  { kind: 'gitlab', label: 'GitLab', about: 'A repository.', listing: 'hub', schedules: ['manual', 'periodic', 'live'], available: false, unavailable: 'Coming later, in Pro and Enterprise.' },
-  { kind: 'dropbox', label: 'Dropbox', about: 'A Dropbox folder.', listing: 'hub', schedules: ['manual', 'periodic', 'live'], available: false, unavailable: 'Coming later, in Pro and Enterprise.' },
+  { kind: 'gitlab', label: 'GitLab', about: 'A repository.', listing: 'hub', schedules: ['manual', 'periodic', 'live'], available: false, unavailable: 'Coming later, in Enterprise.' },
+  { kind: 'dropbox', label: 'Dropbox', about: 'A Dropbox folder.', listing: 'hub', schedules: ['manual', 'periodic', 'live'], available: false, unavailable: 'Coming later, in Enterprise.' },
 ];
 
 /** A source record with its defaults. */

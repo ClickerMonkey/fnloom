@@ -57,7 +57,7 @@ export interface SourceKindDriver {
 const LATER: Readonly<Partial<Record<SourceKind, { readonly label: string; readonly about: string; readonly why: string }>>> = {
   'google-drive': { label: 'Google Drive', about: 'A Drive folder, kept in step through its change feed.', why: 'Coming in a later build, for Pro and Enterprise.' },
   sharepoint: { label: 'SharePoint', about: 'A SharePoint library or OneDrive folder.', why: 'Coming in a later build, for Enterprise.' },
-  gitlab: { label: 'GitLab', about: 'A repository\'s files at a branch, updated on every push.', why: 'Coming in a later build, for Pro and Enterprise.' },
+  gitlab: { label: 'GitLab', about: 'A repository\'s files at a branch, updated on every push.', why: 'Coming in a later build, for Enterprise.' },
   dropbox: { label: 'Dropbox', about: 'A Dropbox folder, kept in step through its change feed.', why: 'Coming in a later build, for Pro and Enterprise.' },
 };
 

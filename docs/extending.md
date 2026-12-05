@@ -596,10 +596,18 @@ sign-in limits and proxy setting are the hub's own, in Settings › Hub.
 
 **What fnloom Pro and Enterprise add, while missing** (`packages/web/src/pro/catalog.ts`): each feature names where the
 app shows it while no extension brings it (a locked People tab, a locked admin page at `/admin/pro/<id>` in the nav
-group its real page joins, a note on an existing page, a locked Context tab, or only the list in Settings › Hub) and
-what makes it real: a People tab, admin page or Settings section with the same id, a capability that is on, or a
-bigger hub. Register the real page under that id (`users`, `service-accounts`, `model-policy`, `audit`, …) and the
-placeholder goes away on its own; a page whose capability is off isn't registered, so its placeholder stays.
+group its real page joins, a note on an existing page, a locked Context tab, locked kinds of source in the Sources
+tab's "Add a source", or only the list in Settings › Hub) and what makes it real: a People tab, admin page, Settings
+section or Context tab with the same id, a capability that is on, or a bigger hub. Register the real page under that id
+(`users`, `service-accounts`, `model-policy`, `audit`, `contributors`, …) and the placeholder goes away on its own; a
+page whose capability is off isn't registered, so its placeholder stays.
+
+Context sources by edition: a zip, files and a folder on your computer come with every hub; Google Drive and Dropbox
+come with fnloom Pro (`context.sources`); git sources (GitLab, GitHub) and SharePoint with fnloom Enterprise
+(`context.sources-company`). The Contributors tab, chargeback reports (`usage.metering`) and sharing that follows the
+source (`connectors.sync`; without it the source's group decides who sees its files) come with Pro and Enterprise. A
+kind of source is added by an extension's `sourceKinds` driver; until then "Add a source" shows it locked, naming its
+edition with a link.
 
 **Slots** (`<ExtensionSlot name bind>`; nothing registered draws nothing, no wrapper): `admin.top` (under the admin nav),
 `people.page` (under the People page's tab, `tab`), `settings.hub` and `settings.account` (the end of those sections),

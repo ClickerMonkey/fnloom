@@ -231,7 +231,8 @@ reverted from the item's page. Undoing a turn also puts back the context it chan
 
 A **source** keeps a set of files as context in one group, and keeps it in step with where the files come from. Add one
 on the Context page's **Sources** tab (it needs manage on the group): a **zip** you upload, **files** you pick, or a
-**folder on your computer** that the browser walks (keep the tab open while it syncs). Cloud sources come later.
+**folder on your computer** that the browser walks (keep the tab open while it syncs). Google Drive and Dropbox come
+with fnloom Pro, and git (GitLab, GitHub) and SharePoint with fnloom Enterprise; they show locked until then.
 
 - **Rules first.** A source takes documents and text by default; choose other kinds of file, folders to include or
   exclude (excluding a folder rules out everything under it), name patterns and a size limit. Files the rules drop cost

@@ -8,6 +8,7 @@
  * the slot), or a capability that is on. An extension's page that needs a capability that is off isn't registered, so
  * its placeholder still shows.
  */
+import type { SourceKind } from '@fnloom/core';
 import type { AdminGroupId } from '../admin/logic/nav.ts';
 import type { IconName } from '../ui/index.ts';
 
@@ -38,7 +39,7 @@ export const EDITIONS: Readonly<Record<Edition, EditionInfo>> = {
 };
 
 /** The existing pages a feature can leave a note on. */
-export type NotePage = 'budgets' | 'model-calls' | 'mcps' | 'chat-people';
+export type NotePage = 'budgets' | 'model-calls' | 'mcps' | 'chat-people' | 'context-costs' | 'source-group';
 
 /**
  * Where a missing feature shows:
@@ -46,6 +47,7 @@ export type NotePage = 'budgets' | 'model-calls' | 'mcps' | 'chat-people';
  * - `admin-page`: an entry in an admin nav group, opening its own page (`/admin/pro/<id>`);
  * - `context-tab`: a tab on the Context page (admins);
  * - `note`: a note on an existing page, which can be dismissed;
+ * - `source-kinds`: the locked kinds of source in the Sources tab's "Add a source" choices;
  * - `list`: only in the list of what Pro and Enterprise add (Settings › Hub).
  */
 export type FeaturePlace =
@@ -53,6 +55,7 @@ export type FeaturePlace =
   | { readonly kind: 'admin-page'; readonly label: string; readonly icon: IconName; readonly group: AdminGroupId }
   | { readonly kind: 'context-tab'; readonly label: string; readonly icon: IconName }
   | { readonly kind: 'note'; readonly page: NotePage }
+  | { readonly kind: 'source-kinds'; readonly kinds: readonly SourceKind[] }
   | { readonly kind: 'list' };
 
 /** What makes a feature real: any one of these. */
@@ -63,6 +66,8 @@ export interface FeatureReal {
   readonly adminPage?: string;
   /** An extension's Settings section with this id. */
   readonly settingsSection?: string;
+  /** An extension's Context page tab of this kind (`addContextTab`). */
+  readonly contextTab?: 'contributors';
   /** A capability that is on (any one of these). */
   readonly capabilities?: readonly string[];
   /** A hub for more than this many people. */
@@ -138,11 +143,36 @@ export const FEATURES: readonly ProFeature[] = [
     real: { capabilities: ['mcp.oauth'] },
   },
   {
-    // the Context page's Sources tab (zip, files, a folder on this computer) is built in; the cloud kinds come with Pro
-    id: 'context-sources', name: 'Cloud context sources', icon: 'folder', edition: 'pro', status: 'coming',
-    does: 'Bring in context from the places your team already keeps it (Google Drive, SharePoint, GitLab, Dropbox), kept up to date for you.',
-    place: { kind: 'list' },
+    // the Context page's Sources tab (zip, files, a folder on this computer) is built in; Google Drive and Dropbox come
+    // with Pro, git and SharePoint with Enterprise (`git-sources`)
+    id: 'context-sources', name: 'Google Drive and Dropbox sources', icon: 'folder', edition: 'pro', status: 'coming',
+    does: 'Keep files from Google Drive and Dropbox as context, kept up to date for you as they change.',
+    place: { kind: 'source-kinds', kinds: ['google-drive', 'dropbox'] },
     real: { capabilities: ['context.sources'] },
+  },
+  {
+    id: 'contributors', name: 'Contributors', icon: 'users', edition: 'pro', status: 'available',
+    does: 'Who adds and edits context in a group, and how good it is: items added and edited, proposals accepted, how long items last, how often they are used, answer feedback and what they cost.',
+    place: { kind: 'context-tab', label: 'Contributors', icon: 'users' },
+    real: { contextTab: 'contributors' },
+  },
+  {
+    id: 'chargeback', name: 'Chargeback reports', icon: 'coins', edition: 'pro', status: 'coming',
+    does: 'Charge what context and models cost back to each team, project or department, in reports you can export.',
+    place: { kind: 'note', page: 'context-costs' },
+    real: { capabilities: ['usage.metering'] },
+  },
+  {
+    id: 'permission-mirroring', name: 'Sharing that follows the source', icon: 'link', edition: 'pro', status: 'coming',
+    does: 'Each file a source brings in is seen by the same people who can see it where it came from. Without it, the source\'s group decides who sees its files.',
+    place: { kind: 'note', page: 'source-group' },
+    real: { capabilities: ['connectors.sync'] },
+  },
+  {
+    id: 'git-sources', name: 'Git and SharePoint sources', icon: 'folder', edition: 'enterprise', status: 'coming',
+    does: 'Keep files from GitLab and GitHub repositories and SharePoint sites as context, kept up to date for you as they change.',
+    place: { kind: 'source-kinds', kinds: ['gitlab', 'sharepoint'] },
+    real: { capabilities: ['context.sources-company'] },
   },
   {
     id: 'sso', name: 'Single sign-on', icon: 'key', edition: 'enterprise', status: 'available',

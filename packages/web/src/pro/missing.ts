@@ -4,6 +4,7 @@
  * Hub. A feature is real once an extension registered its page in the same slot (by id) or a capability it names is
  * on; an extension's page whose capability is off was never registered, so its placeholder stays.
  */
+import type { SourceKind } from '@fnloom/core';
 import type { RouteLocationRaw } from 'vue-router';
 import type { AdminNavExtras, ExtraAdminEntry } from '../admin/logic/nav.ts';
 import { ROUTES } from '../app/routes.ts';
@@ -17,6 +18,7 @@ export function isReal(feature: ProFeature, extensions: Extensions): boolean {
   return (real.peopleTab !== undefined && extensions.peopleTabs().some((entry) => entry.item.id === real.peopleTab))
     || (real.adminPage !== undefined && extensions.adminPages().some((entry) => entry.item.id === real.adminPage))
     || (real.settingsSection !== undefined && extensions.settingsSections(true).some((entry) => entry.item.id === real.settingsSection))
+    || (real.contextTab !== undefined && extensions.contextTabs(real.contextTab).length > 0)
     || (real.capabilities !== undefined && caps.any(...real.capabilities))
     || (real.seatsOver !== undefined && caps.seats > real.seatsOver);
 }
@@ -37,6 +39,11 @@ export function missingAt<K extends FeaturePlace['kind']>(extensions: Extensions
 /** The missing feature that leaves a note on a page, if any. */
 export function missingNote(extensions: Extensions, page: NotePage, features: readonly ProFeature[] = FEATURES): ProFeature | undefined {
   return missingAt(extensions, 'note', features).find((feature) => feature.place.page === page);
+}
+
+/** The missing feature that brings a kind of context source, if any (shown locked in "Add a source"). */
+export function missingSourceKind(extensions: Extensions, kind: SourceKind, features: readonly ProFeature[] = FEATURES): ProFeature | undefined {
+  return missingAt(extensions, 'source-kinds', features).find((feature) => feature.place.kinds.includes(kind));
 }
 
 /** A locked admin page's address (`/admin/pro/<id>`). */

@@ -9,6 +9,7 @@
 import { QualifiedName, type ContextCostsView, type ContextScopeQuery, type CostBucket, type CostSlice, type CostStack } from '@fnloom/core';
 import { computed, ref, watch } from 'vue';
 import LoadState from '../../../admin/components/LoadState.vue';
+import ProNote from '../../../pro/ProNote.vue';
 import SpendMeter from '../../../admin/components/SpendMeter.vue';
 import { links } from '../../../app/routes.ts';
 import { useStores } from '../../../state/stores.ts';
@@ -82,6 +83,7 @@ function receiptsCsv(): void {
 
 <template>
   <div class="costs" data-testid="context-costs">
+    <ProNote page="context-costs" />
     <div class="controls">
       <UiSegmented v-model="days" :options="DAY_CHOICES" label="Window" data-testid="costs-days" />
       <UiSegmented v-model="bucket" :options="[{ value: 'day', label: 'Days' }, { value: 'week', label: 'Weeks' }, { value: 'month', label: 'Months' }]" label="Bars by" />

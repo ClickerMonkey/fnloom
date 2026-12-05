@@ -16,7 +16,7 @@ import { session } from '../chat/test/fakes.ts';
 import { fakeStores } from '../test/fakes.ts';
 import { EDITIONS, FEATURES } from './catalog.ts';
 import { DISMISSED_KEY, resetDismissed } from './dismissed.ts';
-import { isReal, missingFeatures, withPlaceholders } from './missing.ts';
+import { isReal, missingFeatures, missingSourceKind, withPlaceholders } from './missing.ts';
 
 const stub = (name: string) => defineComponent({ inheritAttrs: false, setup: () => () => h('div', { 'data-testid': `stub-${name}` }, name) });
 
@@ -106,6 +106,19 @@ describe('the catalog', () => {
     // what nobody registered stays missing
     expect(missingOn).toContain('usage-reports');
     expect(missingOn).toContain('sso');
+  });
+
+  it('locks each kind of context source in its edition: Google Drive and Dropbox in Pro, git and SharePoint in Enterprise', () => {
+    const none = new Extensions();
+    expect(missingSourceKind(none, 'zip')).toBeUndefined();
+    expect(missingSourceKind(none, 'google-drive')?.edition).toBe('pro');
+    expect(missingSourceKind(none, 'dropbox')?.edition).toBe('pro');
+    expect(missingSourceKind(none, 'gitlab')?.edition).toBe('enterprise');
+    expect(missingSourceKind(none, 'sharepoint')?.edition).toBe('enterprise');
+    expect(missingSourceKind(registry(undefined, ['context.sources']), 'google-drive')).toBeUndefined();
+    expect(missingSourceKind(registry(undefined, ['context.sources']), 'gitlab')?.edition).toBe('enterprise');
+    const editions = Object.fromEntries(FEATURES.map((feature) => [feature.id, feature.edition]));
+    expect(editions).toMatchObject({ contributors: 'pro', chargeback: 'pro', 'permission-mirroring': 'pro', 'context-sources': 'pro', 'git-sources': 'enterprise' });
   });
 
   it('counts a capability or a bigger hub as real', () => {
