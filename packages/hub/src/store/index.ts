@@ -34,7 +34,24 @@ export type ColumnFilter<V> =
   | { gte: V }
   | { lt: V }
   | { lte: V }
-  | { exists: boolean };
+  | { exists: boolean }
+  | { inSelect: SubSelect };
+
+/**
+ * The values of one column of another table's rows, as the database reads them inside the same statement
+ * (`column in (select …)`, a semi-join): a group's members, a person's own sessions, without reading them into the hub
+ * first. Make one with `selectOf`, which checks the table, the column and the where at compile time.
+ */
+export interface SubSelect {
+  readonly from: TableName;
+  readonly select: string;
+  readonly where?: Readonly<Record<string, unknown>> | undefined;
+}
+
+/** A semi-join filter (`SubSelect`): the `select` column of the `from` rows that `where` matches. */
+export function selectOf<K extends TableName>(from: K, select: ScalarKey<RowOf<K>>, where?: Where<RowOf<K>>): { inSelect: SubSelect } {
+  return { inSelect: { from, select, ...(where === undefined ? {} : { where }) } };
+}
 
 /**
  * A filter comparing a column with another column of the same row, in the database: true where the column differs from
@@ -113,6 +130,11 @@ export interface Table<Row, Key> {
   /** Change some fields; refused when the key doesn't exist. The result is parsed with the row schema. */
   update(key: Key, patch: Partial<Row>): Promise<Row>;
   remove(key: Key): Promise<boolean>;
+  /**
+   * Remove every row a where matches in one statement, never reading them into the hub (retention, a chat's rows). With
+   * `limit`, at most that many (the first by key), so a large backlog can go in bounded steps. Answers how many went.
+   */
+  removeWhere(where: Where<Row>, options?: { readonly limit?: number }): Promise<number>;
 }
 
 /** The table of one hub table name. */

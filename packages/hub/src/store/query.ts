@@ -12,7 +12,7 @@ import { encodeCell } from './codec.ts';
 import type { StoredRow } from './db.ts';
 import type { StoreSql } from './driver.ts';
 import { StoreError } from './errors.ts';
-import { type ColumnKind, KEY_COLUMN, type Layout, isScalarKind } from './schema.ts';
+import { type ColumnKind, KEY_COLUMN, type Layout, isScalarKind, isTableName, tableLayout } from './schema.ts';
 
 /** The dialect SQL table queries use. */
 type QuerySql = Pick<StoreSql, 'concat' | 'order'>;
@@ -32,6 +32,7 @@ const Operator = z.union([
   z.strictObject({ lte: z.unknown() }),
   z.strictObject({ exists: z.boolean() }),
   z.strictObject({ differsFrom: z.string(), prefix: z.string().optional() }),
+  z.strictObject({ inSelect: z.strictObject({ from: z.string(), select: z.string(), where: z.record(z.string(), z.unknown()).optional() }) }),
 ]);
 
 /** A filter object seen as plain fields. */
@@ -76,6 +77,18 @@ function differs(dialect: QuerySql, table: string, layout: Layout, column: strin
   return sql<SqlBool>`${ref(column)} is distinct from ${dialect.concat(sql`${prefix}`, sql`${ref(other)}`)}`;
 }
 
+/**
+ * `column in (select …)`: a semi-join on another table's column, its where checked against that table's layout. Inside
+ * the sub-select a bare column names the inner table's (SQL resolves the innermost table first).
+ */
+function subSelect(dialect: QuerySql, table: string, column: string, kind: ColumnKind, sub: { from: string; select: string; where?: Record<string, unknown> | undefined }): Condition {
+  if (!isTableName(sub.from)) throw new StoreError('bad-query', `table ${table}: ${column} selects from ${sub.from}, which is not a table`);
+  const inner = tableLayout(sub.from);
+  const selected = scalarKind(sub.from, inner, sub.select);
+  if (selected !== kind) throw new StoreError('bad-query', `table ${table}: ${column} and ${sub.from}.${sub.select} are stored differently and can't be compared`);
+  return sql<SqlBool>`${ref(column)} in (select ${ref(sub.select)} from ${sql.table(sub.from)} where ${whereCondition(sub.from, inner, sub.where, dialect)})`;
+}
+
 /** The condition of a `Where`: every given column must match. */
 export function whereCondition(table: string, layout: Layout, where: unknown, dialect: QuerySql): Condition {
   if (where === undefined) return TRUE;
@@ -97,6 +110,7 @@ export function whereCondition(table: string, layout: Layout, where: unknown, di
     else if ('lt' in f) conditions.push(sql<SqlBool>`${ref(column)} < ${value(f.lt)}`);
     else if ('lte' in f) conditions.push(sql<SqlBool>`${ref(column)} <= ${value(f.lte)}`);
     else if ('differsFrom' in f) conditions.push(differs(dialect, table, layout, column, kind, f.differsFrom, f.prefix));
+    else if ('inSelect' in f) conditions.push(subSelect(dialect, table, column, kind, f.inSelect));
     else conditions.push(f.exists ? sql<SqlBool>`${ref(column)} is not null` : sql<SqlBool>`${ref(column)} is null`);
   }
   return all(conditions);

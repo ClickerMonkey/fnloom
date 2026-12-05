@@ -4,8 +4,7 @@
  * group, one session, system, fn or model.
  */
 import type { ActorId, BudgetRule, HubWorkPurpose, HubWorkSpend, LedgerEntry, LimitScope, Usd } from '@fnloom/core';
-import type { HubStore, Where } from '../store/index.ts';
-import { allRows } from '../store/rows.ts';
+import { selectOf, type HubStore, type Where } from '../store/index.ts';
 import { contextUsed } from '../context-costs/budgets.ts';
 
 
@@ -66,14 +65,10 @@ export class LedgerSpend implements SpendReader {
       case 'turn': case 'contextGroup': case 'source': return undefined;
       case 'group': {
         if (share === 'each') return actor === undefined ? undefined : { actor };
-        const members = await this.#members(target.group);
-        return members.length === 0 ? undefined : { actor: { in: members } };
+        // the members are read by the database in the same statement, never listed into the hub
+        return { actor: selectOf('memberships', 'user', { group: target.group }) };
       }
     }
-  }
-
-  async #members(group: ActorId): Promise<ActorId[]> {
-    return (await allRows(this.#store.table('memberships'), { where: { group } })).map((m) => m.user);
   }
 }
 

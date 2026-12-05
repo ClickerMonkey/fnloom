@@ -3,7 +3,7 @@ import { expectType, type Equal } from '@fnloom/sdk';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { StoreError } from './errors.ts';
 import { actorId, ledger, notification, openTestStore, testDriver, user } from './fixtures.ts';
-import type { HubTable, Order, Table, Where } from './index.ts';
+import { selectOf, type HubTable, type Order, type Table, type Where } from './index.ts';
 import type { SqliteStore } from './sqlite.ts';
 
 let store: SqliteStore;
@@ -89,6 +89,34 @@ describe('filters in the database', () => {
     // @ts-expect-error `nope` is no column of the index
     const unknown: Where<RowOf<'index'>> = { vectorHash: { differsFrom: 'nope' } };
     expect(unknown).toBeDefined();
+  });
+
+  it('filters on another table\'s rows in the same statement (a semi-join), reading none of them', async () => {
+    const group = actorId('g');
+    await store.table('memberships').putAll([{ group, user: actorId(1), addedAt: 1, addedBy: actorId(0) }, { group, user: actorId(3), addedAt: 1, addedBy: actorId(0) }, { group: actorId('h'), user: actorId(2), addedAt: 1, addedBy: actorId(0) }]);
+    await store.table('ledger').putAll([1, 2, 3, 4].map((n) => ledger(n, { actor: actorId(n) })));
+    const where: Where<LedgerEntry> = { actor: selectOf('memberships', 'user', { group }) };
+    expect((await store.table('ledger').find({ where, limit: 10 })).items.map((l) => l.actor)).toEqual([actorId(1), actorId(3)]);
+    expect(await store.table('ledger').totals({ where, sum: ['tokens'] })).toEqual([{ count: 2, sums: { tokens: 40 } }]);
+    // a group with no members selects nothing
+    expect(await store.table('ledger').count({ actor: selectOf('memberships', 'user', { group: actorId('none') }) })).toBe(0);
+    // columns stored differently can't be compared
+    expect((await refusal(store.table('ledger').count({ actor: { inSelect: { from: 'memberships', select: 'addedAt' } } }))).code).toBe('bad-query');
+  });
+});
+
+describe('bulk removal', () => {
+  it('removes every row a where matches in one statement, or a bounded step of them by key', async () => {
+    const lines = store.table('ledger');
+    await lines.putAll(Array.from({ length: 20 }, (_, i) => ledger(i + 1)));
+    expect(await lines.removeWhere({ at: { lte: 10_005 } })).toBe(5);
+    expect(await lines.count()).toBe(15);
+    // a bounded step takes the first by key
+    expect(await lines.removeWhere({ at: { gt: 10_005 } }, { limit: 4 })).toBe(4);
+    expect((await lines.find({ limit: 1 })).items[0]?.at).toBe(10_010);
+    expect(await lines.removeWhere({ actor: actorId(9) })).toBe(0);
+    expect(await lines.removeWhere({})).toBe(11);
+    expect((await refusal(lines.removeWhere({}, { limit: 0 }))).code).toBe('bad-query');
   });
 });
 

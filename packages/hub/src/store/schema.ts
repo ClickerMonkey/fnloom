@@ -45,8 +45,11 @@ export const isTableName = (name: string): name is TableName => Object.hasOwn(HU
 /** Every table name, in declaration order. */
 export const TABLE_NAMES: readonly TableName[] = Object.keys(HUB_TABLES).filter(isTableName);
 
+/** The scalar fields of any of a row's shapes (a union's options each count: an actor's `email` is a person's). */
+type AnyScalarKey<Row> = Row extends unknown ? ScalarKey<Row> : never;
+
 /** The indexes of one table: each is an ordered list of its scalar fields. */
-export type IndexSpec<K extends TableName> = ReadonlyArray<readonly [ScalarKey<RowOf<K>>, ...Array<ScalarKey<RowOf<K>>>]>;
+export type IndexSpec<K extends TableName> = ReadonlyArray<readonly [AnyScalarKey<RowOf<K>>, ...Array<AnyScalarKey<RowOf<K>>>]>;
 
 /**
  * The secondary indexes, chosen for the reads the hub's modules make (a session's messages in order, a turn's runs,
@@ -54,6 +57,8 @@ export type IndexSpec<K extends TableName> = ReadonlyArray<readonly [ScalarKey<R
  */
 export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   memberships: [['user'], ['group']],
+  // people by email (sign-in, SSO), the people and groups lists by name, the seat count
+  actors: [['kind', 'email'], ['kind', 'name'], ['kind', 'disabled']],
   credentials: [['user']],
   authSessions: [['user']],
   actorSettings: [['actor']],
@@ -123,7 +128,8 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   sourceFiles: [['source', 'decision'], ['source', 'import'], ['source', 'hash'], ['import']],
   sourceSyncs: [['source', 'number']],
   sourceAudit: [['source', 'at']],
-  extensionRows: [['extension', 'collection', 'at']],
+  // an extension's collection by time, and by entry id (the audit log's number order)
+  extensionRows: [['extension', 'collection', 'at'], ['extension', 'collection', 'id']],
   updates: [['startedAt']],
   updateCommands: [['update', 'at'], ['key']],
   updateAsks: [['update'], ['status']],

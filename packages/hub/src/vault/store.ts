@@ -28,6 +28,7 @@ function guardedTable<K extends TableName>(table: HubTable<K>, guard: VaultGuard
     putAll: (rows) => table.putAll(rows.map(mask)),
     update: (key, patch) => table.update(key, guard.maskValue(patch, `store:${name}`).value),
     remove: (key) => table.remove(key),
+    removeWhere: (where, options) => table.removeWhere(where, options),
   };
 }
 

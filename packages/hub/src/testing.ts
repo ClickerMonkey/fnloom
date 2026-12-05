@@ -71,6 +71,7 @@ class FaultyTable<Row, Key> implements Table<Row, Key> {
   put(row: Row): Promise<Row> { return this.#table.put(row); }
   putAll(rows: readonly Row[]): Promise<void> { return this.#table.putAll(rows); }
   remove(key: Key): Promise<boolean> { return this.#table.remove(key); }
+  removeWhere(where: Where<Row>, options?: { readonly limit?: number }): Promise<number> { return this.#table.removeWhere(where, options); }
 
   update(key: Key, patch: Partial<Row>): Promise<Row> {
     return this.#fail() ? Promise.reject(new Error('The update failed (on purpose).')) : this.#table.update(key, patch);
@@ -143,6 +144,7 @@ class CountingTable<Row, Key> implements Table<Row, Key> {
   putAll(rows: readonly Row[]): Promise<void> { return this.#table.putAll(rows); }
   update(key: Key, patch: Partial<Row>): Promise<Row> { return this.#table.update(key, patch); }
   remove(key: Key): Promise<boolean> { return this.#table.remove(key); }
+  removeWhere(where: Where<Row>, options?: { readonly limit?: number }): Promise<number> { return this.#table.removeWhere(where, options); }
 }
 
 /** One table `find` a `ReadCountingStore` saw: its table, its limit, and the fields it left unread. */

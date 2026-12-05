@@ -124,6 +124,20 @@ export class DriverTable<Row, Key> implements Table<Row, Key> {
     return result.numDeletedRows > 0n;
   }
 
+  async removeWhere(where: Where<Row>, options: { readonly limit?: number } = {}): Promise<number> {
+    const condition = whereCondition(this.name, this.#codec.layout, where, this.#sql);
+    const { limit } = options;
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) throw new StoreError('bad-query', `table ${this.name}: the limit must be a whole number of at least 1, not ${limit}`);
+    const key = sql.ref(KEY_COLUMN);
+    const table = sql.table(this.name);
+    // a bounded step takes the first rows by key: a sub-select, since not every database takes `delete … limit`
+    const statement = limit === undefined
+      ? sql`delete from ${table} where ${condition}`
+      : sql`delete from ${table} where ${key} in (select ${key} from ${table} where ${condition} order by ${key} limit ${limit})`;
+    const result = await statement.execute(this.#scope.db);
+    return Number(result.numAffectedRows ?? 0n);
+  }
+
   async #read(scope: Scope, key: string): Promise<StoredRow | undefined> {
     return scope.db.selectFrom(this.name).selectAll().where(KEY_COLUMN, '=', key).executeTakeFirst();
   }
