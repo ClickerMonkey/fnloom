@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { contractChanges } from '../link/lifecycle.ts';
 import { injectionChanges, reviewSummary } from '../link/review-summary.ts';
 import { alwaysForToInject, migrateAlwaysFor } from '../store/always-for.ts';
-import { RecordingBus, memoryLog, testStore } from '../testing.ts';
+import { ReadCountingStore, RecordingBus, memoryLog, testStore } from '../testing.ts';
 import { StoreCatalog } from './catalog.ts';
 import { manifestFor } from './fixtures.ts';
 import type { KindDescriber } from './index.ts';
@@ -91,6 +91,17 @@ describe('injections at manifest time', () => {
 });
 
 describe('the injections the catalog lists', () => {
+  it('reads only the items that inject, however many others there are (the planner asks every turn)', async () => {
+    const { store, catalog } = await setup();
+    await catalog.importManifest(await manifestFor(crmWith(['hub/chat*'])));
+    const plain = (await store.table('context').get(q('crm/plain')));
+    if (plain === undefined) throw new Error('no crm/plain');
+    await store.table('context').putAll(Array.from({ length: 1_200 }, (_, i) => ({ ...plain, name: q(`hub/memory-${i}`), system: SystemName.parse('hub') })));
+    const counting = new ReadCountingStore(store);
+    expect((await listInjections(counting, { agent: q('hub/chat') })).map((item) => item.context)).toEqual(['crm/deals']);
+    expect(counting.read('context')).toBe(1);
+  });
+
   it('lists each injected item with its targets resolved to agents, in order, for one agent or one item', async () => {
     const { store, catalog } = await setup();
     await catalog.importManifest(await manifestFor(crmWith(['hub/chat*', 'billing/*'])));
