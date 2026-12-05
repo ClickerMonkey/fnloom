@@ -73,8 +73,8 @@ export const UNANSWERED_SCAN = 50;
 /**
  * The user messages of a chat still unanswered, oldest first: those after its last answer that settled (done or
  * failed, never one a newer message took over), that an agent was to answer, and whose turn wasn't undone. A new
- * message that wakes an agent takes over from them, and its answer covers them (`ChatMessage.covers`, Phil
- * 2026-12-04: "Keep "newest takes over", but the answer must address every unanswered message, by name").
+ * message that wakes an agent takes over from them, and its answer covers them (`ChatMessage.covers`): the newest
+ * still takes over, but its answer addresses every unanswered message, by name.
  */
 export async function unansweredMessages(store: HubStore, session: Session['id']): Promise<ChatMessage[]> {
   const recent = await store.table('messages').find({ where: { session }, order: [['createdAt', 'desc']], limit: UNANSWERED_SCAN });

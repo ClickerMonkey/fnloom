@@ -29,7 +29,7 @@ export interface TabRules {
 }
 
 /**
- * The tabs for a group, or for every group (Phil's rules): a tab the person lacks the level for is hidden, never shown
+ * The tabs for a group, or for every group: a tab the person lacks the level for is hidden, never shown
  * disabled.
  *
  * - One group: Items; Settings (managers); Search; Sources; Contributors (managers); Review; Costs (managers); Activity.

@@ -31,8 +31,8 @@ describe('the chat system prompts', () => {
     expect(hub.defs.fns.chat_small.payload.injected).toEqual({ detail: 'summary', maxTokens: 600 });
   });
 
-  it('start the chat with the tools mode\'s own six tools only: the rest come with their injected items', () => {
-    expect(hub.defs.fns.chat.payload.tools).toEqual(['hub/fns_search', 'hub/fns_load', 'hub/fns_drop', 'hub/ctx_search', 'hub/ctx_load', 'hub/ctx_drop']);
+  it('start the chat with the tools mode\'s own six tools and hub/subagent only: the rest come with their injected items', () => {
+    expect(hub.defs.fns.chat.payload.tools).toEqual(['hub/fns_search', 'hub/fns_load', 'hub/fns_drop', 'hub/ctx_search', 'hub/ctx_load', 'hub/ctx_drop', 'hub/subagent']);
   });
 
   it('hold the injected section and the agent\'s own step limit as placeholders', () => {

@@ -36,7 +36,7 @@ export type SourceAuditId = z.infer<typeof SourceAuditId>;
 
 // ─── Kinds ────────────────────────────────────────────────────────────────────
 
-/** Every kind of source, in the order they are built (Phil's order: zip, files, local folder, then the cloud ones). */
+/** Every kind of source, in the order they are built (zip, files, local folder, then the cloud ones). */
 export const SOURCE_KINDS = ['zip', 'files', 'local-folder', 'google-drive', 'sharepoint', 'gitlab', 'dropbox'] as const;
 export const SourceKind = z.enum(SOURCE_KINDS);
 export type SourceKind = z.infer<typeof SourceKind>;

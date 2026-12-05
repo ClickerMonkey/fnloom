@@ -14,8 +14,8 @@ function wordsOf(message: Pick<ChatMessage, 'parts'>): string {
  * message is answered by that agent, and every agent answers a reply-all. A reply to another person's message is
  * between people: no agent answers it, unless it is a reply-all. Only user messages are answered.
  *
- * With the chat's "Only answer when someone addresses it" on (`Session.addressedOnly`, Phil 2026-12-04: "Answer every
- * person's message by default, with a per-chat switch"), the agent answers only a message that addresses it: a reply
+ * By default every person's message is answered; with the chat's per-chat switch "Only answer when someone addresses
+ * it" on (`Session.addressedOnly`), the agent answers only a message that addresses it: a reply
  * to one of its messages, a reply-all, or one that names it with `@` (`@agent`, `@chat`: `addressesAgent`).
  */
 export class SessionReplyRule implements ReplyRule {
