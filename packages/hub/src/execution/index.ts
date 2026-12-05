@@ -165,6 +165,11 @@ export interface PolicyEngine {
   /** Make the approval of a run a system proposed (`propose` on the hub link), with its preview, and tell its approvers. */
   propose(input: { run: RunId; fn: QualifiedName; approver: Approver; preview: ApprovalPreview; turnUser: ActorId; session?: SessionId; ask?: ProposalAsk }): Promise<Approval>;
   /**
+   * End the approvals a run still waits on (`expired`), told to their approvers and chat like an answer: the run
+   * settled without one (cancelled, failed), so nobody is left asked about it.
+   */
+  expire(run: RunId): Promise<void>;
+  /**
    * Answer an approval. For a fn whose approvals may not be remembered, any `remember` counts as `once`. Build 9: an
    * approval with `ask` is approved only with an `answer` that fits its type, set as the run's `args[into]` first.
    */
@@ -215,9 +220,10 @@ export interface Ledger extends SpendReader {
   record(entry: Omit<LedgerEntry, 'id' | 'at'>, shares?: readonly AttributionShare[]): Promise<void>;
   /**
    * What is left to spend: the turn's cap lowered to every budget's remainder. Given the turn and actor, the turn's own
-   * spend and the actor's group allowance count too.
+   * spend and the actor's group allowance count too, and what its token and call caps have left (the lowest over it
+   * and every turn above it; left out when none has the cap).
    */
-  remaining(limits: ResolvedLimits, who?: { turn: TurnId; actor: ActorId }): Promise<{ cost: Usd; limitedBy: string }>;
+  remaining(limits: ResolvedLimits, who?: { turn: TurnId; actor: ActorId }): Promise<{ cost: Usd; limitedBy: string; tokens?: number; calls?: number }>;
 }
 
 /** A piece of a `listen` call: new text heard, or the whole text with its record once it ends. */

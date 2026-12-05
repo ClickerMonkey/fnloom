@@ -1,8 +1,8 @@
 import {
-  ActorId, BudgetId, LedgerId, RunId, SessionId, SystemName, TurnId, type BudgetRule, type ResolvedLimits, type Run, type Turn,
+  ActorId, BudgetId, LedgerId, mintId, RunId, SessionId, SystemName, TurnId, type BudgetRule, type ResolvedLimits, type Run, type Turn,
 } from '@fnloom/core';
 import { describe, expect, it } from 'vitest';
-import { RecordingBus, testStore } from '../testing.ts';
+import { ReadCountingStore, RecordingBus, testStore } from '../testing.ts';
 import type { CallSite } from './index.ts';
 import { coversSite, HubLedger, TURN_CAP } from './ledger.ts';
 import { budgetLabel, hubWorkSpend, LedgerSpend } from './spend.ts';
@@ -260,6 +260,81 @@ describe('token and call limits', () => {
     expect(await ledger.reserve({ limits: capped, estimate: 0.001, tokens: 100, run: RUN, site: SITE })).toMatchObject({ ok: false, budget: TURN_CAP, reason: says('1 calls') });
     expect(await ledger.reserve({ limits: { ...capped, turn: { ...capped.turn, calls: 5 } }, estimate: 0.001, tokens: 450, run: RUN, site: SITE }))
       .toMatchObject({ ok: false, budget: TURN_CAP, reason: says('500 tokens') });
+  });
+});
+
+describe('a subagent\'s turn under the calling turn', () => {
+  const SUB_TURN = TurnId.parse('trn_sub');
+  const SUB_RUN = RunId.parse('run_sub');
+
+  /** The world, with a subagent's turn (under the test's turn) and its agent run. */
+  async function withSubagent(rules: BudgetRule[] = []) {
+    const made = await world(rules);
+    const parent = await made.store.table('turns').get(TRN);
+    const parentRun = await made.store.table('runs').get(RUN);
+    if (parent === undefined || parentRun === undefined) throw new Error('no world');
+    await made.store.table('turns').insert({ ...parent, id: SUB_TURN, parentTurn: TRN, session: SessionId.parse('ses_sub') });
+    await made.store.table('runs').insert({ ...parentRun, id: SUB_RUN, root: RUN, parent: RUN, turn: SUB_TURN, session: SessionId.parse('ses_sub') });
+    return made;
+  }
+
+  it('counts a subagent\'s settled calls and tokens against the calling turn\'s caps, and says what is left', async () => {
+    const { ledger, store } = await withSubagent();
+    const capped: ResolvedLimits = { ...limits([], 10), turn: { cost: 10, time: 60_000, tokens: 500, calls: 2 } };
+    await store.table('turns').update(TRN, { limits: capped });
+    const held = await ledger.reserve({ limits: { ...limits([], 10), turn: { cost: 10, time: 60_000 } }, estimate: 0.001, tokens: 50, run: SUB_RUN, site: SITE });
+    if (!held.ok) throw new Error('refused');
+    await ledger.settle(held.reservation, { cost: 0.001, tokens: 450, actor: ADA, fn: 'tools/helper', run: SUB_RUN, model: 'm' });
+    // the subagent's 450 tokens leave the caller 50 of its 500, and one of its two calls
+    expect(await ledger.remaining(capped, { turn: TRN, actor: ADA })).toMatchObject({ tokens: 50, calls: 1 });
+    expect(await ledger.reserve({ limits: capped, estimate: 0.001, tokens: 100, run: RUN, site: SITE })).toMatchObject({ ok: false, budget: TURN_CAP, reason: says('500 tokens') });
+    // and the subagent's own caps are lowered to its caller's: what is left of them, not the caps whole
+    const sub = await ledger.remaining({ ...capped, turn: { cost: 10, time: 60_000 } }, { turn: SUB_TURN, actor: ADA });
+    expect(sub).toMatchObject({ tokens: 50, calls: 1 });
+  });
+
+  it('never lets a call checked while another settles see neither its hold nor its cost', async () => {
+    const { ledger } = await world();
+    const first = await ledger.reserve({ limits: limits([], 1), estimate: 0.6, run: RUN, site: SITE });
+    if (!first.ok) throw new Error('refused');
+    const settling = ledger.settle(first.reservation, { cost: 0.6, tokens: 1, actor: ADA, fn: 'tools/helper', run: RUN, model: 'm' });
+    const second = ledger.reserve({ limits: limits([], 1), estimate: 0.6, run: RUN, site: SITE });
+    await settling;
+    expect(await second).toMatchObject({ ok: false, budget: TURN_CAP });
+  });
+
+  it('writes a settled call whole or not at all, so a failed write can be settled again', async () => {
+    const { store, ledger } = await world();
+    const held = await ledger.reserve({ limits: limits([], 1), estimate: 0.1, run: RUN, site: SITE });
+    if (!held.ok) throw new Error('refused');
+    // a line the ledger refuses (no whole number of tokens) fails part way through the write
+    await expect(ledger.settle(held.reservation, { cost: 0.05, tokens: 1.5, actor: ADA, fn: 'tools/helper', run: RUN, model: 'm' })).rejects.toThrow();
+    expect((await store.table('reservations').get(held.reservation))?.settled).toBeUndefined();
+    await ledger.settle(held.reservation, { cost: 0.05, tokens: 2, actor: ADA, fn: 'tools/helper', run: RUN, model: 'm' });
+    expect((await store.table('ledger').find({ limit: 10 })).items).toHaveLength(1);
+    expect((await store.table('turns').get(TRN))?.cost).toBeCloseTo(0.05);
+  });
+
+  it('holds shares with no attribution against no context budget, since they write no context spend', async () => {
+    const group = budget({ scope: 'contextGroup', group: 'shared' }, { maxCost: 0.01 });
+    const { ledger } = await world([group]);
+    const site: CallSite = { ...SITE, shares: [{ group: 'shared', weight: 1 }] };
+    expect((await ledger.reserve({ limits: limits([], 10), estimate: 0.5, run: RUN, site })).ok).toBe(true);
+  });
+
+  it('reads the budgets once while none is written, and again after one is', async () => {
+    const base = await testStore();
+    const store = new ReadCountingStore(base);
+    const rule = budget({ scope: 'model', model: 'm' }, { maxCost: 10 });
+    const made = await world([rule]);
+    const ledger = new HubLedger({ store, bus: new RecordingBus(), clock: () => 10_000_000, random: () => mintId('ledger'), settings: testSettings() }, new LedgerSpend(store));
+    for (const row of await made.store.table('turns').find({ limit: 10 }).then((page) => page.items)) await base.table('turns').insert(row);
+    for (const row of await made.store.table('runs').find({ limit: 10 }).then((page) => page.items)) await base.table('runs').insert(row);
+    await base.table('budgets').insert(rule);
+    for (let i = 0; i < 3; i++) expect((await ledger.reserve({ limits: limits([], 10), estimate: 0.01, run: RUN, site: SITE })).ok).toBe(true);
+    expect(store.read('budgets')).toBe(1);
+    await base.table('budgets').update(rule.id, { maxCost: 0 });
+    expect((await ledger.reserve({ limits: limits([], 10), estimate: 0.01, run: RUN, site: SITE })).ok).toBe(false);
   });
 });
 

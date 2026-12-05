@@ -263,4 +263,27 @@ describe('lists a member sees little of', () => {
     // an admin sees them all, counted up to the bound
     expect(await lists.page('resources', { limit: 10 }, { id: ada, role: 'admin' })).toMatchObject({ total: 20, partial: true });
   });
+
+  it('never counts rows the hub\'s own check leaves out (a URI a hidden system serves)', async () => {
+    const store = await testStore();
+    const ada = IDS.actor.parse('act_ada');
+    for (const id of [ada, member.id]) {
+      await store.table('actors').insert({ id, kind: 'user', name: id, email: `${id}@x`, role: id === ada ? 'admin' : 'member', about: '', createdAt: 0, disabled: false });
+    }
+    // the system serving `secret://` is kept from the member; its resources are stored under another system's name, so
+    // only the hub (which knows who serves a URI) can tell
+    const access = new StoreAccessService({
+      store, bus: new RecordingBus(), clock: () => 5, catalog: new FixtureCatalog(), hubActor: IDS.actor.parse('act_hub'), gate: () => Promise.resolve({ fn: () => undefined }),
+      systemOf: (uri) => (uri.startsWith('secret://') ? 'vault' : undefined),
+    });
+    await store.table('access').put({ key: 'system:vault', target: { kind: 'system', system: SystemName.parse('vault') }, sharing: { owner: ada, visibility: 'private', with: [] }, scoped: true, setBy: ada, updatedAt: 0 });
+    for (let i = 0; i < 5; i++) {
+      const uri = ResourceUri.parse(i < 2 ? `file:///open/f${i}.md` : `secret:///f${i}.md`);
+      await store.table('resources').insert({ uri, system: SystemName.parse('fs'), stat: { uri, name: `f${i}.md`, type: 'file', version: 'v1' }, links: [], seenAt: i });
+    }
+    const lists = new HubQuery(listSources({ store, catalog: new FixtureCatalog(), access, fns: NO_FN_SEARCH }, queryEnv.parse()));
+    const page = await lists.page('resources', { limit: 10 }, member);
+    expect(page.items.map((r) => r.uri)).toEqual(['file:///open/f1.md', 'file:///open/f0.md']);
+    expect(page).toMatchObject({ total: 2 });
+  });
 });

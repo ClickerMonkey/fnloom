@@ -1,4 +1,4 @@
-import { ActorId, QualifiedName, SessionId, type Actor, type ContextGroupRecord, type ContextRecord, type ShareRule } from '@fnloom/core';
+import { ActorId, QualifiedName, ResourceUri, SessionId, type AccessRecord, type Actor, type ContextGroupRecord, type ContextRecord, type ShareRule } from '@fnloom/core';
 import { describe, expect, it } from 'vitest';
 import { FixtureCatalog } from '../chat/testing.ts';
 import { contextRecord } from '../contextor/testing.ts';
@@ -6,7 +6,7 @@ import { StoreAccessService } from '../access/service.ts';
 import { seesContextAs } from '../access/scope.ts';
 import { CONTEXT_COLUMNS } from '../query/columns.ts';
 import { ReadCountingStore, RecordingBus, testStore } from '../testing.ts';
-import { rebuildGroupTree } from './context-tree.ts';
+import { ACCESS_GENERATION, rebuildGroupTree } from './context-tree.ts';
 import type { HubStore } from './index.ts';
 import { allRows } from './rows.ts';
 import { contextVisible } from './visibility.ts';
@@ -81,7 +81,21 @@ describe('who sees which context item, in SQL', () => {
     await store.table('contextGroups').putAll([...GROUPS, group('grp_gone', { parent: 'shared' })]);
     // a group removed while items still name it: nobody but their owners sees them, in SQL and item by item
     await store.table('contextGroups').remove('grp_gone');
-    await store.table('context').putAll(items());
+    // a resource root kept from everyone but Ada, named with an emoji (SQL counts its length in code points), and an
+    // item's own access row from before groups decided who sees it
+    const row = (target: AccessRecord['target'], key: string, sharing: AccessRecord['sharing']): AccessRecord => ({ key, target, sharing, scoped: true, setBy: ADA, updatedAt: 0 });
+    await store.table('access').putAll([
+      row({ kind: 'root', uri: 'fs://📁' }, 'root:fs://📁', { owner: ADA, visibility: 'private', with: [] }),
+      row({ kind: 'root', uri: 'fs://📁/team' }, 'root:fs://📁/team', { owner: ADA, visibility: 'shared', with: [TEAM] }),
+      row({ kind: 'context', context: QualifiedName.parse('hub/legacy') }, 'context:hub/legacy', { owner: ADA, visibility: 'shared', with: [CREW] }),
+    ]);
+    const made = (name: string, uri: string): ContextRecord => ({
+      ...contextRecord(QualifiedName.parse(name), { origin: { type: 'resource', uri: ResourceUri.parse(uri), version: '1', copy: 'live' } }), group: 'shared',
+    });
+    await store.table('context').putAll([
+      ...items(), made('hub/res_root', 'fs://📁'), made('hub/res_in', 'fs://📁/a.txt'), made('hub/res_team', 'fs://📁/team/b.txt'), made('hub/res_next', 'fs://📁x/c.txt'),
+      { ...contextRecord(QualifiedName.parse('hub/legacy')), group: 'shared' },
+    ]);
     const all = await allRows(store.table('context'));
     for (const actor of PEOPLE) {
       for (const session of [undefined, SessionId.parse('ses_one')]) {
@@ -114,6 +128,20 @@ describe('who sees which context item, in SQL', () => {
     // a removed group keeps only its tombstone: one closed step, no grants
     expect(made.tree.filter((l) => l.group === 'grp_open' || l.ancestor === 'grp_open')).toEqual([{ group: 'grp_open', ancestor: 'grp_open', depth: 0, open: false }]);
     expect(made.grants.some((g) => g.group === 'grp_open')).toBe(false);
+  });
+
+  it('changes the access generation only when who sees or manages a group may have changed', async () => {
+    const store = await testStore();
+    await store.table('contextGroups').putAll(GROUPS);
+    const generation = () => store.meta.get(ACCESS_GENERATION);
+    const before = await generation();
+    await store.table('contextGroups').update('grp_ben', { name: 'Ben\'s notes', about: 'Renamed.' });
+    expect(await generation()).toBe(before);
+    await store.table('contextGroups').update('grp_ben', { view: rule('private') });
+    const viewed = await generation();
+    expect(viewed).not.toBe(before);
+    await store.table('contextGroups').update('grp_team_sub', { parent: 'grp_open' });
+    expect(await generation()).not.toBe(viewed);
   });
 
   it('reads a person\'s scope without the tree, the groups or every rule', async () => {

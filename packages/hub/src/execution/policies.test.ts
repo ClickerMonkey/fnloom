@@ -227,6 +227,21 @@ describe('the policy engine', () => {
     const remembered = (await store.table('policies').find({ limit: 10 })).items.filter((p) => p.decision.effect === 'allow');
     expect(remembered).toMatchObject([{ subject: { actor: ALICE }, target: { fn: 'fs/write' } }]);
   });
+
+  it('shows a proposal made in a subagent\'s chat in the chat it came from, and ends a settled run\'s approvals there', async () => {
+    const { policies, store, bus } = await engine();
+    const SUB = SessionId.parse('ses_sub');
+    await store.table('sessions').insert({
+      id: SUB, title: 'sub', owner: ALICE, agent: QualifiedName.parse('hub/chat'), participants: [], systems: 'all', tools: [], context: [], status: 'running', transcript: [],
+      createdAt: 0, updatedAt: 0, archived: false, subagentOf: RUN, subagent: { run: RUN, turn: TRN, chat: SESSION, level: 1, depthLeft: 0, limits: { maxSpend: 1, timeout: 1, depth: 0 } },
+    });
+    await store.table('runs').insert({ ...runRow(write), session: SUB, status: 'awaiting-approval' as const });
+    const proposed = await policies.propose({ run: RUN, fn: write.name, approver: { by: 'turn-user' }, preview: { title: 'Write', parts: [], irreversible: false }, turnUser: ALICE, session: SUB });
+    expect(bus.of('approval').at(-1)).toMatchObject({ approval: { id: proposed.id }, session: SESSION });
+    await policies.expire(RUN);
+    expect((await store.table('approvals').get(proposed.id))?.status).toBe('expired');
+    expect(bus.of('approval').at(-1)).toMatchObject({ approval: { id: proposed.id, status: 'expired' }, session: SESSION, approvers: [ALICE] });
+  });
 });
 
 describe('approvals no person answers', () => {

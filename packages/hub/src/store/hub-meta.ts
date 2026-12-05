@@ -193,3 +193,9 @@ export class HubMeta {
     return ran;
   }
 }
+
+/**
+ * The `_hub` key whose value changes whenever a budget is written (`driver-store.ts` sets it in the write's
+ * transaction): the ledger keeps the budgets it read while it stays the same, in any hub process on the database.
+ */
+export const BUDGETS_GENERATION = 'budgets.generation';

@@ -5,7 +5,7 @@
  * typed and checked by the contract's gin types. Services are read when a fn runs, never while registering. Every one
  * keeps to what the run's person may see and use (their `AccessScope`): search hits, loads and results alike.
  */
-import { itemVersionId, mintId, RULE_ONLY_NAMES, type Policy, mapConcurrent, clipMarked, ContextCrawlArgs, modelSeesContext, effectCovered, effectsLine, CtxSearchArgs, ctxSearchQuery, FnDecl, FnExamplesQuery, FnRouting, FnSearchArgs, fnsSearchQuery, modelSearchPage, QualifiedName, qualify, splitName, SystemName, type FnRefusal, type ContextCrawlResult, type ContextRecord, type CrawledContext, type FnSearchPage, type FnSearchQuery, type ModelSearchPage, type LoadContextResult, type LoadFnsResult, type SearchItemKind, type ActorId, type FnExample, Json, type IndexedKind, type RegistryEffect, type Run, type Session, type SessionId, type UndoOutcome } from '@fnloom/core';
+import { itemVersionId, mintId, RULE_ONLY_NAMES, type Policy, mapConcurrent, clipMarked, ContextCrawlArgs, modelSeesContext, effectCovered, effectsLine, CtxSearchArgs, ctxSearchQuery, FnDecl, FnExamplesQuery, FnRouting, FnSearchArgs, fnsSearchQuery, modelSearchPage, QualifiedName, qualify, splitName, SystemName, type FnRefusal, type ContextCrawlResult, type ContextRecord, type CrawledContext, type FnSearchPage, type FnSearchQuery, type ModelSearchPage, type LoadContextResult, type LoadFnsResult, type SearchItemKind, type ActorId, type FnExample, Json, type IndexedKind, type RegistryEffect, type Participant, type Run, type Session, type SessionId, type UndoOutcome } from '@fnloom/core';
 import { AllowedRuns, canonicalJson, hub, parseValue, RemovedFn, SAVE_FN_TAKEN, SavedFn, sha256, wireType } from '@fnloom/sdk';
 import type { AccessService } from '../access/index.ts';
 import type { FnFactsService, FnsServices } from '../fns/index.ts';
@@ -587,11 +587,16 @@ export async function askedPerson(store: HubStore, run: Run, person: ActorId, gi
   const refuse = (message: string): never => { throw new RunRefused(fnError('caller', message, NOT_ASKABLE)); };
   const session = run.session === undefined ? undefined : await store.table('sessions').get(run.session);
   const actors = store.table('actors');
-  const people = session === undefined ? [] : (await Promise.all(session.participants.filter((p) => p.role !== 'agent').map((p) => actors.get(p.actor))))
+  const users = async (roles: ReadonlyArray<Participant['role']>) => session === undefined ? [] : (await Promise.all(session.participants.filter((p) => roles.includes(p.role)).map((p) => actors.get(p.actor))))
     .flatMap((actor) => (actor?.kind === 'user' && !actor.disabled ? [actor] : []));
+  // someone the chat is shared with only to read can't answer in it, so is never asked
+  const people = await users(['owner', 'member']);
   const self = (await actors.get(person));
   if (self?.kind === 'user' && (self.email.toLowerCase() === wanted || self.name.toLowerCase() === wanted)) { return person; }
   if (session === undefined) { return refuse(`Outside a chat only ${self?.name ?? 'the run\'s person'} can be asked: leave user out.`); }
+  const named = (actor: { id: string; email: string; name: string }) => actor.id.toLowerCase() === wanted || actor.email.toLowerCase() === wanted || actor.name.toLowerCase() === wanted;
+  const reader = (await users(['viewer'])).find(named);
+  if (reader !== undefined) { return refuse(`${reader.name} only reads this chat, so they can't be asked here. Ask someone who can send in it, or leave user out.`); }
   const byId = people.find((actor) => actor.id.toLowerCase() === wanted || actor.email.toLowerCase() === wanted);
   if (byId !== undefined) { return byId.id; }
   const byName = people.filter((actor) => actor.name.toLowerCase() === wanted);

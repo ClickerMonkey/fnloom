@@ -43,7 +43,7 @@ export class LedgerSpend implements SpendReader {
 
   async used(rule: BudgetRule, input: { actor?: ActorId | undefined; now: number }): Promise<SpendUse> {
     if (rule.period === 'per-turn') return NO_USE;
-    if (rule.target.scope === 'contextGroup' || rule.target.scope === 'source') return contextUsed(this.#store, rule.target, rule.period === 'all-time' ? undefined : input.now - rule.period.window);
+    if (rule.target.scope === 'contextGroup' || rule.target.scope === 'source') return contextUsed(this.#store, rule.target, rule.period === 'all-time' ? undefined : input.now - rule.period.window, { exactCalls: rule.maxCalls !== undefined });
     const scope = this.#where(rule.target, rule.share, input.actor);
     if (scope === undefined) return NO_USE;
     const where: Where<LedgerEntry> = rule.period === 'all-time' ? scope : { ...scope, at: { gt: input.now - rule.period.window } };

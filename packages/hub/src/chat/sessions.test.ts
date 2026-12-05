@@ -1,4 +1,4 @@
-import { IDS, QualifiedName, SystemName } from '@fnloom/core';
+import { IDS, QualifiedName, SystemName, type Run } from '@fnloom/core';
 import { describe, expect, it, vi } from 'vitest';
 import { ChatError } from './errors.ts';
 import { DEFAULT_AGENT, UNTITLED, sessionPriorityRule } from './sessions.ts';
@@ -334,6 +334,47 @@ describe('sharing a session', () => {
     // a viewer still reads it, and picks their own notify choice
     expect((await w.chat.sessions.messages(w.session.id, cy.id, {})).items.map((m) => m.author)).toContain(bo.id);
     await expect(w.chat.sessions.update(w.session.id, { notify: 'none' }, cy.id)).resolves.toBeDefined();
+  });
+
+  it('keeps every share made at once, and an unshare made while the chat changes', async () => {
+    const w = await chatWorld();
+    const bo = await w.user('Bo');
+    const cy = await w.user('Cy');
+    await Promise.all([w.chat.sessions.share(w.session.id, bo.id, 'send', w.admin.id), w.chat.sessions.share(w.session.id, cy.id, 'view', w.admin.id)]);
+    const both = await w.store.table('sessions').get(w.session.id);
+    expect(both?.participants.map((p) => p.actor)).toEqual(expect.arrayContaining([bo.id, cy.id]));
+    // the owner's notify choice, and their agent switch, written while Bo is taken out, never put Bo back
+    w.catalog.addFn('crm', { name: 'coach', kind: 'hub/llm' });
+    await Promise.all([
+      w.chat.sessions.update(w.session.id, { notify: 'none' }, w.admin.id),
+      w.chat.sessions.share(w.session.id, bo.id, 'none', w.admin.id),
+      w.chat.sessions.update(w.session.id, { agent: QualifiedName.parse('crm/coach'), model: null }, w.admin.id),
+    ]);
+    const after = await w.store.table('sessions').get(w.session.id);
+    expect(after?.participants.some((p) => p.actor === bo.id)).toBe(false);
+    expect(await w.store.table('sessionShares').get({ session: w.session.id, user: bo.id })).toBeUndefined();
+    expect(after?.participants.find((p) => p.actor === w.admin.id)?.notify).toBe('none');
+    expect(after?.participants.some((p) => p.actor === agentActorId('crm/coach'))).toBe(true);
+  });
+
+  it('stops what a person started in it once they may no longer send: their runs here and in its subagents\' and compares\' chats', async () => {
+    const w = await chatWorld();
+    const bo = await w.user('Bo');
+    await w.chat.sessions.share(w.session.id, bo.id, 'send', w.admin.id);
+    const fork = { ...w.session, id: IDS.session.parse('ses_sub'), forkOf: w.session.id };
+    await w.store.table('sessions').insert(fork);
+    const turn = IDS.turn.parse('trn_bo');
+    const run = (id: string, fields: Partial<Run>) => makeRun({ id: IDS.run.parse(id), fn: 'fs/write', turn, actor: bo.id, session: w.session.id, status: 'running', ...fields });
+    await w.store.table('runs').putAll([
+      run('run_bo', {}), run('run_waits', { status: 'awaiting-approval' }), run('run_sub', { session: fork.id }), run('run_done', { status: 'done' }),
+      run('run_owner', { actor: w.admin.id }), run('run_fixed', { allowed: { cancel: false, pause: false, background: false } }),
+    ]);
+    await w.chat.sessions.share(w.session.id, bo.id, 'view', w.admin.id);
+    expect(w.runs.controlled.map((c) => `${c.action} ${c.run}`).sort()).toEqual(['cancel run_bo', 'cancel run_sub', 'cancel run_waits']);
+    w.runs.controlled.length = 0;
+    // made a viewer, they have nothing going; taken out, nothing more to stop
+    await w.chat.sessions.share(w.session.id, bo.id, 'none', w.admin.id);
+    expect(w.runs.controlled.filter((c) => c.run === 'run_owner')).toEqual([]);
   });
 
   it('leaves with the session when it is deleted', async () => {

@@ -120,8 +120,33 @@ export async function syncGroupTree(store: HubStore, ids: readonly ContextGroupI
   for (const id of ids) {
     if (!links.has(`${id}\u0000${id}`) && (await groupOf(id)) === undefined) links.set(`${id}\u0000${id}`, tombstone(id));
   }
-  await replace(store, [...touched], { links: [...links.values()], grants: [...grants.values()] });
+  const made = { links: [...links.values()], grants: [...grants.values()] };
+  // a write that changes nothing the tree holds (a group's name or about) leaves it, and everyone's kept scope, alone
+  if (await holds(store, [...touched], made)) return;
+  await replace(store, [...touched], made);
   await bumpAccessGeneration(store);
+}
+
+/** Whether the tree already holds exactly these steps and grants for these groups. */
+async function holds(store: HubStore, groups: readonly ContextGroupId[], made: { links: readonly ContextGroupLink[]; grants: readonly ContextGroupGrant[] }): Promise<boolean> {
+  const linkKey = (l: ContextGroupLink) => `${l.group}\u0000${l.ancestor}\u0000${String(l.depth)}\u0000${String(l.open)}`;
+  const grantKey = (g: ContextGroupGrant) => `${g.group}\u0000${g.rule}\u0000${g.who}`;
+  const links = new Set(made.links.map(linkKey));
+  const grants = new Set(made.grants.map(grantKey));
+  let seenLinks = 0;
+  let seenGrants = 0;
+  for (let at = 0; at < groups.length; at += CHUNK) {
+    const chunk = groups.slice(at, at + CHUNK);
+    for await (const link of rows(store.table('contextGroupTree'), { where: { group: { in: chunk } } })) {
+      if (!links.has(linkKey(link))) return false;
+      seenLinks++;
+    }
+    for await (const grant of rows(store.table('contextGroupGrants'), { where: { group: { in: chunk } } })) {
+      if (!grants.has(grantKey(grant))) return false;
+      seenGrants++;
+    }
+  }
+  return seenLinks === links.size && seenGrants === grants.size;
 }
 
 /** The one step a removed group keeps: itself, closed to everyone. */

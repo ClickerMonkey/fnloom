@@ -87,24 +87,30 @@ function differs(dialect: QuerySql, table: string, layout: Layout, column: strin
  * `column in (select …)`: a semi-join on another table's column, its where checked against that table's layout. Inside
  * the sub-select a bare column names the inner table's (SQL resolves the innermost table first).
  */
-function subSelect(dialect: QuerySql, table: string, column: string, kind: ColumnKind, sub: { from: string; select: string; where?: Record<string, unknown> | undefined }): Condition {
+function subSelect(dialect: QuerySql, table: string, column: string, kind: ColumnKind, sub: { from: string; select: string; where?: Record<string, unknown> | undefined }, strict: boolean): Condition {
   if (!isTableName(sub.from)) throw new StoreError('bad-query', `table ${table}: ${column} selects from ${sub.from}, which is not a table`);
   const inner = tableLayout(sub.from);
   const selected = scalarKind(sub.from, inner, sub.select);
   if (selected !== kind) throw new StoreError('bad-query', `table ${table}: ${column} and ${sub.from}.${sub.select} are stored differently and can't be compared`);
-  return sql<SqlBool>`${ref(column)} in (select ${ref(sub.select)} from ${sql.table(sub.from)} where ${whereCondition(sub.from, inner, sub.where, dialect)})`;
+  return sql<SqlBool>`${ref(column)} in (select ${ref(sub.select)} from ${sql.table(sub.from)} where ${whereCondition(sub.from, inner, sub.where, dialect, strict)})`;
 }
 
-/** The condition of a `Where`: every given column must match. */
-export function whereCondition(table: string, layout: Layout, where: unknown, dialect: QuerySql): Condition {
+/**
+ * The condition of a `Where`: every given column must match. A column given as `undefined` is left out, as if not
+ * given; with `strict` (a bulk removal or update, where a left-out filter would reach every row) it is refused.
+ */
+export function whereCondition(table: string, layout: Layout, where: unknown, dialect: QuerySql, strict = false): Condition {
   if (where === undefined) return TRUE;
   const conditions: Condition[] = [];
   for (const [column, filter] of Object.entries(FilterFields.parse(where))) {
-    if (filter === undefined) continue;
+    if (filter === undefined) {
+      if (strict) throw new StoreError('bad-query', `table ${table}: ${column} is undefined in a where that changes rows; leave it out or give it a value`);
+      continue;
+    }
     if (column === OR) {
       const options = z.array(FilterFields).safeParse(filter);
       if (!options.success) throw new StoreError('bad-query', `table ${table}: ${OR} takes a list of filters`);
-      conditions.push(any(options.data.map((option) => whereCondition(table, layout, option, dialect))));
+      conditions.push(any(options.data.map((option) => whereCondition(table, layout, option, dialect, strict))));
       continue;
     }
     const kind = scalarKind(table, layout, column);
@@ -131,7 +137,7 @@ export function whereCondition(table: string, layout: Layout, where: unknown, di
     else if ('lt' in f) conditions.push(sql<SqlBool>`${ref(column)} < ${value(f.lt)}`);
     else if ('lte' in f) conditions.push(sql<SqlBool>`${ref(column)} <= ${value(f.lte)}`);
     else if ('differsFrom' in f) conditions.push(differs(dialect, table, layout, column, kind, f.differsFrom, f.prefix));
-    else if ('inSelect' in f) conditions.push(subSelect(dialect, table, column, kind, f.inSelect));
+    else if ('inSelect' in f) conditions.push(subSelect(dialect, table, column, kind, f.inSelect, strict));
     else conditions.push(f.exists ? sql<SqlBool>`${ref(column)} is not null` : sql<SqlBool>`${ref(column)} is null`);
   }
   return all(conditions);

@@ -121,15 +121,23 @@ export class StoreSessionService implements SessionService {
     if (access !== 'none' && (person?.kind !== 'user' || person.disabled)) { throw new ChatError('invalid', 'A chat is shared with a person who can sign in.'); }
     const { store, clock, bus, log } = this.#deps;
     const now = clock();
-    const others = session.participants.filter((p) => p.actor !== user);
-    const participants: Participant[] = access === 'none' ? others
-      : [...others, { actor: user, role: access === 'send' ? 'member' : 'viewer', notify: was?.notify ?? 'all', joinedAt: was?.joinedAt ?? now }];
+    // the participants are worked out from the row as it is inside the transaction, never from the one read above: two
+    // shares at once both stay, and an unshare is never undone by a write that read the chat before it
     const updated = await store.tx(async (tx) => {
-      const row = await tx.table('sessions').update(id, { participants });
+      const row = await tx.table('sessions').get(id);
+      if (row === undefined) { throw new ChatError('not-found', 'No such session.'); }
+      const before = participantOf(row, user);
+      const others = row.participants.filter((p) => p.actor !== user);
+      const participants: Participant[] = access === 'none' ? others
+        : [...others, { actor: user, role: access === 'send' ? 'member' : 'viewer', notify: before?.notify ?? 'all', joinedAt: before?.joinedAt ?? now }];
+      const saved = await tx.table('sessions').update(id, { participants });
       if (access === 'none') { await tx.table('sessionShares').remove({ session: id, user }); }
       else { await tx.table('sessionShares').put({ session: id, user, access, by, at: now } satisfies SessionShare); }
-      return row;
+      return saved;
     });
+    // someone who may no longer send here stops working here: what they started (and its subagents) is cancelled, and
+    // its approvals with it, which nobody else could answer
+    if (access !== 'send') { await this.#stopWorkOf(id, user, by); }
     this.changed(updated);
     bus.publish('session.shared', { session: SessionSummary.parse(updated), user, access, by });
     const named = person?.kind === 'user' ? { name: person.name, email: person.email } : {};
@@ -147,16 +155,21 @@ export class StoreSessionService implements SessionService {
     const { notify, priority, model, mode, contextor, fnMode, instructions, citations, compactionSettings, ...owned } = patch;
     const choices = model !== undefined || mode !== undefined || contextor !== undefined || fnMode !== undefined || instructions !== undefined || citations !== undefined || compactionSettings !== undefined;
     if ((Object.keys(owned).length > 0 || priority !== undefined || choices) && session.owner !== by) { throw new ChatError('forbidden', 'Only the owner can change this session.'); }
-    let participants = session.participants;
-    if (notify !== undefined) { participants = participants.map((p) => (p.actor === by ? { ...p, notify } : p)); }
-    if (owned.agent !== undefined && owned.agent !== session.agent) {
-      const agent = await this.#people.agent(owned.agent);
-      const old = agentActorId(session.agent);
-      participants = [...participants.filter((p) => p.actor !== old && p.actor !== agent.id), { actor: agent.id, role: 'agent', notify: 'none', joinedAt: this.#deps.clock() }];
-    }
+    const agent = owned.agent !== undefined && owned.agent !== session.agent ? await this.#people.agent(owned.agent) : undefined;
+    // the people are changed on the row as it is inside the write's transaction, never on the one read above, so a
+    // share or unshare made meanwhile is kept
+    const people = notify === undefined && agent === undefined ? undefined : (row: Session): Participant[] => {
+      let participants = row.participants;
+      if (notify !== undefined) { participants = participants.map((p) => (p.actor === by ? { ...p, notify } : p)); }
+      if (agent !== undefined) {
+        const old = agentActorId(row.agent);
+        participants = [...participants.filter((p) => p.actor !== old && p.actor !== agent.id), { actor: agent.id, role: 'agent', notify: 'none', joinedAt: this.#deps.clock() }];
+      }
+      return participants;
+    };
     if (priority !== undefined) { await this.#setPriority(id, priority, by); }
     const title = owned.title?.trim();
-    const updated = await this.save(id, {
+    const updated = await this.#saveWith(id, people, {
       ...(title === undefined || title === '' ? {} : { title }),
       ...(owned.systems === undefined ? {} : { systems: owned.systems }),
       ...(owned.agent === undefined ? {} : { agent: owned.agent }),
@@ -173,7 +186,6 @@ export class StoreSessionService implements SessionService {
       ...(citations === undefined ? {} : { citations }),
       // the chat's own compaction settings (`records/compaction.ts`); an empty one is none
       ...(compactionSettings === undefined || compactionSettings === null || Object.keys(compactionSettings).length === 0 ? {} : { compactionSettings }),
-      participants,
     });
     const result = await this.#clear(updated, {
       model: model === null, mode: mode === null, contextor: contextor === null, fnMode: fnMode === null, instructions: instructions === null,
@@ -318,6 +330,18 @@ export class StoreSessionService implements SessionService {
     return session;
   }
 
+  /** `save`, with the participants (when `people` is given) worked out from the row read in the same transaction. */
+  async #saveWith(id: SessionId, people: ((row: Session) => Participant[]) | undefined, patch: Partial<Omit<Session, 'id' | 'updatedAt' | 'participants'>>): Promise<Session> {
+    if (people === undefined) { return this.save(id, patch); }
+    const session = await this.#deps.store.tx(async (tx) => {
+      const row = await tx.table('sessions').get(id);
+      if (row === undefined) { throw new ChatError('not-found', 'No such session.'); }
+      return tx.table('sessions').update(id, { ...patch, participants: people(row), updatedAt: this.#deps.clock() });
+    });
+    this.changed(session);
+    return session;
+  }
+
   async #setPriority(session: SessionId, priority: Priority, by: ActorId): Promise<void> {
     const rules = this.#deps.store.table('priorityRules');
     const id = sessionPriorityRule(session);
@@ -327,21 +351,41 @@ export class StoreSessionService implements SessionService {
 
   /** Take the session's own model, mode, contextor, fn mode or system prompt away (each `true` one), so its agent fn's choice applies again. */
   async #clear(session: Session, clear: { readonly model: boolean; readonly mode: boolean; readonly contextor: boolean; readonly fnMode: boolean; readonly instructions: boolean; readonly compactionSettings: boolean }): Promise<Session> {
-    const { model, mode, contextor, fnMode, instructions, compactionSettings, ...rest } = session;
-    const gone = (clear.model && model !== undefined) || (clear.mode && mode !== undefined) || (clear.contextor && contextor !== undefined) || (clear.fnMode && fnMode !== undefined)
-      || (clear.instructions && instructions !== undefined) || (clear.compactionSettings && compactionSettings !== undefined);
+    const gone = (clear.model && session.model !== undefined) || (clear.mode && session.mode !== undefined) || (clear.contextor && session.contextor !== undefined)
+      || (clear.fnMode && session.fnMode !== undefined) || (clear.instructions && session.instructions !== undefined) || (clear.compactionSettings && session.compactionSettings !== undefined);
     if (!gone) { return session; }
-    const cleared = await this.#deps.store.table('sessions').put({
-      ...rest,
-      ...(clear.model || model === undefined ? {} : { model }),
-      ...(clear.mode || mode === undefined ? {} : { mode }),
-      ...(clear.contextor || contextor === undefined ? {} : { contextor }),
-      ...(clear.fnMode || fnMode === undefined ? {} : { fnMode }),
-      ...(clear.instructions || instructions === undefined ? {} : { instructions }),
-      ...(clear.compactionSettings || compactionSettings === undefined ? {} : { compactionSettings }),
+    // the whole row is written back, so it is read in the same transaction: a share made meanwhile is kept
+    const cleared = await this.#deps.store.tx(async (tx) => {
+      const row = await tx.table('sessions').get(session.id);
+      if (row === undefined) { throw new ChatError('not-found', 'No such session.'); }
+      const { model, mode, contextor, fnMode, instructions, compactionSettings, ...rest } = row;
+      return tx.table('sessions').put({
+        ...rest,
+        ...(clear.model || model === undefined ? {} : { model }),
+        ...(clear.mode || mode === undefined ? {} : { mode }),
+        ...(clear.contextor || contextor === undefined ? {} : { contextor }),
+        ...(clear.fnMode || fnMode === undefined ? {} : { fnMode }),
+        ...(clear.instructions || instructions === undefined ? {} : { instructions }),
+        ...(clear.compactionSettings || compactionSettings === undefined ? {} : { compactionSettings }),
+      });
     });
     this.changed(cleared);
     return cleared;
+  }
+
+  /**
+   * Cancel what a person started in a chat and is still going: in the chat, its A/B compare forks and its subagents'
+   * chats (`forkOf`). Cancelling a run settles it, which ends what it waits on (its approvals) and its subagents.
+   */
+  async #stopWorkOf(session: SessionId, person: ActorId, by: ActorId): Promise<void> {
+    const { store, runs, log } = this.#deps;
+    const chats = [session, ...(await allRows(store.table('sessions'), { where: { forkOf: session } })).map((fork) => fork.id)];
+    const going = await allRows(store.table('runs'), { where: { session: { in: chats }, actor: person, status: { in: ACTIVE_RUN_STATUSES } } });
+    let cancelled = 0;
+    for (const run of going) {
+      if (run.allowed.cancel && (await runs.cancel(run.id, by)).accepted) { cancelled++; }
+    }
+    if (going.length > 0) { log.info('chat.session.unshared.work', { session, person, runs: going.length, cancelled }); }
   }
 
   async #active(session: SessionId): Promise<Run[]> {

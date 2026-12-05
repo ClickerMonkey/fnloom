@@ -9,6 +9,7 @@ import type { HubServices } from '../../boot/index.ts';
 import { timeInfo } from '../../execution/time.ts';
 import { allRows } from '../../store/rows.ts';
 import type { PersonTurn } from '../../tables/service.ts';
+import { refuseViewer } from '../../chat/support.ts';
 
 /** A handler for every endpoint of a slice: `.handlers(() => …)` annotated with this can't leave one out. */
 export type FullHandlers<S extends AnySpec> = { readonly [K in keyof S['endpoints'] & string]: HandlerFor<S, S['endpoints'][K] & AnyEndpoint> };
@@ -73,6 +74,18 @@ export async function visibleRun(hub: Pick<HubServices, 'chat' | 'execution'>, r
   const found = await hub.execution.runs.get(run);
   if (found === undefined || !(await mayView(hub, user, found))) { throw reject(404, 'RUN_NOT_FOUND', 'no such run'); }
   return found;
+}
+
+/**
+ * Refuse a person a chat is shared with only to read (a viewer, 403): what they ask would act in it (answer an
+ * approval or a question, move a run to the background). A subagent's run acts in the chat the subagent came from.
+ */
+export async function refuseChatViewer(hub: Pick<HubServices, 'store'>, session: SessionId | undefined, user: Viewer): Promise<void> {
+  if (session === undefined) { return; }
+  const row = await hub.store.table('sessions').get(session);
+  const from = row?.subagent?.chat;
+  const chat = from === undefined ? row : await hub.store.table('sessions').get(from);
+  if (chat !== undefined) { refuseViewer(chat, user.id); }
 }
 
 /** A turn the person may see, or 404. */

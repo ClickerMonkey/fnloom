@@ -213,7 +213,7 @@ function waiter(): Waiter {
 
 /** What the run service uses besides the other modules. */
 export interface RunServiceDeps extends ExecutionDeps {
-  readonly policies: Pick<PolicyEngine, 'decide' | 'propose'>;
+  readonly policies: Pick<PolicyEngine, 'decide' | 'propose' | 'expire'>;
   readonly ledger: Pick<Ledger, 'remaining'>;
   /** The limits of a turn the hub makes for a run a system proposed outside any run. */
   readonly limits: Pick<LimitResolver, 'resolve'>;
@@ -1084,6 +1084,8 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
     if (cost > 0) await this.#addToAncestors(run, cost);
     log.info('run.settled', { run: id, fn: run.fn, status: updated.status, cost: updated.totalCost });
     if (paused) return;
+    // settled while it waited for approval (cancelled, or its chat shared no longer): nobody is left asked about it
+    if (run.status === 'awaiting-approval') await this.#deps.policies.expire(id).catch((error: unknown) => { log.error('run.approval-expire-failed', { run: id, error: messageOf(error) }); });
     const settled = settledOf(outcome, id);
     this.#waiters.get(id)?.resolve(settled);
     this.#waiters.delete(id);

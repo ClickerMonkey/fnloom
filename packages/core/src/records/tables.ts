@@ -81,7 +81,13 @@ const byFields = <S extends z.ZodType, const F extends readonly [StringField<z.i
   row: S,
   ...fields: F
 ): TableDef<S, KeyParts<z.infer<S>, F[number]>> => {
-  const join = (parts: KeyParts<z.infer<S>, F[number]>): string => compositeKey(...fields.map((field) => String(parts[field])));
+  // a part holding the separator would make two different keys one (`a\0b`+`c` and `a`+`b\0c`): refused, as Postgres
+  // refuses the character in text anyway
+  const join = (parts: KeyParts<z.infer<S>, F[number]>): string => compositeKey(...fields.map((field) => {
+    const part = String(parts[field]);
+    if (part.includes('\u0000')) throw new Error(`a key's ${field} can't hold the NUL character`);
+    return part;
+  }));
   return { row, fields, rowKey: join, key: join };
 };
 

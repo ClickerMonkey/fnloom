@@ -39,6 +39,11 @@ export interface ViewerRules {
   readonly hiddenSystems: readonly string[];
   /** Every resource root's rule for the viewer (the closest root above a URI decides). */
   readonly roots: readonly RootRule[];
+  /**
+   * Context items an access row of their own keeps the viewer out of: rows from before an item's group decided who sees
+   * it (`access.set` no longer writes them), which the per-item check still reads.
+   */
+  readonly hiddenContext?: readonly string[];
 }
 
 /** Who is looking. */
@@ -103,9 +108,18 @@ function viewsKnown(viewer: Viewer, group: RawBuilder<unknown>): Condition {
   return sql<SqlBool>`(${group} in (${managedGroups(viewer)}) or (${known(group)} and ${group} not in (${blockedGroups(viewer)})))`;
 }
 
-/** A text's first characters are this prefix (by length, never `like`: a prefix may hold `%` or `_`). */
+/**
+ * A text's first characters are this prefix (by length, never `like`: a prefix may hold `%` or `_`). The length is in
+ * code points, as SQLite's and Postgres' `substr` count, never JS's UTF-16 units: a prefix with an emoji would otherwise
+ * be cut too long and match nothing.
+ */
 function startsWith(value: RawBuilder<unknown>, prefix: string): Condition {
-  return sql<SqlBool>`substr(${value}, 1, ${prefix.length}) = ${prefix}`;
+  return sql<SqlBool>`substr(${value}, 1, ${Array.from(prefix).length}) = ${prefix}`;
+}
+
+/** A text starts with a prefix ending in `/`, as a range an index serves: from the prefix to just past its `/`. */
+function prefixRange(value: RawBuilder<unknown>, prefix: `${string}/`): Condition {
+  return sql<SqlBool>`(${value} >= ${prefix} and ${value} < ${`${prefix.slice(0, -1)}0`})`;
 }
 
 const TOP_LEVEL = Object.values(WELL_KNOWN_GROUPS);
@@ -190,7 +204,9 @@ export function contextVisible(dialect: StoreSql, viewer: Viewer, table = 'conte
   const owned = sql<SqlBool>`(${inList(owner, mine)} or (${owner} is null and ((${isMemory} and ${jsonIn(dialect, author, mine)}) or (not ${isMemory} and ${inList(col(table, 'createdBy'), mine)}))))`;
   const uri = jsonTextOf(dialect, origin, '$.uri');
   const resource = sql<SqlBool>`(${type} <> ${dialect.cell('resource', true)} or ${uriVisible(viewer, uri.value, uri.quoted)})`;
-  return sql<SqlBool>`(${systemVisible(viewer, col(table, 'system'))} and (${owned} or ${contextGroupVisible(viewer, col(table, 'group'))}) and ${scoped} and ${resource})`;
+  const hidden = viewer.rules?.hiddenContext ?? [];
+  const ownRow = hidden.length === 0 ? TRUE : sql<SqlBool>`${col(table, 'name')} not in (${sql.join([...hidden])})`;
+  return sql<SqlBool>`(${systemVisible(viewer, col(table, 'system'))} and ${ownRow} and (${owned} or ${contextGroupVisible(viewer, col(table, 'group'))}) and ${scoped} and ${resource})`;
 }
 
 /** Whether the viewer sees a type (`types`): its system seen, and its audience, when it has one, letting them in. */
@@ -229,7 +245,8 @@ export function treeGroupsIn(viewer: Viewer, which: 'managed' | 'blocked' | 'vie
   switch (which) {
     case 'managed': return sql<SqlBool>`(${self} and ${group} in (${managedGroups(viewer)}))`;
     case 'blocked': return sql<SqlBool>`(${self} and ${group} in (${blockedGroups(viewer)}) and ${group} not in (${managedGroups(viewer)}))`;
-    case 'viewedOwnGroups': return sql<SqlBool>`(${self} and (${startsWith(group, 'people/')} or ${startsWith(group, 'systems/')}) and ${viewsKnown(viewer, group)})`;
+    // the prefixes as ranges (text compares by code point on every driver), so the tree's (group, depth) index serves them, not a scan
+    case 'viewedOwnGroups': return sql<SqlBool>`(${self} and (${prefixRange(group, 'people/')} or ${prefixRange(group, 'systems/')}) and ${viewsKnown(viewer, group)})`;
   }
 }
 

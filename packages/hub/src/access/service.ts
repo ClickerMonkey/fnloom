@@ -278,11 +278,14 @@ interface Kept {
 /** The rules a person's scope gives SQL (`ViewerRules`), from the rows read for it: hidden systems, and every root's rule. */
 function viewerRules(rows: ReadonlyMap<string, AccessRecord>, viewer: Viewer): ViewerRules {
   const hiddenSystems: string[] = [];
+  const hiddenContext: string[] = [];
   const roots: Array<{ uri: string; allowed: boolean }> = [];
   for (const row of rows.values()) {
     const allowed = letsInSharing(row.sharing, viewer);
     if (row.target.kind === 'system' && !allowed) hiddenSystems.push(row.target.system);
+    // an item's own row, from before its group decided who sees it: the per-item check still reads it, so SQL does too
+    if (row.target.kind === 'context' && !allowed) hiddenContext.push(row.target.context);
     if (row.target.kind === 'root') roots.push({ uri: row.target.uri, allowed });
   }
-  return { hiddenSystems, roots };
+  return { hiddenSystems, roots, ...(hiddenContext.length === 0 ? {} : { hiddenContext }) };
 }
