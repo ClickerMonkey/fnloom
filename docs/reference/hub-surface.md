@@ -180,7 +180,7 @@ process and imports it into its catalog at boot like any system's (`packages/hub
 context files (`packages/hub/context/`) and its fns sorted into API groups (`boot/hub-groups.ts`). Everything below is
 read from that manifest.
 
-176 fns: 62 for admins only, 83 tagged `read`, 4 never shown to the model.
+177 fns: 62 for admins only, 84 tagged `read`, 4 never shown to the model.
 
 Many of the hub's fns stand for a web endpoint: their args are the endpoint's body and their result its response, so a
 read fn and its web endpoint are one operation with one shape (the SDK's `HUB_READ_ENDPOINTS`, `ADMIN_ENDPOINTS` and
@@ -318,7 +318,7 @@ Make, check, save and remove llm fns: saved prompts with typed args and answers 
 }` |
 | `hub/make_llm` | Make (create) a new llm fn, or change one: judgement or language work the person will ask for again, written as a saved prompt with typed args, a typed answer and the fns it may call, checked and saved as hub/<name> they can call again; it gives back the new fn's name and signature. | anyone who sees it | not when a system calls it (`own`) | the model and people | `obj{request: text{minLength=1}, fn?: text}` |
 
-### Context and memory (`context`, 38)
+### Context and memory (`context`, 39)
 
 Find, read, load, drop and crawl context items, remember and forget, link context, see and switch what is injected into agents, review context (statuses, duplicates, contradictions, metadata), its groups, owners, proposals, history and sweeps, and plan: turn a request into a decision tree of questions, answer it and plan deeper.
 
@@ -345,7 +345,7 @@ Find, read, load, drop and crawl context items, remember and forget, link contex
 | `hub/memory_update` | Change a memory: its text, title, weight, tags, the fns it brings or where it applies. Its owner (or a manager of its group) changes it at once; anyone else who may add in its group proposes the new words instead. | anyone who sees it | yes, unless a policy allows | the model and people | `obj{ text?, title?, about?, question?, when?, weight?, summary?, tags?, fns?, suggestFns?, command?, visible?, suggest?, parent?, name, clear? … }` |
 | `hub/ctx_edit` | Change the words of a context item the hub keeps (a memory, an imported item, a plan question): its title, text, question, when or tags, at once where the person may, else as a proposal. | anyone who sees it | yes, unless a policy allows | the model and people | `obj{ name, title?, text?, question?, when?, tags?, reason? … }` |
 | `hub/ctx_groups` | The context groups the person can see, as a tree (parents first): each group's name, where it sits, the person's level in it (view, add or manage), how many items live in it, how many proposals wait for them there, and, where they manage it, its rules, new-item policy and sweep. | anyone who sees it | no (`read`) | the model and people | `obj` |
-| `hub/ctx_group_add` | Make a context group under one the person manages. It starts with its parent's rules; give `view` to narrow who sees it (it can only narrow), and `add` or `manage` to say who may add or manage there. | anyone who sees it | yes, unless a policy allows | the model and people | `obj{ name, parent, about?, view?, add?, manage? … }` |
+| `hub/ctx_group_add` | Make a context group under one the person manages, or, for an admin, a top-level group (leave out `parent`). It starts with its parent's rules (a top-level one with only its owner's); give `view` to narrow who sees it (it can only narrow), and `add` or `manage` to say who may add or manage there. | anyone who sees it | yes, unless a policy allows | the model and people | `obj{ name, parent?, about?, view?, add?, manage? … }` |
 | `hub/ctx_group_update` | Change a context group the person manages: its name, description, parent, owner, rules (view, add, manage), what new items there start as (`newStatus`), or its sweep (`sweep: { every: days, options }`, null for none). | anyone who sees it | yes, unless a policy allows | the model and people | `obj{ id, name?, about?, parent?, owner?, view?, add?, manage?, newStatus?, sweep? … }` |
 | `hub/ctx_group_remove` | Remove a context group the person manages: an empty one, or give `moveTo` for its items and sub-groups. | anyone who sees it | yes, unless a policy allows | the model and people | `obj{
   id: text{minLength=1, maxLength=200},
@@ -384,7 +384,7 @@ Find, read, load, drop and crawl context items, remember and forget, link contex
     text: text{maxLength=200000}
   }>
 }` |
-| `hub/ctx_review` | The context Review queue, as far as the person decides it: items that may say the same as another item (possible duplicates), items whose answers disagree with another item (contradictions), new items waiting for approval, and items whose system or document dropped them, waiting for a removal to be confirmed. Each entry has the item (name, title, question, status and why, when it last changed, the start of its text), and for a duplicate or a contradiction the other item and the reason the decision model gave; the page also counts each kind. | anyone who sees it | no (`read`) | the model and people | `obj{ kinds?, systems?, limit?, cursor? … }` |
+| `hub/ctx_review` | The context Review queue, as far as the person decides it: items that may say the same as another item (possible duplicates), items whose answers disagree with another item (contradictions), new items waiting for approval, and items whose system or document dropped them, waiting for a removal to be confirmed. Each entry has the item (name, title, question, status and why, when it last changed, the start of its text), and for a duplicate or a contradiction the other item and the reason the decision model gave; the page also counts each kind. | anyone who sees it | no (`read`) | the model and people | `obj{ kinds?, systems?, groups?, limit?, cursor? … }` |
 | `hub/ctx_status` | Change the status of up to 200 context items at once, with a reason kept in each item's history: approve (an item waiting for approval goes into use), hide (switch an item off), restore (a hidden, ruled-out or pending-removal item goes back into use; for pending removal this rejects the removal) or confirm_removal (an item waiting for removal is removed for good, with its links). A manager of each item's group may do all of these; its owner may hide and restore their own. | anyone who sees it | yes, unless a policy allows | the model and people | `obj{
   names: list<text>,
   action: enum<text>{approve, hide, restore, confirm_removal},
@@ -396,6 +396,7 @@ Find, read, load, drop and crawl context items, remember and forget, link contex
   reason?: text{minLength=1, maxLength=500}
 }` |
 | `hub/ctx_not_duplicate` | Tell the hub that two context items flagged as possible duplicates are different: the flag is cleared and the pair is remembered, so the check never flags them again. | anyone who sees it | yes, unless a policy allows | the model and people | `obj{name: text, of: text}` |
+| `hub/ctx_trace` | Test how context would be found for a question, without loading anything into the chat: run the context search (by words and meaning, judged by the search decision when `judge` is true) and, with `crawl`, a context crawl from the best hits (or from `start`), and get back every step as a trace: each hit with its scores and whether it was kept, each item the crawl reached with how it got there, the question the decision model was asked, its yes probability against the threshold, its tokens, whether it would be loaded or why not, and what each step cost. | anyone who sees it | no (`read`) | the model and people | `obj{ text?, start?, group?, justThisGroup?, judge?, hits?, fromHits?, crawl?, explain?, asPerson?, label? … }` |
 | `hub/ctx_injection_set` | Switch one injected item off or back on for one agent, or move it earlier or later in that agent's instructions. Other agents keep it as they had it. | admins | yes, unless a policy allows | the model and people | `obj{
   agent: text,
   context: text,
@@ -676,7 +677,7 @@ from its own plugin (`packages/hub/src/api/web/`). Every endpoint is served on `
 the table says `GET`) and on the `/ws` socket by its `ws` id, except the ones marked "HTTP only" (a cookie, a redirect
 or a file). Event channels are on the socket only.
 
-273 endpoints and 3 event channels; 116 endpoints are for admins only, and 129 are also hub fns.
+293 endpoints and 3 event channels; 116 endpoints are for admins only, and 130 are also hub fns.
 
 **Guards.** "signed in" is the `bearerAuth` guard (a valid access token); "admin" is `adminOnly`, which refuses anyone
 who isn't an admin. Inside an endpoint the hub also applies the person's access (what they may see) and checks that
@@ -883,7 +884,7 @@ the spec (health checks, presigned files, API docs, hub MCPs, systems' client bu
 | Endpoint (ws) | HTTP | Who | Input | Output | Hub fn | What it does |
 |---|---|---|---|---|---|---|
 | `contextGroups` | POST | signed in | `ContextGroupsQuery` | `ContextGroupTree` | `hub/ctx_groups` | The context groups the person can see, as a tree (parents first): each group's name, where it sits, the person's level in it (view, add or manage), how many items live in it, how many proposals wait for them there, and, where they manage it, its rules, new-item policy and sweep. |
-| `addContextGroup` | POST | signed in | `ContextGroupAddArgs` | `ContextGroupView` | `hub/ctx_group_add` | Make a context group under one the person manages. It starts with its parent's rules; give `view` to narrow who sees it (it can only narrow), and `add` or `manage` to say who may add or manage there. |
+| `addContextGroup` | POST | signed in | `ContextGroupAddArgs` | `ContextGroupView` | `hub/ctx_group_add` | Make a context group under one the person manages, or, for an admin, a top-level group (leave out `parent`). It starts with its parent's rules (a top-level one with only its owner's); give `view` to narrow who sees it (it can only narrow), and `add` or `manage` to say who may add or manage there. |
 | `updateContextGroup` | POST | signed in | `ContextGroupUpdateArgs` | `ContextGroupView` | `hub/ctx_group_update` | Change a context group the person manages: its name, description, parent, owner, rules (view, add, manage), what new items there start as (`newStatus`), or its sweep (`sweep: { every: days, options }`, null for none). |
 | `removeContextGroup` | POST | signed in | `ContextGroupRemoveArgs` | `{ removed: boolean, moved: number }` | `hub/ctx_group_remove` | Remove a context group the person manages: an empty one, or give `moveTo` for its items and sub-groups. |
 | `editContext` | POST | signed in | `ContextEditArgs` | `ContextWriteResult` | `hub/ctx_edit` | Change the words of a context item the hub keeps (a memory, an imported item, a plan question): its title, text, question, when or tags, at once where the person may, else as a proposal. |
@@ -904,6 +905,31 @@ the spec (health checks, presigned files, API docs, hub MCPs, systems' client bu
 | `contextPlans` | POST | signed in | `ContextPlansQuery` | `ContextPlansPage` |  | Body: The plans list: newest first. |
 | `contextPlan` | POST | signed in | `ContextPlanGetArgs` | `ContextPlanView` |  | Body: `hub/ctx_plan_get`: a plan as it is now, or its markdown export. |
 | `answerPlan` | POST | signed in | `ContextAnswerArgs` | `ContextAnswerResult` |  | Body: `hub/ctx_answer`: answer questions of a plan, and say why ruled-out ones don't apply. |
+
+### `contextInsight`
+
+| Endpoint (ws) | HTTP | Who | Input | Output | Hub fn | What it does |
+|---|---|---|---|---|---|---|
+| `traceContext` | POST | signed in | `ContextTraceArgs` | `ContextTrace` | `hub/ctx_trace` | A dry run of context search and crawl, loading nothing; its steps stream to the caller as `trace` events. |
+| `contextTraces` | POST | signed in | `ContextTracesQuery` | `ContextTracesPage` |  | Body: `contextTraces` list: saved traces this person may see, newest first, of one group, run, chat or kind. |
+| `contextTrace` | POST | signed in | `{ id: ContextTraceId }` | `ContextTrace` |  |  |
+| `contextCosts` | POST | signed in | `ContextCostsQuery` | `ContextCostsView` |  | Body: `contextCosts`: spend in a window (`days`, ending now), scoped, bucketed and stacked; optionally one source's. |
+| `contextActivity` | POST | signed in | `ContextActivityQuery` | `ContextActivityView` |  |  |
+| `contextHealth` | POST | signed in | `ContextScopeQuery` | `ContextHealthView` |  | Body: What a view is scoped to: one group (and those under it unless `justThisGroup`), or every group the person sees. |
+| `contextUsage` | POST | signed in | `ContextUsageQuery` | `ContextUsageView` |  | Body: `contextUsage`: some items' uses over the last `days`. |
+| `voteAnswer` | POST | signed in | `ContextFeedbackArgs` | `ContextFeedbackResult` |  | A thumbs up or down on a chat answer, passed to the context items it used. |
+| `contextFeedback` | POST | signed in | `ContextFeedbackQuery` | `ContextFeedbackPage` |  |  |
+| `feedbackReviewed` | POST | signed in | `{ id: ContextFeedbackId }` | `{ ok: boolean }` |  |  |
+| `contextTests` | POST | signed in | `ContextScopeQuery` | `ContextTestsView` |  | Body: What a view is scoped to: one group (and those under it unless `justThisGroup`), or every group the person sees. |
+| `saveContextTest` | POST | signed in | `ContextTestSaveArgs` | `ContextTestRecord` |  |  |
+| `removeContextTest` | POST | signed in | `{ id: ContextTestId }` | `{ removed: boolean }` |  |  |
+| `runContextTests` | POST | signed in | `ContextTestsRunArgs` | `ContextTestsView` |  | Body: `runContextTests`: run a scope's tests (or some by id); each result says whether it got better or worse than before. |
+| `contextContributors` | POST | signed in | `ContributorsQuery` | `ContributorsView` |  |  |
+| `exportContextDataset` | POST | signed in | `ContextDatasetArgs` | `ContextDatasetResult` |  | Body: `exportContextDataset`: a scope's items as JSON lines (name, group, question, text, tags), for evaluation sets. |
+| `setContextBudget` | POST | signed in | `ContextBudgetSetArgs` | `ContextBudgetResult` |  | A group's budget, by its managers (never above a budget that covers it); clearing removes it. |
+| `clearContextBudget` | POST | signed in | `ContextBudgetClearArgs` | `ContextBudgetResult` |  |  |
+| `contextPrefs` | POST | signed in | `{}` | `ContextPagePrefs` |  | The person's Context page choices ("Just this group"), kept on the hub so they follow them to every device. |
+| `setContextPrefs` | POST | signed in | `ContextPagePrefs` | `ContextPagePrefs` |  | Body: What the Context page remembers per person, on the hub, so it follows them to every device. |
 
 ### `contextor`
 

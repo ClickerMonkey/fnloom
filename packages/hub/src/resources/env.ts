@@ -21,6 +21,7 @@ export const resourcesEnv = env({
   FNLOOM_CONTEXT_SPLIT_MAX: z.number().int().min(2).max(50).default(8).describe('The most items one context item is split into, one per question; an item answering more is kept whole.'),
   FNLOOM_CONTEXT_DUPLICATE_NEAREST: z.number().int().min(1).max(50).default(10).describe('How many nearest context items the duplicate and contradiction check compares a new item with.'),
   FNLOOM_CONTEXT_PROPOSAL_DAYS: z.number().int().min(1).max(3650).default(30).describe('How many days a context proposal (an edit, merge, split or move waiting for someone to accept it) stays open before it expires.'),
+  FNLOOM_CONTEXT_TRACE_DAYS: z.number().int().min(1).max(3650).default(14).describe('How many days a saved context trace (a test from the Context page’s Search tab, or an agent’s context search or crawl in a chat) is kept before it is removed.'),
   FNLOOM_CONTEXT_SWEEP_NEAREST: z.number().int().min(1).max(20).default(6).describe('How many nearest context items a sweep compares each item with, when its options don\'t say.'),
   FNLOOM_CONTEXT_SWEEP_MAX: z.number().int().min(1).max(500).default(100).describe('The most context items one sweep starts from, when its options don\'t say (the rest wait for the next sweep).'),
   FNLOOM_CONTEXT_PIECE_TOKENS: z.number().int().min(50).default(600).describe('A section longer than this becomes a chain of context pieces (small-model friendly).'),

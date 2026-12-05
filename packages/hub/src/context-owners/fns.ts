@@ -63,6 +63,10 @@ export function registerContextFns(fns: HubFns, resources: () => ResourceService
     ctx_status: undoable(async (args, ctx) => resources().questions.review.setStatus(read(E.ctx_status)(args), contextAsking(ctx))),
     ctx_merge: undoable(async (args, ctx) => resources().questions.review.merge(read(E.ctx_merge)(args), contextAsking(ctx))),
     ctx_not_duplicate: async (args, ctx) => resources().questions.review.notDuplicate(read(E.ctx_not_duplicate)(args), contextAsking(ctx)),
+    ctx_trace: async (args, ctx) => {
+      const who = contextAsking(ctx);
+      return resources().insight.tracer.test(read(E.ctx_trace)(args), { actor: who.actor, admin: who.admin === true }, ctx.signal);
+    },
   };
   for (const [name, impl] of Object.entries(impls)) {
     if (!isContextFn(name)) continue;

@@ -186,6 +186,8 @@ export type ContextReviewKind = z.infer<typeof ContextReviewKind>;
 export const ContextReviewQuery = z.object({
   kinds: z.array(ContextReviewKind).min(1).optional(),
   systems: z.array(z.string().min(1)).min(1).optional(),
+  /** Only items whose home group is one of these (a group and those under it, on the Context page's Review tab). */
+  groups: z.array(z.string().min(1)).min(1).max(2000).optional(),
   limit: z.number().int().min(1).max(200).optional(),
   /** The `next` of the page before. */
   cursor: z.string().optional(),

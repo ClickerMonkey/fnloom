@@ -264,7 +264,10 @@ async function rename(name: string | null): Promise<void> {
 </template>
 
 <style scoped>
-.stack { display: grid; gap: var(--space-4); }
+/* the page takes the whole width: cards sit side by side once there is room for two at a readable width, and a
+   banner spans the row */
+.stack { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 34rem), 1fr)); align-items: start; gap: var(--space-4); }
+.stack > :deep(.ui-banner) { grid-column: 1 / -1; }
 .account { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
 .who { flex: 1; min-width: 0; }
 .name { margin: 0; font-weight: var(--weight-strong); }

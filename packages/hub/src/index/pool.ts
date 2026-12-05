@@ -25,7 +25,7 @@
  * Each batch is one call of its instance's `embed` (the hub AI pinned to that instance's provider: a `ModelCall` of it).
  */
 import type { Logger } from '@ayepi/log';
-import { isEmbedImage, type EmbedInput, type EmbedTask, type PoolMemberStatus, type PoolStatus, type QualifiedName } from '@fnloom/core';
+import { isEmbedImage, type AttributionShare, type EmbedInput, type EmbedTask, type PoolMemberStatus, type PoolStatus, type QualifiedName } from '@fnloom/core';
 import { messageOf } from '../catalog/scope.ts';
 import type { EmbedLane } from './batch.ts';
 
@@ -55,8 +55,8 @@ export interface PoolMember {
   readonly maxBatch: number;
   readonly maxBatchTokens?: number;
   readonly concurrency: number;
-  /** One call: one vector per input, in order. */
-  embed(inputs: readonly EmbedInput[], lane: EmbedLane, task: EmbedTask): Promise<number[][]>;
+  /** One call: one vector per input, in order; `shares`: each input's context item, when it is one (`core/context-costs.ts`). */
+  embed(inputs: readonly EmbedInput[], lane: EmbedLane, task: EmbedTask, shares?: ReadonlyArray<AttributionShare | undefined>): Promise<number[][]>;
 }
 
 /** How the pool behaves. */
@@ -97,6 +97,8 @@ interface Item {
   readonly input: EmbedInput;
   readonly task: EmbedTask;
   readonly lane: EmbedLane;
+  /** The context item it embeds, for the call's cost (`core/context-costs.ts`). */
+  readonly share?: AttributionShare | undefined;
   attempts: number;
   /** Instances it failed on. */
   readonly failedOn: Set<string>;
@@ -158,13 +160,13 @@ export class EmbedPool {
   }
 
   /** One vector per input, in order. */
-  embed(inputs: readonly EmbedInput[], options: { readonly lane: EmbedLane; readonly task: EmbedTask; readonly signal?: AbortSignal }): Promise<number[][]> {
+  embed(inputs: readonly EmbedInput[], options: { readonly lane: EmbedLane; readonly task: EmbedTask; readonly signal?: AbortSignal; readonly shares?: ReadonlyArray<AttributionShare | undefined> }): Promise<number[][]> {
     if (inputs.length === 0) { return Promise.resolve([]); }
     if (this.#members.size === 0) { return Promise.reject(new Error(`${this.#o.name}: no instance serves it now`)); }
     return new Promise<number[][]>((resolve, reject) => {
       const request: Request = { vectors: new Array<number[] | undefined>(inputs.length), remaining: inputs.length, done: false, resolve, reject };
       const queue = this.#queues[options.lane];
-      inputs.forEach((input, at) => { queue.push({ request, at, input, task: options.task, lane: options.lane, attempts: 0, failedOn: new Set() }); });
+      inputs.forEach((input, at) => { queue.push({ request, at, input, task: options.task, lane: options.lane, share: options.shares?.[at], attempts: 0, failedOn: new Set() }); });
       const { signal } = options;
       if (signal !== undefined) {
         const abort = (): void => { this.#end(request, new Error('the embedding was cancelled')); };
@@ -267,7 +269,7 @@ export class EmbedPool {
     member.inFlight += 1;
     const started = this.#clock();
     try {
-      const vectors = await member.spec.embed(batch.map((item) => item.input), first.lane, first.task);
+      const vectors = await member.spec.embed(batch.map((item) => item.input), first.lane, first.task, batch.map((item) => item.share));
       if (vectors.length !== batch.length) { throw new Error(`${member.spec.provider} returned ${vectors.length} vectors for ${batch.length} inputs`); }
       const took = Math.max(1, this.#clock() - started);
       const speed = batch.length / (took / 1000);

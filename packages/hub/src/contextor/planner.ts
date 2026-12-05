@@ -158,6 +158,8 @@ export interface PlannerDeps extends ContextorDeps {
   readonly tokens: TokenEstimates;
   /** The chat models the hub AI can call now (for whether a model takes native tools). */
   readonly models: () => Promise<readonly ModelInfo[]>;
+  /** Told the items injected into an agent's instructions, once per turn (the usage counters, `context-insight/usage.ts`). */
+  readonly onInjected?: ((names: readonly QualifiedName[]) => void) | undefined;
   /** Which model a choice means (for previews, which have no agent run to ask). */
   readonly resolver: Pick<ModelResolver, 'resolve'>;
   readonly log: Logger;
@@ -199,8 +201,21 @@ type Injecting = { readonly part: InjectedPart } | { readonly gathered: Injected
 const EXAMPLE_SESSIONS = 256;
 
 /** The planner. */
+/** The turns whose injected items were counted, the latest few hundred: `add` says whether a turn is new. */
+class CountedTurns {
+  readonly #seen = new Set<string>();
+
+  add(turn: string): boolean {
+    if (this.#seen.has(turn)) return false;
+    this.#seen.add(turn);
+    if (this.#seen.size > 500) { const first = this.#seen.values().next().value; if (first !== undefined) this.#seen.delete(first); }
+    return true;
+  }
+}
+
 export class HubPromptPlanner implements PromptPlanner {
   readonly #deps: PlannerDeps;
+  readonly #counted = new CountedTurns();
   /** Each turn's injected section (by session, turn, agent and model), so every step of a turn sends the same fixed region. */
   readonly #sections = new Map<string, InjectedPart>();
   /** The examples each fn was first shown with in a session, kept so its tool reads the same every turn (by session, then fn). */
@@ -563,6 +578,7 @@ export class HubPromptPlanner implements PromptPlanner {
       detail: taken.detail ?? 'full', room: Math.min(taken.maxTokens ?? Number.POSITIVE_INFINITY, at.room), estimator: at.ctx.estimator, render: (text) => names.text(text),
     });
     const placed = fitted.placed.map((p) => p.item.name);
+    if (turn !== undefined && placed.length > 0 && this.#counted.add(turn.id)) this.#deps.onInjected?.(placed);
     let rebuilt: InjectedReport['rebuilt'];
     if (own && turn !== undefined) {
       const hash = fixedHash(`${placeInjected(planning.instructions, fitted.text)}\n\n${at.guide}`);

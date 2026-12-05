@@ -141,7 +141,7 @@ type CodeTokenKind = 'plain' | 'comment' | 'string' | 'number' | 'keyword' | 'li
 
 interface · `import { FrameProps } from '@fnloom/sdk'`
 
-Props of the app's page frame: the title, a line about the page, and how wide it sits; slots `actions` and `crumb`.
+Props of the app's page frame: the title, a line about the page, and how wide it sits (`wide`, the default, and `full` take the whole width; `readable` centres a form or prose); slots `actions` and `crumb`.
 
 ```ts
 interface FrameProps { title: string; description?: string; width?: 'readable' | 'wide' | 'full'; keepTitle?: boolean }

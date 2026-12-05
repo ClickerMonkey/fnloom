@@ -16,7 +16,7 @@ import type { DecisionAnswer } from '@aeye/ai';
 import type { Listened } from '../execution/index.ts';
 import type { HubZdr } from './zdr.ts';
 import type {
-  ActorId, DecisionInput, DecisionQuestions, ImageEstimate, ImageForward, ImageForwardEvent, InstanceName, ModelCallId, ModelForward, ModelForwardResult, ModelRole, ModelRoleView, ResolvedRole, RoleChoice, RoleModel,
+  ActorId, AttributionShare, ContextAttribution, DecisionInput, DecisionQuestions, ImageEstimate, ImageForward, ImageForwardEvent, InstanceName, ModelCallId, ModelForward, ModelForwardResult, ModelRole, ModelRoleView, ResolvedRole, RoleChoice, RoleModel,
   RoleResolution, RunId, SystemName, TurnId, Usd,
 } from '@fnloom/core';
 
@@ -51,6 +51,8 @@ export interface DecidedAnswers {
   readonly answers: Record<string, DecisionAnswer>;
   readonly calls: readonly ModelCallId[];
   readonly cost: Usd;
+  /** Each call with its cost and the questions it asked, in batch order (what a trace splits a call's cost by). */
+  readonly byCall?: ReadonlyArray<{ readonly call: ModelCallId; readonly cost: Usd; readonly questions: readonly string[] }>;
 }
 
 /** The hub's own decisions by a decision model. */
@@ -69,7 +71,17 @@ export interface Decider {
  * Where a model call is made: a system's run (or its own work), or the hub's own work (`purpose`), inside a run that
  * pays when one is given, else charged to `actor`, the person it serves (the one `serving` names when absent), or the hub.
  */
-export type ModelSite = { readonly system: SystemName; readonly instance?: InstanceName; readonly run?: RunId; readonly turn?: TurnId } | { readonly purpose: string; readonly run?: RunId; readonly actor?: ActorId };
+export type ModelSite = ({ readonly system: SystemName; readonly instance?: InstanceName; readonly run?: RunId; readonly turn?: TurnId } | { readonly purpose: string; readonly run?: RunId; readonly actor?: ActorId }) & SiteAttribution;
+
+/**
+ * What context work a call is for (`core/context-costs.ts`): kept on its `ModelCall` and ledger line, and split into
+ * `shares` (by weight) when it spans many items. A decider that splits its questions over several calls gives each call
+ * the shares whose `question` it asks.
+ */
+export interface SiteAttribution {
+  readonly attribution?: ContextAttribution | undefined;
+  readonly shares?: readonly AttributionShare[] | undefined;
+}
 
 /** Every non-chat modality through the hub provider. */
 export interface ModelGateway {

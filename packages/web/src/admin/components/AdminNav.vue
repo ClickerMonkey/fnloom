@@ -52,7 +52,7 @@ watch(() => props.groups.flatMap((g) => g.entries).find((e) => e.active)?.id, re
 <style scoped>
 .admin-nav { position: sticky; top: 0; z-index: 5; min-width: 0; border-bottom: 1px solid var(--border); background: var(--bg); }
 .strip {
-  display: flex; align-items: center; gap: var(--space-1); margin: 0 auto; padding: var(--space-2) var(--space-5); max-width: var(--content); list-style: none;
+  display: flex; align-items: center; gap: var(--space-1); margin: 0; padding: var(--space-2) var(--space-5); list-style: none;
   overflow-x: auto; scrollbar-width: none; scroll-padding-inline: var(--space-5);
 }
 .strip::-webkit-scrollbar { display: none; }

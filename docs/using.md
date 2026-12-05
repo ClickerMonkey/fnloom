@@ -236,6 +236,26 @@ gave it meaning. The same check applies to everything that becomes context (memo
 needs real text beyond its title and headings, and one that is too thin is refused with the reason, or joins the item
 next to it.
 
+### The Context page, group by group
+
+The Context page shows the group tree on the left (drag its edge to resize it) with **Every group** and **Plans** at the
+top. Choose a group to see its tabs: **Items**, **Settings** (if you manage it), **Search**, **Sources**,
+**Contributors**, **Review**, **Costs** (if you manage it) and **Activity**. Off by default, **Just this group** shows
+only the group's own items rather than everything under it; your last choice is remembered.
+
+- **Search** is the context search and crawl tester: ask a question, choose whether the search decision judges the
+  hits and whether to follow the items' links (a context crawl), and watch the tree fill in: every hit with its scores,
+  every link with the question asked, the yes probability against the threshold, its tokens, its cost, and whether it
+  was loaded or why not. **Explain** adds a written reason for each decision at an extra cost. Nothing is loaded into a
+  chat. Saved traces (yours, and agents' searches and crawls) can be opened or compared side by side; test questions
+  check that a group still finds what it should; the questions that found nothing show what context is missing.
+- Every chat answer has **Show the crawl** (the searches and crawls it made) and **Helpful** / **Not helpful**: a
+  thumbs down lists the context items the answer used in their groups' Review.
+- **Costs** shows what context work cost: spend over time by kind of work, source or sub-group; breakdowns by source,
+  owner, sub-group, model and person; the costliest items, files and sources; cost per used item; budgets (set on a
+  context group or a source under Admin › Budgets) with a forecast; a receipt per import; and CSV of every chart.
+- **Activity** lists changes, proposals, searches, imports and feedback in the group.
+
 ### Search the Context page
 
 Each search result shows why it is where it is: its word score, its meaning similarity and its combined rank (the rank

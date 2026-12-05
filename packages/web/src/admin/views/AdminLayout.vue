@@ -51,6 +51,6 @@ onBeforeUnmount(() => { admin.stop(); });
 }
 /* what extensions put between the nav and the page, as wide as the page's content */
 .admin.with-top { grid-template-rows: auto auto 1fr; }
-.top { display: grid; gap: var(--space-2); width: 100%; max-width: var(--content); margin: var(--space-3) auto 0; padding: 0 var(--space-5); }
+.top { display: grid; gap: var(--space-2); width: 100%; margin: var(--space-3) 0 0; padding: 0 var(--space-5); }
 @media (max-width: 759.98px) { .top { padding-inline: var(--space-4); } }
 </style>

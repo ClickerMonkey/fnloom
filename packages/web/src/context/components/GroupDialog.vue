@@ -1,12 +1,14 @@
 <script setup lang="ts">
 /**
- * A context group's settings, for its managers, or a new group under one:
+ * A context group's settings, for its managers, or a new group under one (or, with no `parent`, a new top-level group,
+ * which only admins are offered):
  * its name and what it is for; its three rules (who views it, who adds to it, who manages it; a sub-group can only
  * narrow who views it); what new items there start as; its sweep (every how many days, and which comparisons,
  * findings and items), with "Sweep now" and the last sweep's summary; export (a download of its items as context
  * files) and import (pasted or chosen files); and removing it, its items and sub-groups going to another group.
  * Every change is emitted for the page to do. Extensions draw their components after the rules (the
- * `context.group-dialog` slot), given the group and the new group's parent.
+ * `context.group-dialog` slot), given the group and the new group's parent. `inline`: the same settings drawn in the
+ * page (the Context page's Settings tab) instead of a dialog, always open.
  */
 import type { ContextFile, ContextGroupAddArgs, ContextGroupId, ContextGroupUpdateArgs, ContextGroupView, ShareRule, SweepComparison, SweepFinding, SweepSummary } from '@fnloom/core';
 import { computed, ref, watch } from 'vue';
@@ -21,7 +23,7 @@ import {
 const props = withDefaults(defineProps<{
   /** The group to change; undefined with `parent` to make a new one. */
   group?: ContextGroupView | undefined;
-  /** The new group's parent. */
+  /** The new group's parent; undefined (with no `group`) for a new top-level group. */
   parent?: ContextGroupView | undefined;
   /** Every group the person sees, for where removed items go. */
   groups?: readonly ContextGroupView[];
@@ -30,7 +32,9 @@ const props = withDefaults(defineProps<{
   problem?: string;
   /** The sweep just run here, if any. */
   swept?: SweepSummary | undefined;
-}>(), { group: undefined, parent: undefined, groups: () => [], busy: false, sweeping: false, problem: '', swept: undefined });
+  /** Drawn in the page, not as a dialog. */
+  inline?: boolean;
+}>(), { group: undefined, parent: undefined, groups: () => [], busy: false, sweeping: false, problem: '', swept: undefined, inline: false });
 const open = defineModel<boolean>('open', { required: true });
 const emit = defineEmits<{
   add: [args: ContextGroupAddArgs];
@@ -56,8 +60,8 @@ function blank(): GroupDraft {
   };
 }
 
-watch(open, (isOpen) => {
-  if (!isOpen) { return; }
+watch(() => [open.value, props.inline, props.group?.id], () => {
+  if (!open.value && !props.inline) { return; }
   draft.value = props.group === undefined ? blank() : groupDraft(props.group);
   tried.value = false;
   pasted.value = '';
@@ -84,9 +88,9 @@ function toggle<T extends SweepComparison | SweepFinding>(list: readonly T[], va
 function save(): void {
   tried.value = true;
   if (props.group === undefined) {
-    if (props.parent === undefined || draft.value.name.trim() === '') { return; }
+    if (draft.value.name.trim() === '') { return; }
     emit('add', {
-      name: draft.value.name.trim(), parent: props.parent.id, ...(draft.value.about.trim() === '' ? {} : { about: draft.value.about.trim() }),
+      name: draft.value.name.trim(), ...(props.parent === undefined ? {} : { parent: props.parent.id }), ...(draft.value.about.trim() === '' ? {} : { about: draft.value.about.trim() }),
       view: draft.value.view, add: draft.value.add, manage: draft.value.manage,
     });
     return;
@@ -108,9 +112,12 @@ function importPasted(): void {
 </script>
 
 <template>
-  <UiDialog
-    v-model:open="open" :title="making ? 'New group' : (group?.name ?? 'Group')" width="680px"
-    :description="making ? `Under ${parent === undefined ? '' : groupPath(parent)}. It starts with its parent's rules; it can only narrow who views it.` : (group === undefined ? '' : groupPath(group))"
+  <component
+    :is="inline ? 'section' : UiDialog"
+    v-bind="inline ? { class: 'inline-settings', 'data-testid': 'group-settings' } : {
+      open, 'onUpdate:open': (value: boolean) => { open = value; }, title: making ? (parent === undefined ? 'New top-level group' : 'New group') : (group?.name ?? 'Group'), width: '680px',
+      description: making ? (parent === undefined ? 'At the top of the tree. It starts with only you viewing, adding to and managing it; admins manage every group.' : `Under ${groupPath(parent)}. It starts with its parent's rules; it can only narrow who views it.`) : (group === undefined ? '' : groupPath(group)),
+    }"
   >
     <form class="form" data-testid="group-form" @submit.prevent="save">
       <UiInput
@@ -169,16 +176,21 @@ function importPasted(): void {
       </template>
       <UiBanner v-if="formProblem !== ''" tone="danger" icon="warning">{{ formProblem }}</UiBanner>
       <UiBanner v-if="problem !== ''" tone="danger" icon="warning">{{ problem }}</UiBanner>
+      <div v-if="inline" class="inline-actions">
+        <UiButton variant="primary" icon="check" :loading="busy" data-testid="group-save" @click="save">Save</UiButton>
+      </div>
     </form>
-    <template #footer>
+    <template v-if="!inline" #footer>
       <UiButton variant="ghost" @click="open = false">Close</UiButton>
       <UiButton variant="primary" icon="check" :loading="busy" data-testid="group-save" @click="save">{{ making ? 'Add' : 'Save' }}</UiButton>
     </template>
-  </UiDialog>
+  </component>
 </template>
 
 <style scoped>
 .form { display: grid; gap: var(--space-3); }
+.inline-settings { display: block; max-width: 760px; padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+.inline-actions { display: flex; justify-content: flex-end; }
 .rules, .sweep, .files, .danger { display: grid; gap: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--border); }
 h3 { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-medium); }
 .hint { margin: 0; color: var(--text-faint); font-size: var(--text-xs); }

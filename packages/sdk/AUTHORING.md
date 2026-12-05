@@ -7580,10 +7580,10 @@ This is the hub contract as the SDK declares it now:
   ```text
   (obj) => obj{ groups … }
   ```
-- `hub/ctx_group_add`: Make a context group under one the person manages. It starts with its parent's rules; give `view` to narrow who sees it (it can only narrow), and `add` or `manage` to say who may add or manage there.
+- `hub/ctx_group_add`: Make a context group under one the person manages, or, for an admin, a top-level group (leave out `parent`). It starts with its parent's rules (a top-level one with only its owner's); give `view` to narrow who sees it (it can only narrow), and `add` or `manage` to say who may add or manage there.
 
   ```text
-  (obj{ name, parent, about?, view?, add?, manage? … }) => obj{ id, name, parent?, about?, owner, level, path, items, proposals, rules?, newStatus?, sweep?, wellKnown … }
+  (obj{ name, parent?, about?, view?, add?, manage? … }) => obj{ id, name, parent?, about?, owner, level, path, items, proposals, rules?, newStatus?, sweep?, wellKnown … }
   ```
 - `hub/ctx_group_update`: Change a context group the person manages: its name, description, parent, owner, rules (view, add, manage), what new items there start as (`newStatus`), or its sweep (`sweep: { every: days, options }`, null for none).
 
@@ -7718,6 +7718,7 @@ This is the hub contract as the SDK declares it now:
   (obj{
     kinds?: list<enum<text>{duplicate, contradiction, pending_approval, pending_removal}>,
     systems?: list<text{minLength=1}>,
+    groups?: list<text{minLength=1}>,
     limit?: num{whole=true, min=1, max=200},
     cursor?: text
   }) => obj{ items, next?, counts … }
@@ -7755,6 +7756,11 @@ This is the hub contract as the SDK declares it now:
 
   ```text
   (obj{name: text, of: text}) => obj{ok: bool}
+  ```
+- `hub/ctx_trace`: Test how context would be found for a question, without loading anything into the chat: run the context search (by words and meaning, judged by the search decision when `judge` is true) and, with `crawl`, a context crawl from the best hits (or from `start`), and get back every step as a trace: each hit with its scores and whether it was kept, each item the crawl reached with how it got there, the question the decision model was asked, its yes probability against the threshold, its tokens, whether it would be loaded or why not, and what each step cost. Tags: `read`.
+
+  ```text
+  (obj{ text?, start?, group?, justThisGroup?, judge?, hits?, fromHits?, crawl?, explain?, asPerson?, label? … }) => obj{ id, kind, status, by, asPerson?, group?, justThisGroup?, text?, label?, args?, run?, session?, turn?, search?, crawl?, nodes, calls, explained?, explainCost?, cost, tokens, ms, error?, at, until … }
   ```
 - `hub/chat_search`: Search this chat's own earlier messages (what the person asked and what was answered), including those a compaction summary stands for: by exact text, a regular expression, words or meaning. Gives each hit's message id, turn, author, time and the text around the match. Tags: `read`.
 
@@ -8731,6 +8737,7 @@ const HUB_CONTEXT_ENDPOINTS = {
   ctx_status: contextReviewSlice.endpoints.setContextStatus,
   ctx_merge: contextReviewSlice.endpoints.mergeContext,
   ctx_not_duplicate: contextReviewSlice.endpoints.notDuplicate,
+  ctx_trace: contextInsightSlice.endpoints.traceContext,
 } as const satisfies Record<string, EndpointLike>;
 ```
 
@@ -13193,7 +13200,7 @@ type CodeTokenKind = 'plain' | 'comment' | 'string' | 'number' | 'keyword' | 'li
 
 interface · `import { FrameProps } from '@fnloom/sdk'`
 
-Props of the app's page frame: the title, a line about the page, and how wide it sits; slots `actions` and `crumb`.
+Props of the app's page frame: the title, a line about the page, and how wide it sits (`wide`, the default, and `full` take the whole width; `readable` centres a form or prose); slots `actions` and `crumb`.
 
 ```ts
 interface FrameProps { title: string; description?: string; width?: 'readable' | 'wide' | 'full'; keepTitle?: boolean }

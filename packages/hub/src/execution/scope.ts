@@ -5,7 +5,7 @@
  */
 import type { MediaRequest } from './media.ts';
 import type {
-  ActorId, LlmInteractionId, LlmUsage, ModelCallId, Priority, QualifiedName, ResolvedLimits, RunId, SessionId, SystemName, TurnId, Usd,
+  ActorId, AttributionShare, ContextAttribution, LlmInteractionId, LlmUsage, ModelCallId, Priority, QualifiedName, ResolvedLimits, RunId, SessionId, SystemName, TurnId, Usd,
 } from '@fnloom/core';
 
 /** What a scope is made from. */
@@ -141,6 +141,9 @@ export type HubCallContext = {
   actor?: ActorId;
   /** The chat the hub's own work is for (no `call`), recorded on its `ModelCall` (a compaction). */
   session?: SessionId;
+  /** What context work the call is for, and its shares when it spans many items (`core/context-costs.ts`). */
+  attribution?: ContextAttribution;
+  shares?: readonly AttributionShare[];
   receipts?: CallReceipts;
   /** A non-chat call's modality and typed request, set by the engine method that makes it (absent: a chat call). */
   media?: MediaRequest;

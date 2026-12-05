@@ -6,6 +6,7 @@
 import type { ActorId, BudgetRule, HubWorkPurpose, HubWorkSpend, LedgerEntry, LimitScope, Usd } from '@fnloom/core';
 import type { HubStore, Where } from '../store/index.ts';
 import { allRows, rows } from '../store/rows.ts';
+import { contextUsed } from '../context-costs/budgets.ts';
 
 
 /** What a budget has used in its period: the cost, the tokens and the model calls (its ledger lines). */
@@ -43,6 +44,7 @@ export class LedgerSpend implements SpendReader {
 
   async used(rule: BudgetRule, input: { actor?: ActorId | undefined; now: number }): Promise<SpendUse> {
     if (rule.period === 'per-turn') return NO_USE;
+    if (rule.target.scope === 'contextGroup' || rule.target.scope === 'source') return contextUsed(this.#store, rule.target, rule.period === 'all-time' ? undefined : input.now - rule.period.window);
     const scope = await this.#where(rule.target, rule.share, input.actor);
     if (scope === undefined) return NO_USE;
     const where: Where<LedgerEntry> = rule.period === 'all-time' ? scope : { ...scope, at: { gt: input.now - rule.period.window } };
@@ -67,7 +69,7 @@ export class LedgerSpend implements SpendReader {
       case 'system': return { system: target.system };
       case 'fn': return { fn: target.fn };
       case 'model': return { model: target.model };
-      case 'turn': return undefined;
+      case 'turn': case 'contextGroup': case 'source': return undefined;
       case 'group': {
         if (share === 'each') return actor === undefined ? undefined : { actor };
         const members = await this.#members(target.group);
@@ -96,6 +98,8 @@ export function budgetLabel(scope: LimitScope, share?: BudgetRule['share']): str
     case 'system': return `${scope.system} budget`;
     case 'fn': return `${scope.fn} budget`;
     case 'model': return `${scope.model} budget`;
+    case 'contextGroup': return 'context group budget';
+    case 'source': return 'source budget';
   }
 }
 

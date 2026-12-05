@@ -11,7 +11,7 @@
  *
  * Every contribution may name a `capability`: it is added only while that capability is on.
  */
-import type { ContextGroupView } from '@fnloom/core';
+import type { ContextGroupView, ContextScopeQuery } from '@fnloom/core';
 import type { AppPartComponents, HubClient, SharedComponents } from '@fnloom/sdk';
 import type { Component } from 'vue';
 import type { AdminGroupId } from '../admin/logic/nav.ts';
@@ -92,6 +92,22 @@ export type ExtensionPeopleTab = Contribution & PageSource & {
   readonly icon?: string;
 };
 
+/**
+ * A tab of the Context page an extension fills (`tab`): `contributors` (who adds context and how good it is) or
+ * `sources`. Its component gets `{ group, scope }`: the group shown (undefined for every group) and the scope its
+ * reads take (`ContextScopeQuery`: the group, and whether only its own items). The page decides when the tab shows
+ * (by the person's level); without an extension's component the open app says what the tab would hold.
+ */
+export type ExtensionContextTab = Contribution & PageSource & {
+  readonly tab: 'contributors' | 'sources';
+};
+
+/** The props a context tab's component gets. */
+export interface ContextTabProps {
+  readonly group: ContextGroupView | undefined;
+  readonly scope: ContextScopeQuery;
+}
+
 /** The named places in existing pages where an extension draws a component, with the props each passes. */
 export interface SlotProps {
   /** The end of Settings › Hub (admins). */
@@ -147,6 +163,8 @@ export interface WebExtensionApi {
   addAdminPage(page: ExtensionAdminPage): void;
   addSettingsSection(section: ExtensionSettingsSection): void;
   addPeopleTab(tab: ExtensionPeopleTab): void;
+  /** Fill a tab of the Context page (`ExtensionContextTab`). */
+  addContextTab(tab: ExtensionContextTab): void;
   addToSlot<S extends SlotName>(slot: S, entry: SlotEntry): void;
   /** The route name of one of this extension's pages, for links (`{ name: api.routeName('page', 'audit') }`). */
   routeName(kind: PageKind, id: string): string;

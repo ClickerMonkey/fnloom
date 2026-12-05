@@ -272,6 +272,21 @@ describe('history', () => {
 });
 
 describe('groups', () => {
+  it('adds a top-level group for admins only, starting as only its owner\'s', async () => {
+    await expect(r.owners.addGroup({ name: 'Clubs' }, alice)).rejects.toMatchObject({ status: 403 });
+    const top = await r.owners.addGroup({ name: 'Clubs', about: 'What the clubs keep.' }, admin);
+    expect(top.parent).toBeUndefined();
+    expect(top).toMatchObject({
+      name: 'Clubs', path: ['Clubs'], level: 'manage', owner: ADMIN,
+      rules: { view: { visibility: 'private' }, add: { visibility: 'private' }, manage: { visibility: 'private' } },
+    });
+    expect((await r.owners.tree(alice)).groups.map((one) => one.id)).not.toContain(top.id);
+    // its rules open it up like any group's; a sub-group goes under it
+    await r.owners.updateGroup({ id: top.id, view: { visibility: 'public', with: [] } }, admin);
+    expect((await r.owners.tree(alice)).groups.find((one) => one.id === top.id)).toMatchObject({ level: 'view' });
+    expect(await r.owners.addGroup({ name: 'Chess', parent: top.id }, admin)).toMatchObject({ parent: top.id, path: ['Clubs', 'Chess'] });
+  });
+
   it('adds, renames, re-rules and removes groups only for managers; the hub\'s own stay', async () => {
     await expect(r.owners.addGroup({ name: 'Mine', parent: 'shared' }, alice)).rejects.toMatchObject({ status: 403 });
     const own = await r.owners.addGroup({ name: 'Recipes', parent: personGroupId(ALICE) }, alice);

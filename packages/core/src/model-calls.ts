@@ -14,6 +14,7 @@ import {
   ActorId, Duration, LlmInteractionId, ModelCallId, Priority, ProviderId, QualifiedName, RunId, type Same, SessionId, SystemName, Timestamp, TurnId, Usd,
 } from './primitives.ts';
 import { ContentRef } from './resources.ts';
+import { ContextAttribution } from './context-costs.ts';
 
 // ─── Modalities ───────────────────────────────────────────────────────────────
 
@@ -92,6 +93,8 @@ const ModelCallBase = z.object({
   fn: QualifiedName.optional(),
   /** What the hub's own work was for, when no run asked: `index`, `form:description`, `contextor`. */
   purpose: z.string().optional(),
+  /** What context work it was for (`context-costs.ts`). */
+  attribution: ContextAttribution.optional(),
   /** The chat call's whole request and response. */
   interaction: LlmInteractionId.optional(),
   cost: Usd,

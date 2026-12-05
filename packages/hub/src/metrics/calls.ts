@@ -94,7 +94,7 @@ export class StoreModelCallLog implements ModelCallLog {
     const row: ModelCall = {
       id: mintId('modelCall', this.#deps.random),
       ...compact({
-        run: site.run, turn: site.turn, session: site.session, system: site.system, fn: site.fn, purpose: site.purpose, priority: site.priority,
+        run: site.run, turn: site.turn, session: site.session, system: site.system, fn: site.fn, purpose: site.purpose, priority: site.priority, attribution: site.attribution,
       }),
       ...usageFor(emptyUnits(site.modality)),
       provider: site.provider,

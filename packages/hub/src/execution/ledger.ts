@@ -14,8 +14,11 @@
  * no run. On an `ask` its features fall back while the admins are asked (once per budget per window).
  */
 import {
-  BudgetId, mintId, type ActorId, type BudgetRule, type LedgerEntry, type LimitScope, type ReservationId, type ResolvedLimits, type RunId, type Turn, type TurnId, type Usd,
+  BudgetId, mintId, type ActorId, type AttributionShare, type BudgetRule, type LedgerEntry, type LimitScope, type ReservationId, type ResolvedLimits, type RunId, type Turn, type TurnId, type Usd,
 } from '@fnloom/core';
+import type { SiteAttribution } from '../models/index.ts';
+import { contextReach, coversContext, groupReader, type ContextReach } from '../context-costs/scope.ts';
+import { isAttributed, writeContextSpend } from '../context-costs/spend.ts';
 import type { CallSite, Ledger } from './index.ts';
 import { allRows, rows } from '../store/rows.ts';
 import type { ExecutionBase } from './ports.ts';
@@ -27,23 +30,28 @@ export const TURN_CAP = BudgetId.parse('bgt_turn');
 /** How many turns up a cost is added (a subagent's turn, the turn that started it, …): a guard against a broken chain. */
 const MAX_TURN_CHAIN = 16;
 
-/** Whether a system, fn or model budget covers a call made at a site. The levels of a turn are resolved with its limits. */
-export function coversSite(target: LimitScope, site: CallSite): boolean {
+/**
+ * Whether a system, fn, model or context budget covers a call made at a site (`reach`: the context groups and sources
+ * its attribution names). The levels of a turn are resolved with its limits.
+ */
+export function coversSite(target: LimitScope, site: CallSite, reach?: ContextReach): boolean {
   switch (target.scope) {
     case 'system': return site.system !== undefined && target.system === site.system;
     case 'fn': return target.fn === site.fn;
     case 'model': return target.model === site.model;
+    case 'contextGroup': case 'source': return coversContext(target, reach);
     case 'hub': case 'work': case 'group': case 'user': case 'session': case 'turn': return false;
   }
 }
 
 /** Whether a window or all-time budget counts a call of the hub's own work done for `actor` (in `groups`) on `model`. */
-export function coversWork(target: LimitScope, work: { actor: ActorId; groups: ReadonlySet<ActorId>; model: string }): boolean {
+export function coversWork(target: LimitScope, work: { actor: ActorId; groups: ReadonlySet<ActorId>; model: string; reach?: ContextReach | undefined }): boolean {
   switch (target.scope) {
     case 'hub': case 'work': return true;
     case 'user': return target.user === work.actor;
     case 'group': return work.groups.has(target.group);
     case 'model': return target.model === work.model;
+    case 'contextGroup': case 'source': return coversContext(target, work.reach);
     case 'session': case 'turn': case 'system': case 'fn': return false;
   }
 }
@@ -132,7 +140,7 @@ export class HubLedger implements Ledger {
       const over = await this.#turnCap(turn.id, turn.limits.turn, want);
       if (over !== undefined) return over;
     }
-    const rules = await this.#rules(input.limits, input.site);
+    const rules = await this.#rules(input.limits, input.site, await this.#reach(input.site));
     const refused = await this.#check(rules, run.actor, want, now, (rule, reason) => {
       this.#deps.bus.publish('budget.reached', { budget: rule, run: run.id, reason, session: run.session });
     });
@@ -149,8 +157,9 @@ export class HubLedger implements Ledger {
     const now = this.#deps.clock();
     const want: Want = { estimate: input.estimate, tokens: input.tokens ?? 0 };
     const groups = new Set((await allRows(this.#deps.store.table('memberships'), { where: { user: input.work.actor } })).map((m) => m.group));
+    const reach = await this.#reach(input.work);
     const rules = (await allRows(this.#deps.store.table('budgets')))
-      .filter((rule) => rule.period !== 'per-turn' && coversWork(rule.target, { actor: input.work.actor, groups, model: input.model }));
+      .filter((rule) => rule.period !== 'per-turn' && coversWork(rule.target, { actor: input.work.actor, groups, model: input.model, reach }));
     // a budget that asks has the admins asked to raise it (`budget.reached` with no run); the work falls back meanwhile
     const refused = await this.#check(rules, input.work.actor, want, now, (rule, reason) => {
       this.#deps.bus.publish('budget.reached', { budget: rule, purpose: input.work.purpose, reason });
@@ -201,7 +210,13 @@ export class HubLedger implements Ledger {
     return { ok: true, reservation: id };
   }
 
-  async settle(reservation: ReservationId, entry: Omit<LedgerEntry, 'id' | 'at'>): Promise<void> {
+  /** The context groups (with those above them) and sources a call's attribution reaches; none without one. */
+  async #reach(site: SiteAttribution): Promise<ContextReach | undefined> {
+    if (site.attribution === undefined && (site.shares ?? []).length === 0) return undefined;
+    return contextReach(site.attribution, site.shares, await groupReader(this.#deps.store));
+  }
+
+  async settle(reservation: ReservationId, entry: Omit<LedgerEntry, 'id' | 'at'>, shares?: readonly AttributionShare[]): Promise<void> {
     const { store, clock } = this.#deps;
     const held = await store.table('reservations').get(reservation);
     if (held === undefined) throw new Error(`no reservation ${reservation}`);
@@ -209,14 +224,16 @@ export class HubLedger implements Ledger {
     if (held.settled !== undefined) return;
     const at = clock();
     await store.table('reservations').update(held.id, { settled: { cost: entry.cost, at } });
-    await this.record(entry);
+    await this.record(entry, shares);
   }
 
-  async record(entry: Omit<LedgerEntry, 'id' | 'at'>): Promise<void> {
+  async record(entry: Omit<LedgerEntry, 'id' | 'at'>, shares?: readonly AttributionShare[]): Promise<void> {
     const { store, clock } = this.#deps;
     // an A/B compare variant's spend is its chat's, so the chat's budget counts every variant
     const chat = entry.session === undefined ? undefined : (await store.table('sessions').get(entry.session))?.forkOf;
-    await store.table('ledger').insert({ ...entry, ...(chat === undefined ? {} : { session: chat }), id: mintId('ledger', this.#deps.random), at: clock() });
+    const line = await store.table('ledger').insert({ ...entry, ...(chat === undefined ? {} : { session: chat }), id: mintId('ledger', this.#deps.random), at: clock() });
+    // context work: its shares, the day's rollup and its receipt (`context-costs/spend.ts`)
+    if (isAttributed(line)) await writeContextSpend(store, line, shares);
     // the hub's own work has no turn to add to
     if (entry.cost === 0 || entry.run === undefined) return;
     const run = await store.table('runs').get(entry.run);
@@ -305,12 +322,12 @@ export class HubLedger implements Ledger {
    * The window and all-time budgets a turn's limits name, as stored now (a rule removed since no longer counts), and
    * with a call site, every window and all-time budget that covers it.
    */
-  async #rules(limits: ResolvedLimits, site?: CallSite): Promise<BudgetRule[]> {
+  async #rules(limits: ResolvedLimits, site?: CallSite, reach?: ContextReach): Promise<BudgetRule[]> {
     const table = this.#deps.store.table('budgets');
     const named = (await Promise.all(limits.budgets.map((b) => table.get(b.rule)))).filter((r): r is BudgetRule => r !== undefined);
     if (site === undefined) return named;
     const ids = new Set(named.map((r) => r.id));
-    const covering = (await allRows(table)).filter((r) => r.period !== 'per-turn' && !ids.has(r.id) && coversSite(r.target, site));
+    const covering = (await allRows(table)).filter((r) => r.period !== 'per-turn' && !ids.has(r.id) && coversSite(r.target, site, reach));
     return [...named, ...covering];
   }
 }

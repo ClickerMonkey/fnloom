@@ -8,6 +8,9 @@ import { ALICE, executionRig, SESSION, type ExecutionRig } from '../execution/te
 import { registerResourceFns, type ReachScope } from './fns.ts';
 import { HubImageQuestions } from './images.ts';
 import type { ResourceServices } from './index.ts';
+import { ContextInsight } from '../context-insight/index.ts';
+import { LedgerSpend } from '../execution/spend.ts';
+import { memoryLog, RecordingBus } from '../testing.ts';
 import { bytes, madePdf, resourcesRig, statOf } from './testing.ts';
 
 /** The resource fns this module implements. */
@@ -35,6 +38,13 @@ async function started(scope: () => ReachScope | undefined = () => undefined, ac
     owners: resources.owners, sweep: resources.sweep, folders: resources.folders,
     content: { parts: () => Promise.resolve([{ type: 'text', content: 'the text', name: 'a.md' }]) },
     images: new HubImageQuestions({ forms: resources.forms, content: resources.content, models: resources.models }),
+    // the Context page's views: not what these tests are about
+    insight: new ContextInsight({
+      store: r.store, clock: () => 0, log: memoryLog().log, bus: new RecordingBus(), days: 14, spend: () => new LedgerSpend(r.store), owners: () => resources.owners,
+      catalog: () => ({ context: () => Promise.resolve(undefined) }), decider: () => ({ model: () => Promise.resolve({ problem: 'none' }), ask: () => Promise.reject(new Error('none')) }),
+      search: () => ({ search: () => Promise.resolve({ items: [] }) }), access: (actor) => Promise.resolve(access(actor)), llm: () => ({ chat: () => Promise.reject(new Error('none')) }),
+      explainModel: () => Promise.resolve(undefined),
+    }),
   };
   for (const name of NAMES) { addHubFn(r, hub.fns[name]); }
   registerResourceFns(r.module.hubFns, { resources: () => services, store: () => r.store, llm: () => ({ models: () => Promise.resolve([]) }), mcpScope: () => Promise.resolve(scope()), access: (actor) => Promise.resolve(access(actor)) });

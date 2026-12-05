@@ -12,11 +12,11 @@
  * outcome is the same as reading everything one after another.
  */
 import {
-  QualifiedName, crawlBatchSize, mapConcurrent, crawlInput, crawlQuestion, rankCrawlAnswers, yesProbability, type ContextChoice, type ContextCrawlArgs, type ContextRecord, type CrawledContext,
+  QualifiedName, crawlBatchSize, itemShare, mapConcurrent, crawlInput, crawlQuestion, rankCrawlAnswers, yesProbability, type ContextChoice, type ContextCrawlArgs, type ContextRecord, type CrawledContext,
   type CrawlSkip, type CrawlStopReason, type DecisionAnswer, type DecisionQuestion, type ModelCallId,
 } from '@fnloom/core';
 import type { Catalog } from '../catalog/index.ts';
-import type { Decider, DecisionModel, ModelSite } from '../models/index.ts';
+import type { DecidedAnswers, Decider, DecisionModel, ModelSite } from '../models/index.ts';
 import { withImports } from './brought.ts';
 import { contextTokens } from './tokens.ts';
 
@@ -34,7 +34,20 @@ export interface CrawlPlan extends Pick<ContextCrawlArgs, 'guidance' | 'maxDepth
   readonly model: DecisionModel;
   readonly site: ModelSite;
   readonly signal: AbortSignal;
+  /** Told each step as it happens (a context trace's tree): the same walk for a chat's crawl and a test. */
+  readonly onStep?: ((step: CrawlStep) => void) | undefined;
 }
+
+/**
+ * One step of a crawl, for a trace: a level's links asked about (each with its question key, the choice's words and
+ * the question), their answers with the calls that gave them, an item taken (`key`: the question that took it), or a
+ * link or starting item not taken (`left`: the tokens left in the budget, for a `max-tokens` skip).
+ */
+export type CrawlStep =
+  | { readonly type: 'asked'; readonly depth: number; readonly links: ReadonlyArray<{ readonly key: string; readonly from: QualifiedName; readonly target: ContextRecord; readonly choice?: string | undefined; readonly question: string }> }
+  | { readonly type: 'answered'; readonly depth: number; readonly probabilities: ReadonlyMap<string, number>; readonly calls: NonNullable<DecidedAnswers['byCall']> }
+  | { readonly type: 'taken'; readonly item: Taken; readonly key?: string | undefined }
+  | { readonly type: 'skipped'; readonly skip: CrawlSkip; readonly key?: string | undefined; readonly left?: number | undefined; readonly target?: ContextRecord | undefined };
 
 /** An item a crawl took, with its record (for loading it and for its content). */
 export interface Taken extends Omit<CrawledContext, 'content'> {
@@ -95,6 +108,10 @@ class CrawlRun {
   readonly #calls: ModelCallId[] = [];
   #tokens = 0;
   #decisions = 0;
+  /** The level being asked, its calls, and each asked link's question key (for the step sink). */
+  #level = 0;
+  #lastCalls: NonNullable<DecidedAnswers['byCall']> = [];
+  readonly #keys = new Map<Link, string>();
 
   constructor(deps: CrawlDeps, plan: CrawlPlan) {
     this.#deps = deps;
@@ -110,10 +127,12 @@ class CrawlRun {
     for (const [index, record] of records.entries()) {
       if (record === undefined || this.#names.has(record.name)) continue;
       const admitted = this.#take(record, units[index] ?? [], { depth: 0, via: 'start' });
-      if ('over' in admitted) { over = true; this.#skipped.push({ context: record.name, depth: 0, reason: 'max-tokens' }); } else { frontier.push(...admitted.taken); }
+      if ('over' in admitted) { over = true; this.#skipStart(record); } else { frontier.push(...admitted.taken); }
     }
     if (over) return this.#outcome('max-tokens');
     for (let depth = 1; ; depth += 1) {
+      this.#level = depth;
+      this.#keys.clear();
       const links = await this.#links(frontier, depth);
       if (links.length === 0) return this.#outcome('complete');
       if (depth > this.#plan.maxDepth) {
@@ -133,7 +152,10 @@ class CrawlRun {
         for (const link of asked) this.#skip(link, depth, 'failed');
         return this.#outcome('failed', error instanceof Error ? error.message : String(error));
       }
-      const { yes, no } = rankCrawlAnswers(asked.map((link, index) => ({ link, probability: yesProbability(answers[questionKey(index)]) })), this.#plan.model.threshold);
+      const ranked = asked.map((link, index) => ({ link, probability: yesProbability(answers[questionKey(index)]) }));
+      this.#plan.onStep?.({ type: 'answered', depth, probabilities: new Map(ranked.map(({ probability }, index) => [questionKey(index), probability])), calls: this.#lastCalls });
+      asked.forEach((link, index) => this.#keys.set(link, questionKey(index)));
+      const { yes, no } = rankCrawlAnswers(ranked, this.#plan.model.threshold);
       for (const { link, probability } of no) this.#skip(link, depth, 'declined', probability);
       const next: Taken[] = [];
       // every yes link's imports read at once; then taken most likely first, against the budget
@@ -158,10 +180,20 @@ class CrawlRun {
     const questions: Record<string, DecisionQuestion> = Object.fromEntries(links.map((link, index) => [
       questionKey(index), { type: 'predicate', instructions: crawlQuestion({ name: link.target.name, title: link.target.decl.title, description: link.target.decl.description }, link.choice.when) },
     ]));
-    const { model, guidance, site, signal } = this.#plan;
+    const { model, guidance, signal } = this.#plan;
+    // each link's question is its target's share of the call, by its characters, in the target's own group
+    const site: ModelSite = {
+      ...this.#plan.site, attribution: this.#plan.site.attribution ?? { op: 'crawl' },
+      shares: links.map((link, index) => itemShare(link.target, questions[questionKey(index)]?.instructions.length ?? 1, questionKey(index))),
+    };
     this.#decisions += links.length;
+    this.#plan.onStep?.({
+      type: 'asked', depth: this.#level,
+      links: links.map((link, index) => ({ key: questionKey(index), from: link.from, target: link.target, choice: link.choice.when, question: questions[questionKey(index)]?.instructions ?? '' })),
+    });
     const decided = await this.#deps.decider.ask({ input: crawlInput(guidance), questions, model: { ...model, maxQuestions: crawlBatchSize(model.maxQuestions) }, site, signal });
     this.#calls.push(...decided.calls);
+    this.#lastCalls = decided.byCall ?? decided.calls.map((call) => ({ call, cost: 0, questions: [] }));
     return decided.answers;
   }
 
@@ -188,7 +220,7 @@ class CrawlRun {
     const links: Link[] = [];
     wanted.forEach(({ from, choice }, index) => {
       const target = targets[index];
-      if (target === undefined) this.#skipped.push({ context: choice.to, from, depth, reason: 'unavailable' });
+      if (target === undefined) this.#note({ context: choice.to, from, depth, reason: 'unavailable' });
       else links.push({ from, choice, target });
     });
     return links;
@@ -226,11 +258,33 @@ class CrawlRun {
       };
     });
     this.#taken.push(...taken);
+    for (const item of taken) this.#plan.onStep?.({ type: 'taken', item, key: item.via === 'choice' ? this.#keyOf(item) : undefined });
     return { taken };
   }
 
   #skip(link: Link, depth: number, reason: CrawlSkip['reason'], probability?: number): void {
-    this.#skipped.push({ context: link.target.name, from: link.from, depth, reason, ...(probability === undefined ? {} : { probability }) });
+    const skip: CrawlSkip = { context: link.target.name, from: link.from, depth, reason, ...(probability === undefined ? {} : { probability }) };
+    this.#skipped.push(skip);
+    this.#plan.onStep?.({ type: 'skipped', skip, key: this.#keys.get(link), target: link.target, ...(reason === 'max-tokens' ? { left: Math.max(0, this.#plan.maxTokens - this.#tokens) } : {}) });
+  }
+
+  /** A starting item that did not fit the budget. */
+  #skipStart(record: ContextRecord): void {
+    const skip: CrawlSkip = { context: record.name, depth: 0, reason: 'max-tokens' };
+    this.#skipped.push(skip);
+    this.#plan.onStep?.({ type: 'skipped', skip, target: record, left: Math.max(0, this.#plan.maxTokens - this.#tokens) });
+  }
+
+  /** A skip with no question (an unavailable target). */
+  #note(skip: CrawlSkip): void {
+    this.#skipped.push(skip);
+    this.#plan.onStep?.({ type: 'skipped', skip });
+  }
+
+  /** The question key that took a choice: the asked link from its `from` to it at this level. */
+  #keyOf(item: Pick<Taken, 'name' | 'from'>): string | undefined {
+    for (const [link, key] of this.#keys) if (link.target.name === item.name && link.from === item.from) return key;
+    return undefined;
   }
 
   #outcome(reason: CrawlStopReason, detail?: string): CrawlOutcome {

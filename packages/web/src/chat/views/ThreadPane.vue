@@ -14,6 +14,7 @@ import {
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useStores } from '../../state/stores.ts';
+import { links } from '../../app/routes.ts';
 import { copyText, UiButton, UiEmpty, UiIcon, UiPopover, UiSkeleton } from '../../ui/index.ts';
 import { useTicker } from '../clock.ts';
 import { isRememberable } from '../../components/approvals/rules.ts';
@@ -88,7 +89,7 @@ const emit = defineEmits<{
   compare: [turn: TurnId];
 }>();
 
-const { chat, toasts, session: auth, connection, layout, data, resources } = useStores();
+const { chat, toasts, session: auth, connection, layout, data, resources, contextInsight } = useStores();
 const router = useRouter();
 const thread = chat.thread(props.session);
 const composer = chat.composer(props.session);
@@ -281,7 +282,7 @@ function verbsOf(turn: TurnId | undefined): TurnVerb[] {
 }
 
 function answerActions(turn: TurnId): MessageAction[] {
-  return ['copy', 'reply', ...verbsOf(turn), 'details', 'tree', 'link'];
+  return ['copy', 'reply', ...verbsOf(turn), 'details', 'tree', 'crawl', 'helpful', 'unhelpful', 'link'];
 }
 
 function quoteOf(message: ChatMessage): { author: string; excerpt: string } | undefined {
@@ -315,7 +316,27 @@ async function act(action: MessageAction, messages: readonly ChatMessage[]): Pro
     case 'undo': await undo(first.turn); return;
     case 'details': emit('details', first.turn); return;
     case 'tree': emit('tree', first.turn); return;
+    case 'crawl': await showCrawl(first.turn); return;
+    case 'helpful': case 'unhelpful': await vote(first.turn, action === 'helpful' ? 'up' : 'down'); return;
   }
+}
+
+/** The context searches and crawls an answer's turn made, on the Context page's Search tab (the newest one opened). */
+async function showCrawl(turn: TurnId | undefined): Promise<void> {
+  if (turn === undefined) { return; }
+  await contextInsight.loadTraces({ turn });
+  const first = contextInsight.traces.value.value?.items[0];
+  if (first === undefined) { toasts.ok('No context search or crawl', 'This answer used no context search or crawl. Test the question on the Context page’s Search tab.'); return; }
+  await router.push(links.context({ tab: 'search', trace: first.id }));
+}
+
+/** A thumbs up or down on an answer: the context items it used get the vote (a down vote waits in their groups’ Review). */
+async function vote(turn: TurnId | undefined, choice: 'up' | 'down'): Promise<void> {
+  if (turn === undefined) { return; }
+  const result = await contextInsight.vote(turn, choice);
+  if (!result.ok) { toasts.error("Couldn't save that", result.problem); return; }
+  const used = result.value.items.length;
+  toasts.ok(choice === 'up' ? 'Thanks: marked helpful' : 'Marked not helpful', used === 0 ? 'It used no context items.' : `${String(used)} context ${used === 1 ? 'item it used' : 'items it used'} ${choice === 'up' ? 'count it' : 'wait in Review'}.`);
 }
 
 /** A Retry waiting for the person to confirm it: it undoes the turn, so it always asks first. */

@@ -88,6 +88,11 @@ function isChatResponse(response: BaseResponse): response is Response {
 /** The purpose of a call no run pays for, when its caller didn't say. */
 export const HUB_PURPOSE = 'hub';
 
+/** A call's context attribution and shares, for its budget hold and its ledger line. */
+function attributedOf(ctx: HubCallContext): Pick<WorkSite, 'attribution' | 'shares'> {
+  return { ...(ctx.attribution === undefined ? {} : { attribution: ctx.attribution }), ...(ctx.shares === undefined ? {} : { shares: ctx.shares }) };
+}
+
 /** Who the hub's own work is charged to when it serves no one and the hub's actor isn't given (tests). */
 export const HUB_WORK_ACTOR = ActorId.parse('act_hub');
 
@@ -214,6 +219,7 @@ export class HubAiHooks {
           ...(scope === undefined
             ? { purpose: ctx.purpose ?? HUB_PURPOSE, ...(ctx.session === undefined ? {} : { session: ctx.session }) }
             : compact({ run: scope.run, turn: scope.turn, session: scope.session, system: scope.system, fn: scope.fn, priority: scope.priority, purpose: ctx.purpose })),
+          ...(ctx.attribution === undefined ? {} : { attribution: ctx.attribution }),
         }, scope?.queuedAt ?? this.#deps.clock());
         opened = { record, interaction };
       }
@@ -235,12 +241,12 @@ export class HubAiHooks {
     if (scope !== undefined) {
       const rate = await this.#deps.modelLimit.check(model.id, { now: this.#deps.clock() });
       if (!rate.allowed) throw new LlmRateLimited(model.id, rate.retryAfter);
-      const site: CallSite = { fn: scope.fn, model: model.id, ...(scope.system === undefined ? {} : { system: scope.system }) };
+      const site: CallSite = { fn: scope.fn, model: model.id, ...(scope.system === undefined ? {} : { system: scope.system }), ...attributedOf(ctx) };
       const reserved = await this.#deps.ledger.reserve({ limits: scope.limits, estimate, tokens, run: scope.run, site });
       if (!reserved.ok) throw new BudgetRefused(reserved.reason, reserved.budget, reserved.wait);
       return { reservation: reserved.reservation, site };
     }
-    const work: WorkSite = { purpose: ctx.purpose ?? HUB_PURPOSE, actor: ctx.actor ?? this.#deps.hubActor ?? HUB_WORK_ACTOR };
+    const work: WorkSite = { purpose: ctx.purpose ?? HUB_PURPOSE, actor: ctx.actor ?? this.#deps.hubActor ?? HUB_WORK_ACTOR, ...attributedOf(ctx) };
     const reserved = await this.#deps.ledger.reserveWork({ work, estimate, tokens, model: model.id });
     if (!reserved.ok) throw new BudgetRefused(reserved.reason, reserved.budget, reserved.wait);
     return { reservation: reserved.reservation, work, model: model.id };
@@ -273,13 +279,17 @@ export class HubAiHooks {
     const tokens = units.modality === 'chat' ? tokensOf(wire) : 'tokens' in units ? units.tokens ?? 0 : 0;
     const held = call.held;
     if (held !== undefined && 'site' in held && scope !== undefined) {
+      const { shares, ...site } = held.site;
       await this.#deps.ledger.settle(held.reservation, {
-        cost: end.cost, tokens, actor: scope.actor, run: scope.run, modelCall: record.id, ...held.site,
+        cost: end.cost, tokens, actor: scope.actor, run: scope.run, modelCall: record.id, ...site,
         ...(call.interaction === undefined ? {} : { llmCall: call.interaction }),
         ...(scope.session === undefined ? {} : { session: scope.session }),
-      });
+      }, shares);
     } else if (held !== undefined && 'work' in held) {
-      await this.#deps.ledger.settle(held.reservation, { cost: end.cost, tokens: Math.max(0, Math.round(tokens)), actor: held.work.actor, purpose: held.work.purpose, model: held.model, modelCall: record.id });
+      await this.#deps.ledger.settle(held.reservation, {
+        cost: end.cost, tokens: Math.max(0, Math.round(tokens)), actor: held.work.actor, purpose: held.work.purpose, model: held.model, modelCall: record.id,
+        ...(held.work.attribution === undefined ? {} : { attribution: held.work.attribution }),
+      }, held.work.shares);
     }
     if (call.interaction !== undefined) {
       const response = end.response !== undefined && isChatResponse(end.response) ? responseToWire(end.response, end.status === 'done') : undefined;

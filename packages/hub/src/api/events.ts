@@ -9,7 +9,8 @@
  * - an approval: the people who answer it (the hub's approvers) and the person whose turn asked;
  * - a session summary or deletion: the session's people, the same rule `visibleSession` applies (a participant);
  * - a pairing: the admins;
- * - system status, capabilities, fn numbers, resource forms, context changes and the hub's name: everyone signed in.
+ * - system status, capabilities, fn numbers, resource forms, context changes and the hub's name: everyone signed in;
+ * - a context trace's steps: the person running it.
  *
  * `Listeners` remembers which person and sign-in each socket subscribed as (the event guards add it), so "everyone"
  * means everyone listening, and a sign-out or a turned-off person (`access.ended`) ends their sockets' subscriptions.
@@ -87,6 +88,7 @@ export const ROUTES: { readonly [E in HubEventName]?: Route<E> } = {
   'capabilities.changed': (_data, to) => { to.everyone({ type: 'capabilities' }); },
   'resource.forms': ({ uri, forms }, to) => { to.everyone({ type: 'resource', uri, forms }); },
   'context.changed': ({ name }, to) => { to.everyone({ type: 'context', name }); },
+  'ctx.trace.step': ({ trace, by, step }, to) => { to.people([by], { type: 'trace', trace, step }); },
 };
 
 /** The names of the relayed events, typed (the table's keys). */

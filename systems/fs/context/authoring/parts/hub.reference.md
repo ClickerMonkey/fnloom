@@ -7,7 +7,7 @@ summary: "Signatures and options for the hub contract."
 question: "What are the exact signatures and options in the API of the hub contract?"
 when: "When writing code for the hub contract and an exact signature, field or option is needed."
 askedBy: "system"
-lastModified: "2026-12-03"
+lastModified: "2026-12-04"
 parent: "fs/authoring.hub"
 suggest: "none"
 tags: ["authoring", "reference"]
@@ -322,6 +322,7 @@ const HUB_CONTEXT_ENDPOINTS = {
   ctx_status: contextReviewSlice.endpoints.setContextStatus,
   ctx_merge: contextReviewSlice.endpoints.mergeContext,
   ctx_not_duplicate: contextReviewSlice.endpoints.notDuplicate,
+  ctx_trace: contextInsightSlice.endpoints.traceContext,
 } as const satisfies Record<string, EndpointLike>;
 ```
 

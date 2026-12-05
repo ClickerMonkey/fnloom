@@ -53,12 +53,17 @@ export const ACTOR_LEVELS = { group: 'group', user: 'user' } as const satisfies 
 
 /** The candidate scope object for a level and target. The scope's key is its level's name. */
 function scopeOf(draft: ScopeDraft<string>): Record<string, unknown> {
-  return draft.level === 'hub' || draft.level === 'work' ? { scope: draft.level } : { scope: draft.level, [draft.level]: draft.target.trim() };
+  return draft.level === 'hub' || draft.level === 'work' ? { scope: draft.level } : { scope: draft.level, [targetKey(draft.level)]: draft.target.trim() };
+}
+
+/** The field a level's target is kept in: its own name, but a context group's is `group`. */
+function targetKey(level: string): string {
+  return level === 'contextGroup' ? 'group' : level;
 }
 
 /** A scope back to its draft. */
 function scopeDraftOf<L extends string>(scope: { readonly scope: L } & Readonly<Record<string, unknown>>): ScopeDraft<L> {
-  const target = scope[scope.scope];
+  const target = scope[targetKey(scope.scope)];
   return { level: scope.scope, target: typeof target === 'string' ? target : '' };
 }
 

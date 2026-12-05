@@ -10,7 +10,7 @@
 import { reject } from '@ayepi/core';
 import type { Logger } from '@ayepi/log';
 import {
-  CONTEXT_REVIEW_KINDS, contextAnswered, DeclarableRelation, lastModifiedOf, seesOrigin, withStatus,
+  CONTEXT_REVIEW_KINDS, contextAnswered, contextHomeGroup, DeclarableRelation, lastModifiedOf, seesOrigin, withStatus,
   type ContextLink, type ContextMergeArgs, type ContextMergeResult, type ContextMetadataView, type ContextNotDuplicateArgs, type ContextRecord, type ContextReextractArgs,
   type ContextReextractResult, type ContextReviewEntry, type ContextReviewItem, type ContextReviewKind, type ContextReviewPage, type ContextReviewQuery,
   type ActorId, type ContextStatusAction, type ContextStatusArgs, type ContextStatusResult, type MetadataField, type NewContextStatus, type NewContextStatusView, type QualifiedName,
@@ -121,6 +121,7 @@ export class ContextReview {
     const { store } = this.#deps;
     const kinds = new Set<ContextReviewKind>(query.kinds ?? CONTEXT_REVIEW_KINDS);
     const systems = query.systems === undefined ? undefined : new Set(query.systems);
+    const groups = query.groups === undefined ? undefined : new Set<string>(query.groups);
     const counts = { duplicate: 0, contradiction: 0, pending_approval: 0, pending_removal: 0 };
     const entries: Array<{ readonly at: number; readonly entry: ContextReviewEntry }> = [];
     // what this person may decide: items in groups they manage, and flags on their own items (admins: everything)
@@ -128,6 +129,7 @@ export class ContextReview {
     // only items in Review, by the column the store keeps (`store/derived.ts`): never a read of every item
     for await (const record of rows(store.table('context'), { where: { inReview: true } })) {
       if (!seesOrigin(record.origin, who) || (systems !== undefined && !systems.has(record.system))) continue;
+      if (groups !== undefined && !groups.has(contextHomeGroup(record))) continue;
       if (asker !== undefined && !maySee(record, asker)) continue;
       for (const kind of reviewKinds(record)) {
         const flag = kind === 'duplicate' ? record.duplicate : kind === 'contradiction' ? record.contradiction : undefined;

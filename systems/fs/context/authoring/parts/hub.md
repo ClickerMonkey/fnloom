@@ -20,10 +20,10 @@ choices:
     when: "Pick this for hub/fns_load, hub/fns_drop, hub/fns_search, hub/ctx_search, hub/fns_examples, hub/fns_get, hub/fns_save, hub/fns_remove, hub/fns_allow_runs, hub/llm_save, hub/llm_try, hub/llm_remove,…"
   - to: "fs/authoring.hub.hub-resource-convert"
     when: "Pick this for hub/resource_convert, hub/resource_import, hub/resource_rename, hub/resource_delete, hub/ctx_from_resource, hub/remember, hub/forget, hub/session_create, hub/session_update,…"
-  - to: "fs/authoring.hub.hub-ctx-export"
-    when: "Pick this for hub/ctx_export, hub/ctx_import, hub/ctx_review, hub/ctx_status, hub/ctx_merge, hub/ctx_not_duplicate, hub/chat_search, hub/chat_read, hub/subagent, hub/read_table, hub/visuals,…"
-  - to: "fs/authoring.hub.hub-ctx-new-status-set"
-    when: "Pick this for hub/ctx_new_status_set, hub/system_store_move, hub/system_store_move_answer, hub/system_store_backup_delete, hub/budgets_list, hub/policies_list, hub/priority_rules_list,…"
+  - to: "fs/authoring.hub.hub-ctx-sweep"
+    when: "Pick this for hub/ctx_sweep, hub/ctx_export, hub/ctx_import, hub/ctx_review, hub/ctx_status, hub/ctx_merge, hub/ctx_not_duplicate, hub/ctx_trace, hub/chat_search, hub/chat_read, hub/subagent,…"
+  - to: "fs/authoring.hub.hub-export-system-data"
+    when: "Pick this for hub/export_system_data, hub/ctx_injection_set, hub/ctx_reextract, hub/ctx_new_status_set, hub/system_store_move, hub/system_store_move_answer, hub/system_store_backup_delete,…"
   - to: "fs/authoring.hub.kinds-of-hub"
     when: "Pick this for Kinds of hub, Types of hub, Mentions of hub, Sectioners of hub."
   - to: "fs/authoring.hub.reference"
@@ -46,9 +46,9 @@ This is the hub contract as the SDK declares it now:
 This part is in 5 pieces; load the one you need:
 
 - [hub/fns_load … hub/item_versions](context:fs/authoring.hub.hub-fns-load)
-- [hub/resource_convert … hub/ctx_sweep](context:fs/authoring.hub.hub-resource-convert)
-- [hub/ctx_export … hub/ctx_reextract](context:fs/authoring.hub.hub-ctx-export)
-- [hub/ctx_new_status_set … hub/system_store_backups](context:fs/authoring.hub.hub-ctx-new-status-set)
+- [hub/resource_convert … hub/ctx_decide](context:fs/authoring.hub.hub-resource-convert)
+- [hub/ctx_sweep … hub/system_reimport](context:fs/authoring.hub.hub-ctx-sweep)
+- [hub/export_system_data … hub/system_store_backups](context:fs/authoring.hub.hub-export-system-data)
 - [Kinds of hub … Sectioners of hub](context:fs/authoring.hub.kinds-of-hub)
 
 Fns for this: fn:fs/read, fn:fs/write, fn:fs/edit, fn:fs/bash.

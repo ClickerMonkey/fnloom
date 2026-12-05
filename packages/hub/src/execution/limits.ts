@@ -47,6 +47,8 @@ function levelOf(target: LimitScope, subject: LimitSubject): PriorityLevel | und
     case 'session': return subject.session !== undefined && target.session === subject.session ? 'session' : undefined;
     case 'turn': return subject.turn !== undefined && target.turn === subject.turn ? 'turn' : undefined;
     case 'work':
+    case 'contextGroup':
+    case 'source':
     case 'system':
     case 'fn':
     case 'model': return undefined;
