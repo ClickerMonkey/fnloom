@@ -10,8 +10,7 @@
  *   and numbers them in chat order.
  */
 import { CITE_TAG, citeMarker, RunId, valueAt, type Citation, type ChatMessage, type MessagePart, type Run, type Session, type SessionId, type StreamedCite } from '@fnloom/core';
-import type { HubStore } from '../store/index.ts';
-import { rows } from '../store/rows.ts';
+import type { HubStore, ListColumn } from '../store/index.ts';
 import { replyText } from '../execution/wire.ts';
 
 /** A cite as the model wrote it, before it is numbered or resolved. */
@@ -206,6 +205,14 @@ async function resolveOne(context: CiteContext, cite: WrittenCite, number: numbe
   return JSON.stringify(found.value).length > context.valueChars ? { ...cited, found: where, large: true } : { ...cited, found: where, value: found.value };
 }
 
+/** A chat's messages as the cite numbering reads them: by chat and time, and whether they have cites. */
+const CITED_COLUMNS = {
+  id: { column: 'id' }, session: { column: 'session' }, createdAt: { column: 'createdAt' }, citations: { column: 'citations', path: '$', each: true },
+} as const satisfies Readonly<Record<string, ListColumn>>;
+
+/** How many cited messages one read takes (an undone turn's are passed over). */
+const CITED_PAGE = 20;
+
 /**
  * The chat's next cite number: one more than the highest so far, in the session and, for a compare's fork, the chat it
  * is a fork of. Numbers only grow, so the newest message with cites has the highest. An undone turn's messages leave
@@ -214,11 +221,18 @@ async function resolveOne(context: CiteContext, cite: WrittenCite, number: numbe
 export async function nextCiteNumber(store: HubStore, session: Pick<Session, 'id' | 'forkOf'>, except?: ChatMessage['id']): Promise<number> {
   let highest = 0;
   for (const id of [session.id, ...(session.forkOf === undefined ? [] : [session.forkOf])]) {
-    for await (const message of rows(store.table('messages'), { where: { session: id }, order: [['createdAt', 'desc']] })) {
-      if (message.id === except || message.citations === undefined || message.citations.length === 0) continue;
-      if ((await store.table('turns').get(message.turn))?.status === 'undone') continue;
-      highest = Math.max(highest, ...message.citations.map((c) => c.number));
-      break;
+    // only the messages with cites, newest first, found by the database (a chat that never cites reads none)
+    find: for (let offset = 0; ; offset += CITED_PAGE) {
+      const page = await store.lists.find({
+        table: 'messages', fields: CITED_COLUMNS, sort: [{ field: 'createdAt', dir: 'desc' }], offset, limit: CITED_PAGE, count: false,
+        filters: [{ field: 'session', op: 'is', value: id }, { field: 'citations', op: 'notEmpty' }, ...(except === undefined ? [] : [{ field: 'id', op: 'isNot', value: except } as const])],
+      });
+      for (const message of page.items) {
+        if ((await store.table('turns').get(message.turn))?.status === 'undone') continue;
+        highest = Math.max(highest, ...(message.citations ?? []).map((c) => c.number));
+        break find;
+      }
+      if (page.items.length < CITED_PAGE) break;
     }
   }
   return highest + 1;

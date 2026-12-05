@@ -60,7 +60,8 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   // people by email (sign-in, SSO), the people and groups lists by name, the seat count
   actors: [['kind', 'email'], ['kind', 'name'], ['kind', 'disabled']],
   credentials: [['user']],
-  authSessions: [['user']],
+  // a person's sign-ins, and the expired ones the sweep removes
+  authSessions: [['user'], ['lastSeenAt']],
   actorSettings: [['actor']],
   policies: [['priority']],
   approvals: [['run'], ['status', 'createdAt']],

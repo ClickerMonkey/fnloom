@@ -41,7 +41,7 @@ import { Marketplace, publicIndexSource } from '../marketplace/index.ts';
 import { createTelemetry } from '../telemetry/index.ts';
 import { instrumentHub, observeHttp } from '../telemetry/instrument.ts';
 import { hubFnNames, hubManifest } from './hub-manifest.ts';
-import { ACCESS_TOKEN, announceSetup, SETUP_FILE } from '../api/auth.ts';
+import { ACCESS_TOKEN, announceSetup, SETUP_FILE, sweepAuthSessions } from '../api/auth.ts';
 import { FILES_PATH, HttpFront } from '../api/http.ts';
 import { generateVapidKeys, webPushSender, type PushSender } from '../api/push.ts';
 import { AuthorityRoute, ClientBuildRoute, WebAppRoute } from '../api/serve.ts';
@@ -64,6 +64,8 @@ import { guardedStore } from '../vault/store.ts';
 import { apiServices, assemble, type BaseServices } from './services.ts';
 import { COMPONENTS, type ComponentName, type ModuleBuild, type RunningHub, type StageHooks, type StartOptions } from './index.ts';
 
+/** How often expired sign-ins are swept away. */
+const AUTH_SWEEP_EVERY = 3_600_000;
 /** The signals that stop the hub (`SIGBREAK` is Ctrl+Break on Windows). */
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGBREAK'] as const;
 /** How often the https certificate is checked against this computer's addresses. */
@@ -288,6 +290,18 @@ export async function startHub(options: StartOptions & StartSeams): Promise<Runn
           if (removed > 0) { log.info('content.uploads.swept', { removed }); }
         } catch (error) {
           log.warn('content.uploads.sweep.failed', {}, error);
+        }
+      },
+    });
+    // sign-ins that can never be refreshed again, gone in bounded steps
+    jobs.add({
+      name: 'auth.sessions.sweep', every: AUTH_SWEEP_EVERY,
+      run: async () => {
+        try {
+          const removed = await sweepAuthSessions(store, clock(), settings.authEnv.FNLOOM_REFRESH_TTL);
+          if (removed > 0) { log.info('auth.sessions.swept', { removed }); }
+        } catch (error) {
+          log.warn('auth.sessions.sweep.failed', {}, error);
         }
       },
     });
