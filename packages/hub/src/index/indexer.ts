@@ -40,7 +40,7 @@ import { Serial } from '../catalog/serial.ts';
 import { sha256Hex } from '../link/keys.ts';
 import type { ResourceRouter } from '../link/index.ts';
 import { underRoot } from '../link/resources.ts';
-import type { HubStore } from '../store/index.ts';
+import type { HubStore, Where } from '../store/index.ts';
 import type { EmbedBatcher } from './batch.ts';
 import { contextSectionItems } from './context-sections.ts';
 import { contextImageItems, isPicture, resourceImageItem } from './images.ts';
@@ -166,6 +166,13 @@ export function typeText(record: TypeRecord): string {
 }
 
 /** An index row with its vector forgotten (it is embedded again). */
+/**
+ * Rows a backfill or a resize reads at once: a backfill reads them without their text (each chunk being embedded reads
+ * its own rows again), so what it holds is one page of keys and hashes and the chunks in flight, however many wait.
+ */
+const BACKFILL_PAGE = 500;
+const UNREAD_TEXT = { text: '', embedText: undefined } as const;
+
 function withoutVector({ vectorHash: _vectorHash, ...row }: IndexEntry): IndexEntry {
   return row;
 }
@@ -556,27 +563,35 @@ export class StoreIndexer implements Indexer {
    * picture) not yet embedded in the image space in use.
    */
   async backfill(): Promise<void> {
-    const { store, embedders } = this.#options;
+    const { embedders } = this.#options;
     const document = this.#document();
     const active = embedders.active();
     const building = embedders.building?.();
     if (active === undefined && embedders.images() === undefined && building === undefined) { return; }
     if (active !== undefined) { await this.#sized(active.document.dimensions); }
-    // the database finds what waits: text whose vector isn't of its hash, and pictures not embedded in the space in use
-    const index = store.table('index');
+    // the database finds what waits, a page at a time: text whose vector isn't of its hash, and pictures not embedded in
+    // the space in use; a failed page stops the backfill (the embed backs off and tries again later)
     const space = embedders.images();
-    const texts = active === undefined ? [] : await allRows(index, { where: { embedder: document, kind: { in: TEXT_KINDS }, vectorHash: { differsFrom: 'hash' } } });
-    const pictures = space === undefined ? [] : await allRows(index, {
-      where: { embedder: document, kind: 'image', vectorHash: { differsFrom: 'hash', prefix: imageVectorPrefix(space.embedder.name) } },
-    });
-    let built: IndexEntry[] = [];
+    if (active !== undefined && !(await this.#embedWaiting({ embedder: document, kind: { in: TEXT_KINDS }, vectorHash: { differsFrom: 'hash' } }))) { return; }
+    if (space !== undefined && !(await this.#embedWaiting({ embedder: document, kind: 'image', vectorHash: { differsFrom: 'hash', prefix: imageVectorPrefix(space.embedder.name) } }))) { return; }
     if (building !== undefined && building.space.document !== document) {
       await this.#seed(building.space.document);
       await this.#sized(building.document.dimensions, building.space.document);
-      built = await allRows(index, { where: { embedder: building.space.document, kind: { in: TEXT_KINDS }, vectorHash: { differsFrom: 'hash' } } });
+      if (!(await this.#embedWaiting({ embedder: building.space.document, kind: { in: TEXT_KINDS }, vectorHash: { differsFrom: 'hash' } }))) { return; }
     }
-    await this.#embed([...texts, ...pictures, ...built]);
     if (building !== undefined) { await this.#promoteWhenBuilt(building.space.document); }
+  }
+
+  /** Embed the rows a where finds, a page at a time (read without their text); false once a page failed. */
+  async #embedWaiting(where: Where<IndexEntry>): Promise<boolean> {
+    const index = this.#options.store.table('index');
+    let cursor: string | undefined;
+    do {
+      const page = await index.find({ where, limit: BACKFILL_PAGE, unread: UNREAD_TEXT, ...(cursor === undefined ? {} : { cursor }) });
+      if (page.items.length > 0 && !(await this.#embed(page.items))) { return false; }
+      cursor = page.cursor;
+    } while (cursor !== undefined);
+    return true;
   }
 
   /**
@@ -652,10 +667,7 @@ export class StoreIndexer implements Indexer {
     const { store, log } = this.#options;
     if (!(await store.vectors.ensure(space, dimensions))) { return; }
     log.warn('index.vectors.resized', { embedder: space, dimensions });
-    for (const [index, row] of (await allRows(store.table('index'), { where: { embedder: space } })).entries()) {
-      await breathe(index);
-      if (row.vectorHash !== undefined) { await store.table('index').put(withoutVector(row)); }
-    }
+    await this.#unembed({ embedder: space, vectorHash: { exists: true } });
     this.#queue('index.backfill', () => this.backfill());
   }
 
@@ -669,11 +681,25 @@ export class StoreIndexer implements Indexer {
    * A failure keeps the chunks already saved, leaves the rest (the next backfill starts from the first unsaved row),
    * and backs off.
    */
-  #embed(rows: readonly IndexEntry[]): Promise<void> {
+  /**
+   * Mark the rows a where finds unembedded (their vectors were dropped), a page at a time. A rewrite per row: the
+   * store's tables change rows by key, and have no one-statement update by a where.
+   */
+  async #unembed(where: Where<IndexEntry>): Promise<void> {
+    const { store } = this.#options;
+    let at = 0;
+    for await (const row of storedRows(store.table('index'), { where })) {
+      await breathe(at);
+      at += 1;
+      await store.table('index').put(withoutVector(row));
+    }
+  }
+
+  #embed(rows: readonly IndexEntry[]): Promise<boolean> {
     return this.#embedding.run(() => this.#embedNow(rows));
   }
 
-  async #embedNow(rows: readonly IndexEntry[]): Promise<void> {
+  async #embedNow(rows: readonly IndexEntry[]): Promise<boolean> {
     const { embedders, log } = this.#options;
     const document = this.#document();
     const active = embedders.active();
@@ -683,7 +709,7 @@ export class StoreIndexer implements Indexer {
     const texts = active === undefined ? [] : served.filter((row) => row.kind !== 'image');
     const pictures = space === undefined ? [] : served.filter((row) => row.kind === 'image');
     const built = building === undefined || building.space.document === document ? [] : rows.filter((row) => row.embedder === building.space.document && row.kind !== 'image');
-    if (texts.length + pictures.length + built.length === 0) { return; }
+    if (texts.length + pictures.length + built.length === 0) { return true; }
     const progress = { done: 0 };
     this.#embeddingNow = true;
     try {
@@ -701,12 +727,14 @@ export class StoreIndexer implements Indexer {
       }
       this.#retry.wait = this.#options.retry.first;
       this.#chunk = this.#options.chunk;
+      return true;
     } catch (error) {
       const chunk = this.#chunk;
       this.#chunk = Math.max(1, Math.floor(chunk / 2));
       this.#lastError = { at: this.#options.clock(), message: messageOf(error) };
       log.warn('index.embed.failed', { items: texts.length + pictures.length + built.length - progress.done, saved: progress.done, chunk, next: this.#chunk, error: messageOf(error) });
       this.#tryAgainLater();
+      return false;
     } finally {
       this.#embeddingNow = false;
     }
@@ -805,10 +833,7 @@ export class StoreIndexer implements Indexer {
     if (space.shared) { await this.#sized(space.embedder.dimensions); return; }
     if (!(await store.vectors.ensure(space.embedder.name, space.embedder.dimensions))) { return; }
     log.warn('index.vectors.resized', { embedder: space.embedder.name, dimensions: space.embedder.dimensions });
-    for (const [index, row] of (await allRows(store.table('index'), { where: { embedder: document, kind: 'image' } })).entries()) {
-      await breathe(index);
-      if (row.vectorHash !== undefined) { await store.table('index').put(withoutVector(row)); }
-    }
+    await this.#unembed({ embedder: document, kind: 'image', vectorHash: { exists: true } });
     this.#queue('index.backfill', () => this.backfill());
   }
 
