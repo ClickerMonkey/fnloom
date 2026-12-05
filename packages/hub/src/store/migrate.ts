@@ -38,10 +38,15 @@ export interface TablePlan {
   readonly indexes: ReadonlyArray<readonly string[]>;
   /** Indexes on values inside JSON columns, made when the driver can (`StoreSql.jsonIndexValue`). */
   readonly jsonIndexes?: readonly JsonIndex[] | undefined;
+  /**
+   * Store the rows in key order where the database can (`StoreSql.clusterByKey`: SQLite's `without rowid`), so the key
+   * isn't kept twice (a rowid table and the key's own index). Only when the table is made; an existing one stays.
+   */
+  readonly byKey?: boolean | undefined;
 }
 
 /** The dialect parts a migration uses. */
-export type MigrateSql = Pick<StoreSql, 'columnTypes' | 'columns' | 'upsert' | 'jsonIndexValue' | 'indexColumn'>;
+export type MigrateSql = Pick<StoreSql, 'columnTypes' | 'columns' | 'upsert' | 'jsonIndexValue' | 'indexColumn' | 'clusterByKey'>;
 
 /** The longest name Postgres keeps whole (it cuts longer ones); SQLite has no limit. */
 const MAX_NAME = 63;
@@ -135,6 +140,7 @@ export async function migrateTable(db: Db, plan: TablePlan, dialect: MigrateSql)
   if (created) {
     let create = db.schema.createTable(plan.name).addColumn(KEY_COLUMN, types.text, (c) => c.primaryKey().notNull());
     for (const [column, kind] of plan.layout) create = create.addColumn(column, types[kind]);
+    if (plan.byKey === true && dialect.clusterByKey !== undefined) create = create.modifyEnd(dialect.clusterByKey);
     await create.execute();
   } else {
     for (const [column, kind] of plan.layout) {

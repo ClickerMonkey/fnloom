@@ -24,6 +24,8 @@ const pathSql = (path: string): RawBuilder<unknown> => (JSON_PATH.test(path) ? s
 /** The SQL SQLite writes its own way. */
 export const SQLITE_SQL: StoreSql = {
   columnTypes: SQLITE_COLUMN_TYPES,
+  // an extension's table keeps its rows by key: no rowid and no second copy of the key in its own index
+  clusterByKey: sql`without rowid`,
   // JSON booleans and bool columns read back as 1 and 0
   cell: (value: FilterValue): string | number => (typeof value === 'boolean' ? (value ? 1 : 0) : value),
   jsonValue: (column, path) => sql`json_extract(${column}, ${pathSql(path)})`,

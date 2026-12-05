@@ -159,6 +159,11 @@ describe('extension tables', () => {
       const plan = (statement: string): string => db.prepare(`explain query plan ${statement}`).all().map((row) => z.object({ detail: z.string() }).parse(row).detail).join(' | ');
       expect(plan(`select * from "${NOTES.name}" where json_extract("body", '$.kind') = 'memo' order by "at" desc limit 10`)).toMatch(new RegExp(`USING INDEX ix_${NOTES.name}__body\\.kind__at_[0-9a-f]{8}`));
       expect(plan(`select * from "${WORDS.name}" where "entry" > 5 order by "entry" limit 10`)).toContain(`ix_${WORDS.name}__entry`);
+      // kept in key order with no rowid: the key is stored once, not again in an index of its own
+      const made = z.object({ sql: z.string() }).parse(db.prepare('select sql from sqlite_master where name = ?').get(WORDS.name)).sql;
+      expect(made.toLowerCase()).toContain('without rowid');
+      expect(db.prepare("select name from sqlite_master where type = 'index' and tbl_name = ? and name like 'sqlite_autoindex%'").all(WORDS.name)).toEqual([]);
+      expect(plan(`select * from "${WORDS.name}" where "_key" = 'x'`)).toContain('PRIMARY KEY');
     } finally {
       db.close();
     }

@@ -206,7 +206,7 @@ export class DriverStore implements HubStore {
         changes.push(await migrateTable(scope.db, { name, layout: tableLayout(name), indexes: tableIndexes(name), jsonIndexes: tableJsonIndexes(name) }, sql));
       }
       for (const table of tables.values()) {
-        changes.push(await migrateTable(scope.db, { name: table.name, layout: table.layout, indexes: table.indexes, jsonIndexes: table.jsonIndexes }, sql));
+        changes.push(await migrateTable(scope.db, { name: table.name, layout: table.layout, indexes: table.indexes, jsonIndexes: table.jsonIndexes, byKey: true }, sql));
       }
       return { changes: changes.filter(isChange), indexes: await connection.migrateIndexes(scope) };
     });

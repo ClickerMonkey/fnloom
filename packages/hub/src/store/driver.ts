@@ -48,6 +48,11 @@ export interface StoreSql {
    * then reads the JSON value cast to text, which keeps a string's quotes (`jsonTextOf`).
    */
   jsonText?(column: RawBuilder<unknown>, path: string): RawBuilder<unknown>;
+  /**
+   * What ends a `create table` so its rows are stored in key order with no separate row id (SQLite: `without rowid`),
+   * for tables that ask (`TablePlan.byKey`). Absent: tables are made plainly (Postgres keeps no row id to save).
+   */
+  readonly clusterByKey?: RawBuilder<unknown>;
   /** True when the value, as text, holds `needle` in any case (`json`: the value was read from inside a JSON column). */
   containsText(value: RawBuilder<unknown>, needle: string, json: boolean): RawBuilder<SqlBool>;
   /** The columns a table has in the database (empty when the table doesn't exist). */
