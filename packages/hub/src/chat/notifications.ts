@@ -16,6 +16,7 @@ import {
 import type { ChatDeps } from './deps.ts';
 import { messageOf } from './errors.ts';
 import type { ApproverDirectory, NotificationInput, NotificationService, PresenceTracker } from './index.ts';
+import { activeAdmins } from '../api/events.ts';
 import { allRows } from '../store/rows.ts';
 
 /** How many already-notified event ids are remembered, so a repeated event doesn't notify twice. */
@@ -70,10 +71,8 @@ export class StoreApprovers implements ApproverDirectory {
       case 'turn-user': return [turnUser];
       case 'actor': return [approver.actor];
       case 'group': return (await allRows(this.#deps.store.table('memberships'), { where: { group: approver.group } })).map((m) => m.user);
-      case 'admins': {
-        const users = await allRows(this.#deps.store.table('actors'), { where: { kind: 'user' } });
-        return users.flatMap((user) => (user.kind === 'user' && user.role === 'admin' && !user.disabled ? [user.id] : []));
-      }
+      // found in the database (kind, role and switch), not read with every person
+      case 'admins': return activeAdmins(this.#deps.store);
       // a judge or the hub decides by itself (the policy engine's deciders), so no person answers
       case 'judge': case 'hub': return [];
     }
@@ -309,9 +308,6 @@ export class StoreNotifications implements NotificationService {
   }
 
   async #admins(send: (user: ActorId) => Promise<Notification>): Promise<void> {
-    const users = await allRows(this.#deps.store.table('actors'), { where: { kind: 'user' } });
-    for (const user of users) {
-      if (user.kind === 'user' && user.role === 'admin' && !user.disabled) { await send(user.id); }
-    }
+    for (const admin of await activeAdmins(this.#deps.store)) { await send(admin); }
   }
 }

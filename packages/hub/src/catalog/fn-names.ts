@@ -110,7 +110,8 @@ export class StoreFnNames implements ModelFnNameRegistry {
    */
   async backfill(): Promise<number> {
     const store = this.#store();
-    if ((await store.table('modelFnNames').count()) > 0) return 0;
+    // one row says it ran: a read of one row, not a count of every one at each start
+    if ((await store.table('modelFnNames').find({ limit: 1 })).items.length > 0) return 0;
     let written = 0;
     for await (const fn of rows(store.table('fns'))) {
       await store.table('modelFnNames').put({ model: modelFnName(fn.name), fn: fn.name, system: fn.system });

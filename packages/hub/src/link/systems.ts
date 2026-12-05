@@ -3,13 +3,24 @@ import { reject as refuse } from '@ayepi/core';
 import type { Logger } from '@ayepi/log';
 import { splitName, withStatus, type ActorId, type ImportReport, type InstanceRef, type SwitchItem, type SystemEnabled, type SystemName } from '@fnloom/core';
 import type { Catalog } from '../catalog/index.ts';
-import { allRows } from '../store/rows.ts';
+import { rows } from '../store/rows.ts';
 import { messageOf } from '../catalog/scope.ts';
 import type { HubStore } from '../store/index.ts';
 import type { AutoPairService } from './auto-pair.ts';
 import type { LinkService, SystemAdmin } from './index.ts';
 import type { InstanceKeeper } from './status.ts';
 import type { StoreBackups } from '../stores/backups.ts';
+
+/**
+ * Write a system's context switch onto each of its items (`systemOff`), reading only the items it changes: those with the
+ * other value or none yet, never the ones already set, a page at a time.
+ */
+export async function setSystemOff(store: HubStore, system: SystemName, off: boolean): Promise<void> {
+  const context = store.table('context');
+  for (const systemOff of [!off, { exists: false }] as const) {
+    for await (const item of rows(context, { where: { system, systemOff } })) await context.update(item.name, { systemOff: off });
+  }
+}
 
 /** What the admin service needs. */
 export interface SystemAdminOptions {
@@ -46,7 +57,7 @@ export class StoreSystemAdmin implements SystemAdmin {
       const { store } = this.#options;
       const off = !context || record.stage === 'installed';
       await store.tx(async (tx) => {
-        for (const item of await allRows(tx.table('context'), { where: { system } })) { await tx.table('context').update(item.name, { systemOff: off }); }
+        await setSystemOff(tx, system, off);
       });
     }
     this.#options.log.info('system.enabled', { system, ...enabled, by });

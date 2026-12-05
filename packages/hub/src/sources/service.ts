@@ -280,8 +280,8 @@ export class ContextSources {
     const items = files.flatMap((row) => row.items);
     const resources = files.flatMap((row) => (row.resource === undefined ? [] : [row.resource]));
     const removed = await this.#deps.removal.remove({ items, resources, by: who.actor, why: `the source "${source.name}" was removed` });
-    for (const row of files) await this.#deps.store.table('sourceFiles').remove(row);
-    for (const sync of await allRows(this.#deps.store.table('sourceSyncs'), { where: { source: source.id } })) await this.#deps.store.table('sourceSyncs').remove(sync.id);
+    await this.#deps.store.table('sourceFiles').removeWhere({ source: source.id });
+    await this.#deps.store.table('sourceSyncs').removeWhere({ source: source.id });
     await this.#deps.store.table('contextSources').remove(source.id);
     await this.#audit(source, who.actor, 'removed', `Removed "${source.name}" with its ${String(files.length)} files' ledger: ${String(removed.items)} context items and ${String(removed.resources)} files' content deleted.`);
     await this.#tell(source, { type: 'removed' });

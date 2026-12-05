@@ -116,8 +116,8 @@ function systemsModules(seams: ModuleSeams): Pick<HubModules, 'catalog' | 'link'
       vaultNeeds: (needs) => hub.vault.needProblems(needs),
       // a store move waits for the instance's running runs, and cancels them when the admin says so
       runs: () => ({
-        running: async (ref) => (await allRows(hub.store.table('runs'), { where: { status: 'running' } }))
-          .filter((run) => run.system === ref.system && run.instance === ref.instance).map((run) => run.id),
+        running: async (ref) => (await allRows(hub.store.table('runs'), { where: { status: 'running', system: ref.system } }))
+          .filter((run) => run.instance === ref.instance).map((run) => run.id),
         cancel: (run, by) => hub.execution.runs.cancel(run, by),
       }),
       // package zips and data exports are packed and unpacked by the hub's workers (in the hub when none answers)

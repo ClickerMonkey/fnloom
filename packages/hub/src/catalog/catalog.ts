@@ -417,7 +417,8 @@ export class StoreCatalog implements Catalog {
     // the model names (`modelFnNames`) of fns stored before the registry was a table
     const named = await this.#names.backfill();
     if (named > 0) { this.options.log.info('catalog.fns.named', { fns: named }); }
-    if ((await store.table('fnLinks').count()) > 0 || (await store.table('fnSignatureTypes').count()) > 0) { return 0; }
+    // one row of either says it ran: a read of one row, not a count of every one at each start
+    if ((await store.table('fnLinks').find({ limit: 1 })).items.length > 0 || (await store.table('fnSignatureTypes').find({ limit: 1 })).items.length > 0) { return 0; }
     await this.#load();
     let indexed = 0;
     for await (const fn of rows(store.table('fns'))) {
@@ -551,8 +552,8 @@ export class StoreCatalog implements Catalog {
   /** Remove a fn's index rows with it. */
   async #removeIndexes(store: HubStore, name: QualifiedName): Promise<void> {
     await this.#names.remove(store, name, this.options.clock());
-    for (const row of await allRows(store.table('fnSignatureTypes'), { where: { fn: name } })) { await store.table('fnSignatureTypes').remove({ fn: row.fn, type: row.type }); }
-    for (const row of await allRows(store.table('fnLinks'), { where: { fn: name } })) { await store.table('fnLinks').remove({ fn: row.fn, to: row.to, link: row.link }); }
+    await store.table('fnSignatureTypes').removeWhere({ fn: name });
+    await store.table('fnLinks').removeWhere({ fn: name });
   }
 
   /** The fn records of some names in the names' order (each once), leaving out any gone: one query, not one per name. */

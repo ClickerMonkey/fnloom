@@ -16,7 +16,7 @@
 import { reject } from '@ayepi/core';
 import { HUB_OWNER_OPTION, type ActorId, type Capabilities, type CapabilityName, type CapabilityNotice, type UserActor } from '@fnloom/core';
 import type { HubStore } from '../store/index.ts';
-import { allRows } from '../store/rows.ts';
+import { PAGE } from '../store/rows.ts';
 import type { EventBus } from '../bus.ts';
 
 /** More than one person. */
@@ -159,11 +159,18 @@ export class PeopleRules {
     if (owner === undefined) return 0;
     const sessions = this.#deps.store.table('authSessions');
     let ended = 0;
-    for (const session of await allRows(sessions)) {
-      if (session.user === owner.id) continue;
-      await sessions.remove(session.id);
-      bus.publish('access.ended', { user: session.user, session: session.id });
-      ended += 1;
+    // everyone's but the owner's, never the owner's own: the people before the owner, then after (the `user` index), a
+    // page at a time; a page is gone before the next is read, so each read starts at the front again
+    for (const others of [{ lt: owner.id }, { gt: owner.id }]) {
+      for (;;) {
+        const page = await sessions.find({ where: { user: others }, order: [['user', 'asc']], limit: PAGE });
+        for (const session of page.items) {
+          await sessions.remove(session.id);
+          bus.publish('access.ended', { user: session.user, session: session.id });
+        }
+        ended += page.items.length;
+        if (page.cursor === undefined) break;
+      }
     }
     return ended;
   }

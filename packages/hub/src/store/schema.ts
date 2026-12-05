@@ -72,7 +72,7 @@ export const TABLE_INDEXES: { readonly [K in TableName]?: IndexSpec<K> } = {
   access: [['scoped']],
   // the background job's and Review's selections (`store/derived.ts`)
   context: [['system'], ['updatedAt'], ['wantsMetadata', 'updatedAt'], ['wantsCheck', 'updatedAt'], ['inReview'], ['group'], ['owner']],
-  sessions: [['owner', 'updatedAt'], ['updatedAt']],
+  sessions: [['owner', 'updatedAt'], ['updatedAt'], ['forkOf']],
   sessionShares: [['user']],
   messages: [['session', 'createdAt'], ['turn']],
   turns: [['session', 'createdAt'], ['status']],

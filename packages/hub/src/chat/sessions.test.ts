@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { ChatError } from './errors.ts';
 import { DEFAULT_AGENT, UNTITLED, sessionPriorityRule } from './sessions.ts';
 import { agentActorId } from './support.ts';
+import { ReadCountingStore } from '../testing.ts';
+import { createChat } from './chat.ts';
 import { CLIENT, chatWorld, makeRun, settle } from './testing.ts';
 
 describe('sessions', () => {
@@ -231,6 +233,27 @@ describe('session controls', () => {
     await settle();
     expect(w.bus.of('session.deleted')).toEqual([{ session: w.session.id, participants: [w.admin.id] }]);
     await expect(w.chat.sessions.delete(w.session.id, w.admin.id)).rejects.toMatchObject({ code: 'not-found' });
+  });
+
+  it('are deleted without reading their messages, deliveries or state, a statement each', async () => {
+    const w = await chatWorld();
+    const turn = IDS.turn.parse('trn_long');
+    await w.store.table('messages').putAll(Array.from({ length: 1_200 }, (_, i) => ({
+      id: IDS.message.parse(`msg_long${String(i)}`), session: w.session.id, turn, author: w.admin.id, role: 'user' as const, parts: [{ type: 'text' as const, text: 'hi' }], runs: [],
+      status: 'done' as const, replyAll: false, answerers: [], createdAt: i,
+    })));
+    await w.store.table('deliveries').putAll(Array.from({ length: 600 }, (_, i) => ({
+      id: IDS.delivery.parse(`dlv_long${String(i)}`), system: SystemName.parse('fs'), kind: { action: 'open', input: {} }, session: w.session.id, actor: w.admin.id, status: 'delivered' as const, attempts: 1, createdAt: i,
+    })));
+    const store = new ReadCountingStore(w.store);
+    const chat = createChat({ ...w.deps, store });
+    expect(await chat.sessions.delete(w.session.id, w.admin.id)).toBe(true);
+    expect(store.read('messages')).toBe(0);
+    expect(store.read('deliveries')).toBe(0);
+    expect(store.read('stateFields')).toBe(0);
+    await expect(w.store.table('messages').count({ session: w.session.id })).resolves.toBe(0);
+    await expect(w.store.table('deliveries').count({ session: w.session.id })).resolves.toBe(0);
+    expect(w.logs.find((l) => l.msg === 'chat.session.deleted')?.['messages']).toBe(1_200);
   });
 
   it('offer undo of the last turn once it has ended and nothing runs', async () => {

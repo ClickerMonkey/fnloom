@@ -13,7 +13,7 @@ import { ActorId, mintId, personalCapabilities, VaultName, QualifiedName, System
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { recordingPush, severalPeople, TEST_KEYS, testSettings, webRig, type WebRig } from '../api/testing/rig.ts';
 import { openPersonTurn } from '../api/web/access.ts';
-import { memoryLog } from '../testing.ts';
+import { memoryLog, ReadCountingStore } from '../testing.ts';
 import { SCRIPTED_AS, ScriptedProvider, TEST_MODEL } from '../execution/testing.ts';
 import type { RunningHub } from '../boot/index.ts';
 import type { HubEvents } from '../bus.ts';
@@ -363,6 +363,23 @@ describe('rotation, restart and removal', () => {
     await running.services.store.table('vaultUses').insert({ id: mintId('vaultUse'), entry: 'home_region', action: 'use', actor: BOB, at: 1 });
     await vault().sweep();
     expect((await audit('home_region')).some((row) => row.at === 1)).toBe(false);
+  });
+
+  it('trims old audit rows in bounded deletes without reading one, keeping the recent ones', async () => {
+    const { VaultGuard } = await import('./guard.ts');
+    const base = running.services.store;
+    await base.table('vaultUses').putAll(Array.from({ length: 21_000 }, (_, i) => ({ id: mintId('vaultUse'), entry: 'home_region', action: 'use' as const, actor: BOB, at: 2 + (i % 50) })));
+    const recent = Date.now();
+    await base.table('vaultUses').insert({ id: mintId('vaultUse'), entry: 'home_region', action: 'use', actor: BOB, at: recent });
+    const store = new ReadCountingStore(base);
+    const counted = new StoreVaultService({
+      store, secrets: () => running.services.api.secrets, guard: new VaultGuard(), clock: Date.now, log: memoryLog().log, bus: running.services.bus,
+      settings: running.services.settings.vaultEnv, hubActor: ADA, check: () => Promise.resolve([]), notify: () => Promise.resolve(),
+    });
+    await counted.sweep();
+    expect(store.read('vaultUses')).toBe(0);
+    await expect(base.table('vaultUses').count({ at: { lt: 100 } })).resolves.toBe(0);
+    await expect(base.table('vaultUses').count({ at: recent })).resolves.toBe(1);
   });
 });
 

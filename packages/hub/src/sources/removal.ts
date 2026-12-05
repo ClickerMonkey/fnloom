@@ -9,14 +9,23 @@
  * The caller keeps the one-line audit note.
  */
 import type { Logger } from '@ayepi/log';
-import { HUB_RESOURCE_ROOT, type ActorId, type ContextRecord, type QualifiedName, type ResourceUri } from '@fnloom/core';
+import { HUB_RESOURCE_ROOT, type ActorId, type ContextRecord, type Filter, type QualifiedName, type ResourceUri } from '@fnloom/core';
 import type { ContentStore } from '../api/index.ts';
 import type { ContextGraph } from '../contextor/index.ts';
 import type { Indexer } from '../index/index.ts';
 import { sectionIndexKey } from '../index/indexer.ts';
-import type { HubStore } from '../store/index.ts';
+import type { HubStore, ListColumn } from '../store/index.ts';
 import { allRows, rows } from '../store/rows.ts';
 import { HUB_SYSTEM } from '../catalog/availability.ts';
+
+/** The resource fields the read for kept bytes filters on. */
+const KEPT_COLUMNS: Readonly<Record<string, ListColumn>> = { system: { column: 'system' }, hash: { column: 'raw', path: '$.hash' } };
+/** How many rows one of this module's reads takes. */
+const KEPT_PAGE = 500;
+/** The context fields the read for a resource's items filters on. */
+const ORIGIN_COLUMNS: Readonly<Record<string, ListColumn>> = {
+  system: { column: 'system' }, originType: { column: 'origin', path: '$.type' }, originUri: { column: 'origin', path: '$.uri' },
+};
 
 /** What removal uses. */
 export interface RemovalDeps {
@@ -64,7 +73,7 @@ export class AbsoluteRemoval {
       await graph().replaceResourceLinks(name, []);
       for (const edge of await graph().links(name)) await graph().remove(edge);
       for (const edge of await graph().backlinks({ kind: 'context', name })) await graph().remove(edge);
-      for (const change of await allRows(store.table('contextChanges'), { where: { name } })) await store.table('contextChanges').remove(change.id);
+      await store.table('contextChanges').removeWhere({ name });
       if (await store.table('context').remove(name)) removed += 1;
     }
     if (names.length > 0) await indexer().remove('context', names);
@@ -77,6 +86,7 @@ export class AbsoluteRemoval {
     if (names.size === 0) return 0;
     const table = this.#deps.store.table('contextProposals');
     let lapsed = 0;
+    // the open ones only: they expire, so they stay few
     for await (const proposal of rows(table, { where: { status: 'open' } })) {
       if (!proposal.items.some((item) => names.has(item))) continue;
       await table.put({ ...proposal, status: 'expired', decidedAt: this.#deps.clock(), note: `An item it names was removed: ${why}`.slice(0, 500) });
@@ -113,9 +123,13 @@ export class AbsoluteRemoval {
   async #bytes(hashes: ReadonlySet<string>): Promise<number> {
     if (hashes.size === 0) return 0;
     const { store, content } = this.#deps;
+    // the database finds the hub resources still keeping one of these hashes, a page at a time
     const kept = new Set<string>();
-    for await (const record of rows(store.table('resources'), { where: { system: HUB_SYSTEM } })) {
-      if (record.raw !== undefined && hashes.has(record.raw.hash)) kept.add(record.raw.hash);
+    const filters: Filter[] = [{ field: 'system', op: 'is', value: HUB_SYSTEM }, { field: 'hash', op: 'in', values: [...hashes] }];
+    for (let offset = 0; ; offset += KEPT_PAGE) {
+      const { items } = await store.lists.find({ table: 'resources', fields: KEPT_COLUMNS, filters, sort: [], offset, limit: KEPT_PAGE, count: false });
+      for (const record of items) if (record.raw !== undefined) kept.add(record.raw.hash);
+      if (items.length < KEPT_PAGE) break;
     }
     let removed = 0;
     for (const hash of hashes) {
@@ -133,8 +147,11 @@ export class AbsoluteRemoval {
 /** The items made from a resource (a source's file), read from the rows that name it as their origin. */
 export async function itemsFrom(store: HubStore, uri: ResourceUri): Promise<ContextRecord[]> {
   const out: ContextRecord[] = [];
-  for await (const record of rows(store.table('context'), { where: { system: HUB_SYSTEM } })) {
-    if (record.origin?.type === 'resource' && record.origin.uri === uri) out.push(record);
+  // the origin is matched in the database, so the hub's other items and memories are never read
+  const filters: Filter[] = [{ field: 'system', op: 'is', value: HUB_SYSTEM }, { field: 'originType', op: 'is', value: 'resource' }, { field: 'originUri', op: 'is', value: uri }];
+  for (let offset = 0; ; offset += KEPT_PAGE) {
+    const { items } = await store.lists.find({ table: 'context', fields: ORIGIN_COLUMNS, filters, sort: [], offset, limit: KEPT_PAGE, count: false });
+    out.push(...items);
+    if (items.length < KEPT_PAGE) return out;
   }
-  return out;
 }

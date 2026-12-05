@@ -1320,8 +1320,11 @@ export class HubRunService implements RunService, RunSettler, RunEvents, RunCost
    */
   async resend(system: string, only?: (run: Run) => boolean): Promise<void> {
     const { store, log } = this.#deps;
-    for await (const found of rows(store.table('runs'), { where: { status: { in: ['running', 'queued'] } } })) {
-      if (found.system !== system || (only !== undefined && !only(found))) continue;
+    // only this system's live runs are read (a name that can't be a system has none)
+    const named = SystemName.safeParse(system);
+    if (!named.success) return;
+    for await (const found of rows(store.table('runs'), { where: { status: { in: ['running', 'queued'] }, system: named.data } })) {
+      if (only !== undefined && !only(found)) continue;
       // runs another running hub has are its own to send; a gone hub's are taken over by one hub
       const run = await this.#claim(found);
       if (run === undefined) continue;

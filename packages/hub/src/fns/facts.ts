@@ -14,7 +14,7 @@ import { parseValue, LlmPayloadType } from '@fnloom/sdk';
 import type { Catalog } from '../catalog/index.ts';
 import { GinScopes } from '../catalog/scope.ts';
 import { AGENT_KIND } from '../execution/index.ts';
-import { allRows, rows } from '../store/rows.ts';
+import { rows } from '../store/rows.ts';
 import type { FnMetricsService } from '../metrics/index.ts';
 import { emptyDurations, mergeDurations, percentile } from '../metrics/rollup.ts';
 import type { HubStore } from '../store/index.ts';
@@ -224,9 +224,9 @@ export class StoreFnFacts implements FnFactsService {
       ...facts.writes.map((type) => ({ fn: fn.name, type, use: 'write' as const })),
     ];
     await this.#deps.store().tx(async (store) => {
-      for (const row of await allRows(store.table('fnTypes'), { where: { fn: fn.name } })) await store.table('fnTypes').remove(row);
+      await store.table('fnTypes').removeWhere({ fn: fn.name });
       for (const row of uses) await store.table('fnTypes').put(row);
-      for (const row of await allRows(store.table('fnUses'), { where: { fn: fn.name } })) await store.table('fnUses').remove(row);
+      await store.table('fnUses').removeWhere({ fn: fn.name });
       for (const used of facts.uses) await store.table('fnUses').put({ fn: fn.name, uses: used });
       await store.table('fnFacts').put(record);
     });
@@ -236,8 +236,8 @@ export class StoreFnFacts implements FnFactsService {
   /** Drop a removed fn's facts. */
   async #forget(name: QualifiedName): Promise<void> {
     await this.#deps.store().tx(async (store) => {
-      for (const row of await allRows(store.table('fnTypes'), { where: { fn: name } })) await store.table('fnTypes').remove(row);
-      for (const row of await allRows(store.table('fnUses'), { where: { fn: name } })) await store.table('fnUses').remove(row);
+      await store.table('fnTypes').removeWhere({ fn: name });
+      await store.table('fnUses').removeWhere({ fn: name });
       await store.table('fnFacts').remove(name);
     });
   }

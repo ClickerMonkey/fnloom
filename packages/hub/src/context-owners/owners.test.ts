@@ -6,9 +6,11 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
-  ActorId, ContextChangeId, ContextProposalId, SystemName, contextLevels, defaultGroup, personGroupId, QualifiedName, RunId, SessionId, WELL_KNOWN_GROUPS, type ContextGroupRecord, type ContextRecord, type UserActor,
+  ActorId, ContextChangeId, ContextProposalId, SystemName, contextLevels, defaultGroup, personGroupId, QualifiedName, RunId, SessionId, WELL_KNOWN_GROUPS, type ContextGroupRecord, type ContextProposalRecord, type ContextRecord, type UserActor,
 } from '@fnloom/core';
 import { ALICE, BOB, HUB_ACTOR, resourcesRig } from '../resources/testing.ts';
+import { ReadCountingStore } from '../testing.ts';
+import { ContextOwnership } from './service.ts';
 import type { Asking } from '../resources/index.ts';
 import { maySee } from './rights.ts';
 
@@ -223,6 +225,36 @@ describe('edits and proposals', () => {
     await r.owners.decide({ ids: [first.proposal.id], decision: 'reject' }, alice);
     expect((await r.owners.offer(input)).made).toBe(false);
     expect((await get(r, a.name)).notDuplicates).toContain(b.name);
+  });
+
+  it('finds the same proposal, and pages the list, without reading every open or decided one', async () => {
+    const a = await r.context.remember({ text: 'Note A for the team.', scope: 'everyone' }, alice);
+    const b = await r.context.remember({ text: 'Note B for the team.', scope: 'everyone' }, alice);
+    const input = { kind: 'merge' as const, about: [await get(r, a.name), await get(r, b.name)], by: ADMIN, sweep: true, reason: 'x', changes: [{ name: b.name, patch: { status: 'hidden' as const }, before: {} }] };
+    const first = await r.owners.offer(input);
+    // many proposals about other items: open ones, and decided ones the hub keeps
+    const other = (i: number, status: ContextProposalRecord['status']): ContextProposalRecord => ({
+      id: ContextProposalId.parse(`cpr_other${String(i)}`), kind: 'edit', status, group: WELL_KNOWN_GROUPS.shared, items: [QualifiedName.parse(`memory/other-${String(i)}`)],
+      changes: [], by: ADMIN, reason: 'x', createdAt: i, expiresAt: r.clock() + 1_000_000,
+    });
+    await r.store.table('contextProposals').putAll([...Array.from({ length: 1_000 }, (_, i) => other(i, 'open')), ...Array.from({ length: 3_000 }, (_, i) => other(1_000 + i, 'rejected'))]);
+    const store = new ReadCountingStore(r.store);
+    const owners = new ContextOwnership({ store, clock: r.clock, log: r.log, hubActor: HUB_ACTOR, graph: () => r.graph, indexer: () => r.indexer, proposalDays: 30 });
+    await expect(owners.offer(input)).resolves.toMatchObject({ made: false, proposal: { id: first.proposal.id } });
+    // the one of its kind (without what it changes), then that one whole
+    expect(store.read('contextProposals')).toBe(2);
+    // the decided ones fill only the page: newest first, read no further than it needs
+    store.reset();
+    const page = await owners.proposals({ status: ['rejected'], limit: 10 }, admin);
+    expect(page.items.map((one) => one.id)).toEqual(Array.from({ length: 10 }, (_, i) => `cpr_other${String(3_999 - i)}`));
+    expect(page.cursor).toBe('10');
+    expect(store.read('contextProposals')).toBeLessThanOrEqual(500);
+    const next = await owners.proposals({ status: ['rejected'], limit: 10, cursor: page.cursor }, admin);
+    expect(next.items[0]?.id).toBe('cpr_other3989');
+    // a run's open proposals are found by the run
+    store.reset();
+    await owners.undoRun(RunId.parse('run_none'), ADMIN);
+    expect(store.read('contextProposals')).toBe(0);
   });
 });
 

@@ -197,11 +197,11 @@ export class StoreSessionService implements SessionService {
       // its A/B compares' forks go with it (`Session.forkOf`)
       const forks = (await allRows(tx.table('sessions'), { where: { forkOf: id } })).map((fork) => fork.id);
       for (const gone of [id, ...forks]) {
-        for (const message of await allRows(tx.table('messages'), { where: { session: gone } })) { if (await tx.table('messages').remove(message.id) && gone === id) { count++; } }
-        for (const delivery of await allRows(tx.table('deliveries'), { where: { session: gone } })) { await tx.table('deliveries').remove(delivery.id); }
-        for (const field of await allRows(tx.table('stateFields'), { where: { session: gone } })) {
-          await tx.table('stateFields').remove(field);
-        }
+        // one statement each: a long chat's messages are never read to be deleted
+        const messages = await tx.table('messages').removeWhere({ session: gone });
+        if (gone === id) { count = messages; }
+        await tx.table('deliveries').removeWhere({ session: gone });
+        await tx.table('stateFields').removeWhere({ session: gone });
         await tx.table('sessions').remove(gone);
       }
       // the people it was shared with stop finding it
