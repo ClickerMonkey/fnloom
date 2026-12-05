@@ -35,21 +35,28 @@ export function migratedStatus(record: ContextRecord, stored: boolean, at = reco
   };
 }
 
-/** Run the step over every context row. Returns how many changed. */
+/**
+ * Run the step over the context rows it changes. Returns how many changed. It runs at every start, so it reads only the
+ * rows that need it, each found by its column: no stored status, the old switch still there, or no `lastModified`.
+ */
 export async function migrateContextStatus(store: HubStore, log: Logger): Promise<number> {
   // rows whose status column is NULL were stored before statuses (they read as `active` through the schema's default)
   const unset = new Set<string>();
   for await (const record of rows(store.table('context'), { where: { status: { exists: false } } })) unset.add(record.name);
-  const changed: ContextRecord[] = [];
+  const changed = new Map<string, ContextRecord>();
   const now = Date.now();
-  for await (const record of rows(store.table('context'))) {
-    const next = migratedStatus(record, !unset.has(record.name), now);
-    if (next !== undefined) changed.push(next);
+  // the old switch is read only here, the one reader of the legacy field the step moves
+  for (const where of [{ status: { exists: false } }, { disabled: { exists: true } }, { lastModified: { exists: false } }] as const) {
+    for await (const record of rows(store.table('context'), { where })) {
+      if (changed.has(record.name)) continue;
+      const next = migratedStatus(record, !unset.has(record.name), now);
+      if (next !== undefined) changed.set(record.name, next);
+    }
   }
-  if (changed.length === 0) return 0;
-  await store.tx(async (tx) => { for (const record of changed) await tx.table('context').put(record); });
-  log.info('store.context-status.migrated', { records: changed.length, hidden: changed.filter((record) => record.statusReason === MIGRATED_HIDDEN_REASON).length });
-  return changed.length;
+  if (changed.size === 0) return 0;
+  await store.tx(async (tx) => { for (const record of changed.values()) await tx.table('context').put(record); });
+  log.info('store.context-status.migrated', { records: changed.size, hidden: [...changed.values()].filter((record) => record.statusReason === MIGRATED_HIDDEN_REASON).length });
+  return changed.size;
 }
 
 /** The step in the one store migration's list (`FN_NAME_MIGRATION_STEPS`). */

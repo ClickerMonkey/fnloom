@@ -1,6 +1,6 @@
 import { QualifiedName, SystemName, type ContextRecord } from '@fnloom/core';
 import { describe, expect, it } from 'vitest';
-import { memoryLog, testStore } from '../testing.ts';
+import { memoryLog, ReadCountingStore, testStore } from '../testing.ts';
 import { MIGRATED_HIDDEN_REASON, migrateContextStatus, migratedStatus } from './context-status.ts';
 
 /** A context row as an older hub stored it: no status, maybe `disabled`. */
@@ -29,6 +29,19 @@ describe('the context-status migration', () => {
     expect(await store.table('context').count({ status: 'active' })).toBe(2);
     // run again: nothing left to do
     expect(await migrateContextStatus(store, log)).toBe(0);
+  });
+
+  it('reads only the rows it changes, so a start on a migrated hub reads none', async () => {
+    const base = await testStore();
+    const { log } = memoryLog();
+    await base.table('context').putAll(Array.from({ length: 1_200 }, (_, i) => old(`fs/done${String(i)}`, { lastModified: 1 })));
+    await base.table('context').put(old('fs/off', { disabled: true, lastModified: 1 }));
+    const store = new ReadCountingStore(base);
+    expect(await migrateContextStatus(store, log)).toBe(1);
+    expect(store.read('context')).toBe(1);
+    store.reset();
+    expect(await migrateContextStatus(store, log)).toBe(0);
+    expect(store.read('context')).toBe(0);
   });
 
   it('leaves a row with its own status alone, and never un-hides a status it did not set', () => {
