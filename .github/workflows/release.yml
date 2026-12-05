@@ -40,6 +40,14 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+env:
+  # Git for Windows asks "Deletion of directory failed. Should I try again? (y/n)" when checkout's `git clean` meets a
+  # locked file, and on a runner nobody answers, so the job waits for hours; "false" answers no and checkout goes on.
+  GIT_ASK_YESNO: 'false'
+  # Packing the premade systems reads each one's contract in a child process; on a busy runner the web system's can take
+  # longer than the CLI's default minute.
+  FNLOOM_CLI_PROBE_TIMEOUT: '300000'
+
 jobs:
   pack:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
@@ -316,7 +324,10 @@ jobs:
           npx tsx scripts/release/pack.ts --skip-build
       - run: npm --prefix packages/desktop ci
       - name: Build the dmg and zip (Apple silicon and Intel)
-        run: npm run desktop:dist
+        # the second app's signing opens more files than macOS's default limit of 256 (EMFILE)
+        run: |
+          ulimit -n 10240 || true
+          npm run desktop:dist
         env:
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
