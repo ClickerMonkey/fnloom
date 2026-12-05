@@ -11,10 +11,14 @@
  */
 import { loadEnv } from '@ayepi/env/load';
 
+/** The settings a worker reads (`workers/worker-main.ts`); nothing else reaches it. */
+const WORKER_KEYS = /^FNLOOM_(DATA|PORT|WORKER_[A-Z_]+)$/;
+
 if (process.argv[2] === 'worker') {
   const { runWorker } = await import('./workers/worker-main.ts');
+  // only the worker's own settings: a .env beside it may hold the hub's secrets (a database password), never a worker's
   const values = { ...loadEnv({ files: ['.env'] }), ...process.env };
-  runWorker(Object.fromEntries(Object.entries(values).flatMap(([key, value]) => (typeof value === 'string' ? [[key, value]] : []))));
+  runWorker(Object.fromEntries(Object.entries(values).flatMap(([key, value]) => (typeof value === 'string' && WORKER_KEYS.test(key) ? [[key, value]] : []))));
 } else {
   await startHubProcess();
 }

@@ -182,9 +182,17 @@ export const UpdaterFlags = z.object({
   controlProtocol: z.object({ min: z.number().int().min(1) }).default({ min: 1 }),
   capabilities: z.array(z.string()).default([]),
   steps: z.array(z.object({ id: z.string(), at: HookPoint, module: z.string(), capabilities: z.array(z.string()).default([]) })).default([]),
+  /** Why it asks for more than the standard set (needed for `db.read`/`db.write`), in customer words. */
   why: z.string().nullable().default(null),
+  /** How long this release lets the old version finish its work (ms), within the hard limit (`DRAIN_HARD`). */
+  drainSoft: z.number().int().min(0).max(7_200_000).optional(),
 });
 export type UpdaterFlags = z.infer<typeof UpdaterFlags>;
+
+/** How long the old version may keep finishing work before it is stopped whatever is left (2 hours; fixed). */
+export const DRAIN_HARD = 7_200_000;
+/** How long it finishes work before what's left moves the way a restart moves it, unless the release or a setting says less (1 hour). */
+export const DRAIN_SOFT = 3_600_000;
 
 /** A data step as the manifest lists it: its kind, the tables it touches and what it costs per row. */
 export const ManifestMigration = z.object({
@@ -251,6 +259,16 @@ export const ReleaseArtifact = z.object({
   signed: z.string().optional(),
 });
 export type ReleaseArtifact = z.infer<typeof ReleaseArtifact>;
+
+/**
+ * An artifact's name as a file name in a folder the hub writes (downloads, an update's folder): a plain name, never a
+ * path. Throws for anything else (a container image's name, `../x`, `a/b`), so a manifest can't name a file elsewhere.
+ */
+export function artifactFileName(artifact: Pick<ReleaseArtifact, 'name'>): string {
+  const name = artifact.name;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$/.test(name) || name.includes('..')) throw new Error(`the release names a file ${JSON.stringify(name)} that isn't a plain file name`);
+  return name;
+}
 
 /** The release channels: stable releases, and beta (prerelease tags). */
 export const ReleaseChannel = z.enum(['stable', 'beta']);
@@ -458,6 +476,7 @@ export function combinePath(path: UpdatePath): CombinedUpdate {
       capabilities: union(updaters.map((u) => u.capabilities)),
       steps: updaters.flatMap((u) => u.steps),
       why: target.update.updater.why,
+      ...(target.update.updater.drainSoft === undefined ? {} : { drainSoft: target.update.updater.drainSoft }),
     },
     migrations: flags.flatMap((f) => f.migrations),
     settings: { renamed: settingsRenamed, removed: union(flags.map((f) => f.settings.removed)) },

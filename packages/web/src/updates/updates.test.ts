@@ -85,6 +85,26 @@ describe('Settings › Updates', () => {
     wrapper.unmount();
   });
 
+  it('asks for a clear yes when the installer works on data directly, and sends it', async () => {
+    const available = FOUND.available;
+    if (available === undefined) throw new Error('no update in the fixture');
+    const { wrapper, api } = await open({ ...FOUND, available: { ...available, extraCapabilities: ['db.write'], updaterWhy: 'Old notes move into documents' } });
+    expect(wrapper.get('[data-testid="updates-data-access"]').text().replace(/\s+/g, ' ')).toContain('Its installer changes your data directly: Old notes move into documents.');
+    const install = wrapper.get('[data-testid="updates-install"]');
+    expect(install.text()).toBe('Allow and install now');
+    await install.trigger('click');
+    await flushPromises();
+    expect(api.updates.installUpdate.calls.at(-1)?.[0]).toEqual({ version: '1.1.0', allowData: true, dryRun: false });
+    wrapper.unmount();
+  });
+
+  it('says why going back is not possible instead of offering it', async () => {
+    const { wrapper } = await open({ ...RUNNING, rollback: { ok: false, version: '0.9.0', why: 'Going back to 0.9.0 isn\'t possible here.' } });
+    expect(wrapper.find('[data-testid="updates-rollback"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="updates-rollback-why"]').text()).toContain("isn't possible");
+    wrapper.unmount();
+  });
+
   it('saves the settings', async () => {
     const { wrapper, api } = await open(UPDATES_VIEW);
     const switches = wrapper.get('[data-testid="updates-settings"]').findAll('[role=switch]');

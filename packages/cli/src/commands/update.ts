@@ -3,7 +3,8 @@
  *
  * - `fnloom update [status]`: this hub's version, what was found, an update under way and the last few.
  * - `fnloom update check`: look for a new version now.
- * - `fnloom update install [--dry-run]`: install the update found (the hub must run under `fnloom start`).
+ * - `fnloom update install [--dry-run] [--allow-data]`: install the update found (the hub must run under `fnloom start`);
+ *   an installer that reads or changes data directly installs only with `--allow-data` (its reason is printed first).
  * - `fnloom update rollback`: go back to the version before (a short stop).
  * - `fnloom system check --against <version> [folder] [--json] [--strict]`: check one system against a release with
  *   that release's own checker (downloaded and verified against the release keys), no hub needed. Exit codes: 0 it
@@ -24,6 +25,8 @@ export function printUpdates(view: UpdatesView, out: CliOutput): void {
   if (view.available !== undefined) {
     out.line(`available: ${view.available.version} (${view.available.notes[0]?.notes.title ?? ''})`);
     for (const change of view.available.destructive) out.line(`  changes your data: ${change.what}`);
+    const data = view.available.extraCapabilities.filter((c) => c === 'db.read' || c === 'db.write');
+    if (data.length > 0) out.line(`  its installer ${data.includes('db.write') ? 'changes' : 'reads'} your data directly${view.available.updaterWhy === undefined ? '' : `: ${view.available.updaterWhy}`} (install with --allow-data)`);
   } else {
     out.line('no update found');
   }
@@ -31,15 +34,16 @@ export function printUpdates(view: UpdatesView, out: CliOutput): void {
   for (const ask of view.asks) out.line(`  waiting for an answer in Settings › Updates: ${ask.title}`);
   for (const row of view.history.slice(0, 5)) out.line(`  ${row.from} → ${row.to}: ${row.state}${row.outcome === undefined ? '' : ` (${row.outcome})`}`);
   if (!view.install.ok && view.install.why !== undefined) out.line(view.install.why);
+  if (view.rollback !== undefined && !view.rollback.ok && view.rollback.why !== undefined) out.line(view.rollback.why);
 }
 
 export const updateCommand = command({
   path: ['update'],
   summary: 'See, check for, install or roll back fnloom updates on a hub.',
-  usage: '[status|check|install|rollback] [--dry-run]',
+  usage: '[status|check|install|rollback] [--dry-run] [--allow-data]',
   args: z.object({
     positionals: z.array(z.string().regex(/^(status|check|install|rollback)$/, 'status, check, install or rollback')).max(1),
-    values: z.object({ ...HUB_OPTIONS, 'dry-run': z.boolean().default(false) }),
+    values: z.object({ ...HUB_OPTIONS, 'dry-run': z.boolean().default(false), 'allow-data': z.boolean().default(false) }),
   }),
   async run({ positionals, values }, io) {
     const action = positionals[0] ?? 'status';
@@ -48,7 +52,7 @@ export const updateCommand = command({
       let view = action === 'check' ? await hub.api.call('checkUpdates', {}) : await hub.api.call('updates', {});
       if (action === 'install') {
         if (view.available === undefined) { io.out.warn('there is no update to install; run fnloom update check'); return 1; }
-        view = await hub.api.call('installUpdate', { version: view.available.version, allowData: false, dryRun: values['dry-run'] });
+        view = await hub.api.call('installUpdate', { version: view.available.version, allowData: values['allow-data'], dryRun: values['dry-run'] });
         io.out.line(values['dry-run'] ? 'dry run started: nothing is changed' : `installing ${view.current?.to ?? ''}: follow it in Settings › Updates`);
       }
       if (action === 'rollback') view = await hub.api.call('rollbackUpdate', {});

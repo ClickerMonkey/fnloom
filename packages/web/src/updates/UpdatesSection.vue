@@ -22,7 +22,11 @@ const current = computed(() => view.value?.current);
 const report = computed(() => (view.value?.report?.to === available.value?.version ? view.value?.report : undefined));
 const blocked = computed(() => report.value?.verdict === 'block');
 const LEVEL = { pass: 'ok', info: 'neutral', warn: 'warn', block: 'danger' } as const;
-const STATE: Readonly<Record<string, string>> = { done: 'Done', failed: 'Failed', interrupted: 'Stopped', cancelled: 'Not installed', 'rolled-back': 'Went back' };
+const STATE: Readonly<Record<string, string>> = { done: 'Done', failed: 'Failed', interrupted: 'Stopped', cancelled: 'Not installed', 'rolled-back': 'Went back', 'done-with-problems': 'Updated, with a problem' };
+/** Capabilities that let an installer read or change data directly: installing then needs a clear yes. */
+const DATA_ACCESS = ['db.read', 'db.write'];
+const dataAccess = computed(() => available.value?.extraCapabilities.filter((c) => DATA_ACCESS.includes(c)) ?? []);
+const canGoBack = computed(() => view.value?.runtime?.previous !== undefined && view.value.rollback?.ok !== false);
 const stateWord = (state: string): string => STATE[state] ?? 'In progress';
 
 const checkOn = computed({ get: () => view.value?.settings.check ?? true, set: (check: boolean) => { void updates.setSettings({ check }); } });
@@ -39,7 +43,8 @@ onBeforeUnmount(() => { clearInterval(timer); });
 
 async function install(): Promise<void> {
   const version = available.value?.version;
-  if (version !== undefined && (await updates.install(version)).ok) toasts.ok('Update started');
+  // the button says what it allows: an installer that works on data directly is installed only with this yes
+  if (version !== undefined && (await updates.install(version, dataAccess.value.length > 0)).ok) toasts.ok('Update started');
 }
 async function answer(ask: string): Promise<void> {
   const value = answers.value[ask];
@@ -97,7 +102,10 @@ async function stop(run: string): Promise<void> {
         <li v-if="available.frontendRefresh === 'required'">Open fnloom windows reload once when it finishes. What you're typing is kept.</li>
         <li v-for="change in available.destructive" :key="change.id">Changes your data: {{ change.keepsCopy === undefined ? change.what : `${change.what} ${change.keepsCopy}` }}</li>
         <li v-for="action in available.actions.filter((a) => a.when === 'before')" :key="action.id">Before installing: {{ action.text }}</li>
-        <li v-if="available.extraCapabilities.length > 0">Its installer asks for more than usual: {{ available.extraCapabilities.join(', ') }}.</li>
+        <li v-if="dataAccess.length > 0" data-testid="updates-data-access">
+          Its installer {{ dataAccess.includes('db.write') ? 'changes your data directly' : 'reads your data directly' }}<template v-if="available.updaterWhy">: {{ available.updaterWhy }}</template>. A copy of your data is made first.
+        </li>
+        <li v-else-if="available.extraCapabilities.length > 0">Its installer asks for more than usual: {{ available.extraCapabilities.join(', ') }}<template v-if="available.updaterWhy">: {{ available.updaterWhy }}</template>.</li>
       </ul>
       <div v-if="report" class="report" data-testid="updates-report">
         <p class="line"><strong>{{ blocked ? "Can't update yet" : report.verdict === 'warn' ? 'Needs you' : 'Ready to install' }}</strong></p>
@@ -110,7 +118,7 @@ async function stop(run: string): Promise<void> {
       <UiBanner v-if="view && !view.install.ok" tone="warn">{{ view.install.why }}</UiBanner>
       <template #footer>
         <UiButton variant="ghost" :disabled="updates.acting.busy.value" data-testid="updates-compatibility" @click="updates.compatibility()">Check compatibility</UiButton>
-        <UiButton :disabled="updates.acting.busy.value || blocked || !view?.install.ok" data-testid="updates-install" @click="install">Install now</UiButton>
+        <UiButton :disabled="updates.acting.busy.value || blocked || !view?.install.ok" data-testid="updates-install" @click="install">{{ dataAccess.length > 0 ? 'Allow and install now' : 'Install now' }}</UiButton>
       </template>
     </UiCard>
 
@@ -137,8 +145,9 @@ async function stop(run: string): Promise<void> {
           <span class="dim"> {{ relativeTime(row.startedAt, now) }}<template v-if="row.outcome"> · {{ row.outcome }}</template></span>
         </li>
       </ul>
-      <template v-if="view?.runtime?.previous" #footer>
-        <UiButton variant="ghost" :disabled="updates.acting.busy.value" data-testid="updates-rollback" @click="updates.rollback()">Go back to {{ view.runtime.previous.version }}</UiButton>
+      <p v-if="view?.rollback && !view.rollback.ok" class="dim" data-testid="updates-rollback-why">{{ view.rollback.why }}</p>
+      <template v-if="canGoBack" #footer>
+        <UiButton variant="ghost" :disabled="updates.acting.busy.value" data-testid="updates-rollback" @click="updates.rollback()">Go back to {{ view?.runtime?.previous?.version }}</UiButton>
       </template>
     </UiCard>
   </div>

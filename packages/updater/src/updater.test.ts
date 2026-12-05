@@ -183,6 +183,50 @@ describe('the default workflow (brief stop)', () => {
     expect(result.outcome.outcome).toContain('back on 0.9.0: it exited');
   });
 
+  it('says so when neither the new version nor the old one started', async () => {
+    const channel = fakeChannel({ 'instance.start': () => ({ ok: false, reason: 'it exited', restored: false }) });
+    const { outcome } = await run(channel);
+    expect(outcome.state).toBe('failed');
+    expect(outcome.outcome).toContain("0.9.0 didn't start again by itself either");
+    expect(outcome.outcome).not.toContain('back on');
+  });
+
+  it('makes the new version current first after the switch, and a later failure is done with problems, not failed', async () => {
+    const channel = fakeChannel();
+    const u = new UpdaterContext({ channel, journal: memoryJournal(), sleep: () => Promise.resolve() });
+    await u.load();
+    const outcome = await defaultWorkflow(u, { every: 1, hooks: { afterSwitch: () => Promise.reject(new Error('the hook broke')) } });
+    expect(outcome.state).toBe('done-with-problems');
+    expect(outcome.outcome).toContain('0.10.0 is running');
+    const commands = channel.calls.map((c) => c.command);
+    expect(commands.indexOf('runtime.current')).toBeGreaterThan(commands.indexOf('instance.start'));
+    expect(commands).not.toContain('intake.resume');
+    expect(channel.calls.filter((c) => c.command === 'update.finish')).toHaveLength(1);
+    // the hub is told the same
+    const finish = fakeChannel({ 'update.finish': (args) => { if (args['state'] === 'done') throw new Error('the new hub is busy'); return null; } });
+    expect((await run(finish)).outcome.state).toBe('done-with-problems');
+    // making it current failed: it tries once more, then says what that means
+    let current = 0;
+    const stuck = fakeChannel({ 'runtime.current': () => { current += 1; throw new Error('disk full'); } });
+    const ended = await run(stuck);
+    expect(ended.outcome.state).toBe('done-with-problems');
+    expect(ended.outcome.outcome).toContain("couldn't be made the version that starts next time");
+    expect(current).toBe(2);
+  });
+
+  it('stops instead of guessing when an answer is not what a step needs', async () => {
+    const staged = fakeChannel({ 'runtime.stage': () => ({}) });
+    const result = await run(staged);
+    expect(result.outcome.state).toBe('failed');
+    expect(staged.calls.some((c) => c.command === 'instance.start')).toBe(false);
+    const drain = fakeChannel({ 'drain.status': () => 'odd' });
+    expect((await run(drain)).outcome.state).toBe('failed');
+    expect(drain.calls.some((c) => c.command === 'instance.start')).toBe(false);
+    const start = fakeChannel({ 'instance.start': () => ({ started: 'maybe' }) });
+    expect((await run(start)).outcome.state).toBe('failed');
+    expect(start.calls.some((c) => c.command === 'runtime.current')).toBe(false);
+  });
+
   it('waits for the drain until it settles', async () => {
     let n = 0;
     const channel = fakeChannel({ 'drain.status': () => ({ settled: ++n > 2, left: 1 }) });

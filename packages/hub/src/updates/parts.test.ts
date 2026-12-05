@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import type { ReleaseManifest } from '@fnloom/core';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { checkFeed } from './feed.ts';
 import { signatureProblem, signedByAny, trustedKeys, type TrustedKey } from './keys.ts';
 import { damage, isVerified, readCurrent, runtimeLaunch, stageRuntime, writeCurrent } from './stage.ts';
@@ -145,6 +146,34 @@ describe('the feed', () => {
     await expect(checkFeed({ baseUrl: feed.base, keys: [feed.key], version: '1.0.0', channel: 'stable', now: 1 })).rejects.toThrow('the signature is wrong');
   });
 
+  it('remembers revoked keys and the newest list, refusing an older one served later', async () => {
+    const signer = testKey();
+    const feed = feedFolder([{ version: '1.1.0' }], signer);
+    const indexFile = join(feed.dir, 'channels', 'stable.json');
+    const index = z.record(z.string(), z.unknown()).parse(JSON.parse(readFileSync(indexFile, 'utf8')));
+    const rewrite = (change: Record<string, unknown>): void => {
+      const bytes = Buffer.from(JSON.stringify({ ...index, ...change }));
+      writeFileSync(indexFile, bytes);
+      writeFileSync(`${indexFile}.sig`, signer.sign(bytes));
+    };
+    // a newer list revokes an old key and names 1.1.0
+    rewrite({ generatedAt: '2026-12-05T00:00:00Z', revokedKeys: ['old-key'] });
+    const first = await checkFeed({ baseUrl: feed.base, keys: [feed.key], version: '1.0.0', channel: 'stable', now: 1 });
+    expect(first.seen).toEqual({ revokedKeys: ['old-key'], generatedAt: '2026-12-05T00:00:00Z', latest: '1.1.0' });
+    // a list from before (a replay) is refused, even signed
+    rewrite({ generatedAt: '2026-12-01T00:00:00Z', revokedKeys: [] });
+    await expect(checkFeed({ baseUrl: feed.base, keys: [feed.key], version: '1.0.0', channel: 'stable', now: 1, seen: first.seen })).rejects.toThrow('older than one');
+    // a list whose newest version went down is refused too
+    rewrite({ generatedAt: '2026-12-06T00:00:00Z', latest: '1.0.5', revokedKeys: [] });
+    await expect(checkFeed({ baseUrl: feed.base, keys: [feed.key], version: '1.0.0', channel: 'stable', now: 1, seen: first.seen })).rejects.toThrow('older than one');
+    // a later list that leaves the revocation out doesn't bring the key back
+    rewrite({ generatedAt: '2026-12-07T00:00:00Z', revokedKeys: [] });
+    const later = await checkFeed({ baseUrl: feed.base, keys: [feed.key], version: '1.0.0', channel: 'stable', now: 1, seen: first.seen });
+    expect(later.seen.revokedKeys).toEqual(['old-key']);
+    // and signing with a key once revoked stays refused
+    await expect(checkFeed({ baseUrl: feed.base, keys: [feed.key], version: '1.0.0', channel: 'stable', now: 1, seen: { ...first.seen, revokedKeys: [signer.key.keyId] } })).rejects.toThrow("can't be trusted");
+  });
+
   it('fetches over http with a plain user agent and says what failed', async () => {
     const seen: string[] = [];
     const fetcher = (url: string, init: { headers: Record<string, string> }): Promise<Response> => { seen.push(init.headers['user-agent'] ?? ''); return Promise.resolve(new Response('', { status: url.endsWith('.json') ? 500 : 200 })); };
@@ -193,6 +222,11 @@ describe('staging a runtime', () => {
     await expect(stageRuntime({ data, version: '2.0.0', artifact: { ...artifact, sha512: 'wrong', size: undefined }, manifestSha256: 'm', hubVersion: '1' })).rejects.toThrow('damaged');
     await expect(stageRuntime({ data, version: '3.0.0', artifact, manifestSha256: 'm', hubVersion: '1' })).rejects.toThrow('is for 2.0.0');
     expect(existsSync(join(data, 'runtimes', '3.0.0'))).toBe(false);
+    // an artifact name is a plain file name, never a path out of the downloads folder
+    for (const name of ['../escape.tar.gz', 'a/b.tar.gz', 'C:\\x.tar.gz', 'ghcr.io/fnloom/fnloom:1']) {
+      await expect(stageRuntime({ data, version: '2.0.0', artifact: { ...artifact, name }, manifestSha256: 'n', hubVersion: '1' })).rejects.toThrow('plain file name');
+    }
+    expect(existsSync(join(data, 'updates', 'escape.tar.gz.part'))).toBe(false);
     expect(damage(bytes, { ...artifact, sha512: undefined, sha256: undefined })).toContain('no hash');
     expect(damage(bytes, { ...artifact, size: 1 })).toContain('size');
     expect(damage(bytes, { ...artifact, sha512: undefined, sha256: 'x' })).toContain('checksum');

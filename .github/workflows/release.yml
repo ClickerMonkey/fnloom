@@ -10,7 +10,10 @@
 #   accepts GitHub-hosted runners. It runs no repository code: it downloads the tarballs and publishes
 #   each one that isn't on npm at that version yet. npm adds provenance itself, since the repository is public.
 # - `manifest` (self-hosted, `release-sign` environment) writes and signs the update manifest and the channel index
-#   (scripts/release/manifest.ts, sign.ts) and attaches them to the release.
+#   (scripts/release/manifest.ts, sign.ts) and attaches them to the release. A release with a custom installer, or an
+#   installer that reads or changes data directly (release/update/<version>.json `updater`), first needs a second
+#   review: `update-review` finds out, and `second-review` waits in the `release-review` environment (its own required
+#   reviewer) before `manifest` may run.
 # - `desktop-windows` and `desktop-linux` build the desktop app's installers on the self-hosted Windows runner (Linux
 #   in Docker containers there) and attach them to the tag's release. `desktop-macos` is the other GitHub-hosted job (macOS, an approved exception): it builds the
 #   Mac app, smoke-tests it and attaches it. No other job may use a GitHub-hosted runner.
@@ -133,9 +136,42 @@ jobs:
   # the FNLOOM_RELEASE_KEY secret of the `release-sign` environment (the owner approves each run) and attached to the
   # release. Self-hosted only. Until the secret is set the files are attached unsigned, with a warning; hubs only act on
   # signed manifests.
-  manifest:
-    needs: pack
+  # Whether this release needs a second review (a custom installer, or data access): read from the repository alone.
+  update-review:
     if: github.ref_type == 'tag'
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 15
+    outputs:
+      review: ${{ steps.needs.outputs.review }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - id: needs
+        shell: bash
+        run: npx tsx scripts/release/manifest.ts --needs-review >> "$GITHUB_OUTPUT"
+
+  # The second review: only for such a release, in the `release-review` environment (a required reviewer other than the
+  # one who approves `release-sign`; turn on "Prevent self-review"). It only waits for that approval.
+  second-review:
+    needs: update-review
+    if: github.ref_type == 'tag' && needs.update-review.outputs.review == 'true'
+    runs-on: [self-hosted, Windows]
+    environment: release-review
+    timeout-minutes: 5
+    steps:
+      - run: echo "Second review given for a release with a custom installer or data access."
+
+  manifest:
+    needs: [pack, update-review, second-review]
+    # runs when the second review was given, or wasn't needed (then `second-review` is skipped)
+    if: >-
+      always() && github.ref_type == 'tag' && needs.pack.result == 'success' && needs.update-review.result == 'success' &&
+      (needs.second-review.result == 'success' || (needs.update-review.outputs.review != 'true' && needs.second-review.result == 'skipped'))
     runs-on: [self-hosted, Windows]
     environment: release-sign
     timeout-minutes: 20
@@ -180,6 +216,8 @@ jobs:
         run: npx tsx scripts/release/updater.ts --out .release
       - name: Write the manifest and the channel index
         shell: bash
+        env:
+          FNLOOM_SECOND_REVIEW: ${{ needs.second-review.result == 'success' && 'approved' || 'none' }}
         run: npx tsx scripts/release/manifest.ts --out .release --index ".release/previous/$CHANNEL.json"
       - name: Sign them
         shell: bash

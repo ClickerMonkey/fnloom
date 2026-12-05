@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ReleaseManifest } from '@fnloom/core';
-import { computeFlags, Overrides, previousSnapshot, snapshot, type Snapshot } from './flags.ts';
+import { computeFlags, needsSecondReview, Overrides, previousSnapshot, snapshot, type Snapshot } from './flags.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +34,24 @@ describe('computed flags', () => {
     const { update, problems } = computeFlags(current, before(), Overrides.parse({}), { nodeRange: '>=22.21', fromAtLeast: '0.8.2' });
     expect(problems).toEqual([]);
     expect(update).toMatchObject({ rolling: true, rollingWhy: null, frontendRefresh: 'soft', fromAtLeast: '0.8.2', migrations: [] });
+  });
+
+  it('declare the installer: a custom one or data access needs why and a second review; a drain time within the limit', () => {
+    const flags = (updater: unknown) => computeFlags(current, before(), Overrides.parse({ updater }), { nodeRange: '>=22.21', fromAtLeast: '0.8.2' });
+    const plain = computeFlags(current, before(), Overrides.parse({}), { nodeRange: '>=22.21', fromAtLeast: '0.8.2' });
+    expect(plain.update.updater).toMatchObject({ kind: 'default', capabilities: [], why: null });
+    expect(needsSecondReview(Overrides.parse({}))).toBe(false);
+    const data = flags({ capabilities: ['db.read'] });
+    expect(data.problems.join(' ')).toContain('without why');
+    const reasoned = flags({ capabilities: ['db.write'], why: 'Old notes move into documents.', drainSoft: 600_000 });
+    expect(reasoned.problems).toEqual([]);
+    expect(reasoned.update.updater).toMatchObject({ capabilities: ['db.write'], why: 'Old notes move into documents.', drainSoft: 600_000 });
+    expect(reasoned.notes.join(' ')).toContain('second review');
+    expect(needsSecondReview(Overrides.parse({ updater: { capabilities: ['db.write'], why: 'x' } }))).toBe(true);
+    expect(needsSecondReview(Overrides.parse({ updater: { kind: 'custom', why: 'x' } }))).toBe(true);
+    expect(flags({ kind: 'custom' }).problems.join(' ')).toContain('custom installer without why');
+    expect(flags({ capabilities: ['root'] }).problems.join(' ')).toContain("doesn't exist");
+    expect(flags({ drainSoft: 9_000_000 }).problems.join(' ')).toContain('hard limit');
   });
 
   it('are not rolling when a column changes kind, a new data step rewrites rows, or old systems can\'t connect', () => {

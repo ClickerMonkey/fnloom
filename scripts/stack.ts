@@ -130,9 +130,20 @@ export interface Child {
   readonly exited: Promise<number | null>;
 }
 
-/** Spawn a Node script, routing its output line by line. */
-export function runComponent(name: ComponentName, args: readonly string[], options: { cwd: string; env: Readonly<Record<string, string>>; output: StackOptions['output']; node?: string }): Child {
-  const child = spawn(options.node ?? process.execPath, [...args], { cwd: options.cwd, env: { ...process.env, ...options.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+/**
+ * What a process that must not see the launcher's secrets gets of its environment (a local worker: no database
+ * password, no model keys): what Node.js and the operating system need to run, nothing of fnloom's or anyone's settings.
+ */
+const BARE_ENV = /^(PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|COMMONPROGRAMFILES|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|OS|LANG|LC_ALL|LC_CTYPE|TZ|USER|USERNAME|LOGNAME|SHELL|XDG_RUNTIME_DIR)$/i;
+
+/** The bare environment: only the names `BARE_ENV` allows. */
+export function bareEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).flatMap(([key, value]) => (value !== undefined && BARE_ENV.test(key) ? [[key, value]] : [])));
+}
+
+/** Spawn a Node script, routing its output line by line (`bare`: with only the bare environment plus `env`). */
+export function runComponent(name: ComponentName, args: readonly string[], options: { cwd: string; env: Readonly<Record<string, string>>; output: StackOptions['output']; node?: string; bare?: boolean }): Child {
+  const child = spawn(options.node ?? process.execPath, [...args], { cwd: options.cwd, env: { ...(options.bare === true ? bareEnv() : process.env), ...options.env }, stdio: ['ignore', 'pipe', 'pipe'] });
   const lines = (stream: 'out' | 'err') => (chunk: Buffer) => {
     for (const line of chunk.toString().split(/\r?\n/)) { if (line !== '') { options.output(name, line, stream); } }
   };
@@ -180,7 +191,8 @@ export function keepWorker(start: () => Child, options: { readonly delay: number
         logCrash(options.crashLog, current.name, `it exited with code ${String(code)}`, options.recent());
         await new Promise((done) => setTimeout(done, options.delay));
       }
-      if (isStopped()) return;
+      // stopped, or restarted while it waited: a fresh one already runs, so this one isn't replaced twice
+      if (isStopped() || current !== child) return;
       child = start();
       watch(child);
     });
@@ -341,13 +353,15 @@ export async function startStack(options: StackOptions): Promise<Stack> {
       const env = {
         FNLOOM_DATA: data, FNLOOM_PORT: String(options.port), FNLOOM_WORKER_ID: `local-${i}`,
         ...(options.workers?.recycle === undefined ? {} : { FNLOOM_WORKER_RECYCLE: String(options.workers.recycle) }),
-        ...(memory === undefined ? {} : { NODE_OPTIONS: `${process.env['NODE_OPTIONS'] ?? ''} --max-old-space-size=${memory}`.trim() }),
+        ...(memory === undefined ? {} : { NODE_OPTIONS: `--max-old-space-size=${memory}` }),
       };
+      // a worker gets only what it needs: none of the launcher's environment (a database password, model keys), and it
+      // reads no .env of its own (main.ts takes only the worker's settings from one)
       const worker = keepWorker(() => {
         const runtime = hubRuntime;
         return runtime === undefined
-          ? runComponent('worker', own, { cwd: options.hubCwd ?? ROOT, env, output })
-          : runComponent('worker', [...runtime.args, 'worker'], { cwd: options.hubCwd ?? ROOT, env: { ...runtime.env, ...env }, output, node: runtime.node });
+          ? runComponent('worker', own, { cwd: options.hubCwd ?? ROOT, env, output, bare: true })
+          : runComponent('worker', [...runtime.args, 'worker'], { cwd: options.hubCwd ?? ROOT, env: { ...runtime.env, ...env }, output, node: runtime.node, bare: true });
       }, {
         delay: options.restart?.delay ?? 1_000, crashLog, recent: () => recent.get('worker') ?? [],
       });

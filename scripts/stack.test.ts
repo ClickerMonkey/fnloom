@@ -3,10 +3,44 @@
  * so a hub with six systems is asked once every few seconds, not six times (run 3 of the install test saw 72 a minute).
  * And the fs root `fnloom start` sets up is named after the folder it serves.
  */
+import type { ChildProcess } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, parse, sep } from 'node:path';
 import { InstanceName, SystemName } from '@fnloom/core';
 import { describe, expect, it } from 'vitest';
-import { fsConfig, instanceIn, rootNameOf, shared, type SystemSeen } from './stack.ts';
+import { bareEnv, fsConfig, instanceIn, keepWorker, rootNameOf, shared, type Child, type SystemSeen } from './stack.ts';
+
+/** A pretend worker process: `exit(code)` ends it. */
+function fakeWorker(): Child & { exit(code: number): void } {
+  let done: (code: number | null) => void = () => undefined;
+  const exited = new Promise<number | null>((resolve) => { done = resolve; });
+  const proc: { exitCode: number | null; pid: undefined; kill(): boolean } = { exitCode: null, pid: undefined, kill() { proc.exitCode = 0; done(0); return true; } };
+  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- the few members halt() reads
+  return { name: 'worker', process: proc as unknown as ChildProcess, exited, exit(code) { proc.exitCode = code; done(code); } };
+}
+
+describe('the local workers the stack keeps', () => {
+  it('does not start a second worker when it was restarted while waiting after a crash', async () => {
+    const started: Array<ReturnType<typeof fakeWorker>> = [];
+    const kept = keepWorker(() => { const w = fakeWorker(); started.push(w); return w; }, { delay: 100, crashLog: join(mkdtempSync(join(tmpdir(), 'fnloom-keep-')), 'crashes.log'), recent: () => [] });
+    started[0]?.exit(1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // an update moved the hub while the crashed one waited to be replaced
+    await kept.restart();
+    expect(started).toHaveLength(2);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    // the wait ended: no third one, and the one kept is the restarted one
+    expect(started).toHaveLength(2);
+    expect(kept.child()).toBe(started[1]);
+    await kept.stop();
+  });
+
+  it('gives a worker only what Node.js and the system need, none of the launcher settings', () => {
+    const env = bareEnv({ PATH: '/bin', SystemRoot: 'C:/Windows', TEMP: '/tmp', 'ProgramFiles(x86)': 'C:/P',FNLOOM_DATABASE_URL: 'postgres://u:secret@db', OPENROUTER_API_KEY: 'k', FNLOOM_ADMIN_PASSWORD: 'p', NODE_OPTIONS: '--require x' });
+    expect(Object.keys(env).sort()).toEqual(['PATH', 'ProgramFiles(x86)', 'SystemRoot', 'TEMP']);
+  });
+});
 
 describe('the supervisor\'s shared systems list', () => {
   it('asks once per round however many checks share it, again once the round has passed, and again after a failure', async () => {

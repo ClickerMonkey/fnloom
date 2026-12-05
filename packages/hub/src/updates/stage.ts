@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { CurrentRuntime, RuntimeDescriptor, type ReleaseArtifact } from '@fnloom/core';
+import { artifactFileName, CurrentRuntime, RuntimeDescriptor, type ReleaseArtifact } from '@fnloom/core';
 import { z } from 'zod';
 import { fetchBytes, type Fetcher } from './feed.ts';
 import { unpackTarGz } from './tar.ts';
@@ -67,7 +67,7 @@ export async function stageRuntime(options: {
   const dir = runtimesDir(options.data);
   const final = join(dir, options.version);
   if (existsSync(final) && isVerified(final, options.manifestSha256)) return final;
-  const download = join(options.data, 'updates', 'downloads', `${options.artifact.name}.part`);
+  const download = join(options.data, 'updates', 'downloads', `${artifactFileName(options.artifact)}.part`);
   const bytes = await downloadVerified(options.artifact, download, { version: options.hubVersion, ...(options.fetch === undefined ? {} : { fetch: options.fetch }) });
   const staging = join(dir, `${options.version}.staging`);
   rmSync(staging, { recursive: true, force: true });

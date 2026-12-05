@@ -35,7 +35,7 @@ export function loadControlPublicKey(data: string): KeyObject {
 }
 
 /** Mint a token. */
-export function mintToken(privateKey: KeyObject, claims: { update: string; caps: readonly UpdateCapability[]; instances?: readonly string[]; iat: number; exp: number }): string {
+export function mintToken(privateKey: KeyObject, claims: { update: string; caps: readonly UpdateCapability[]; instances?: readonly string[]; iat: number; exp: number; hub?: boolean }): string {
   const body = Buffer.from(JSON.stringify({ v: 1, instances: ['*'], ...claims })).toString('base64url');
   return `${body}.${sign(null, Buffer.from(body), privateKey).toString('base64url')}`;
 }
