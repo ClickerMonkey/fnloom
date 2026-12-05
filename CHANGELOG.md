@@ -53,6 +53,12 @@ Chats stay quick when there is a lot of background work, and deleting a chat cle
   `permission.changed` kind `chat`.
 - **The Context page, group by group.** Choose a group in the tree to see its Items, Settings, Search, Sources,
   Contributors, Review, Costs and Activity; "Just this group" leaves out the groups under it and is remembered.
+- **Bring your files in as context.** On a group's Sources tab, add a zip, pick some files or choose a folder on your
+  computer, and fnloom keeps them as context in that group and up to date as the files change. Say which files to take
+  (kinds of file, folders, names, a size limit), and optionally let a model pick by file name. Every file it has seen is
+  listed with what was decided, by whom and why; your own include or exclude is final. Try a sync first without keeping
+  anything, see what it would cost, pause it, or go back to an earlier sync. Files that look like they hold personal
+  details wait until someone lets them in, and taking a file out removes everything made from it.
 - **See how context is found.** The Search tab runs a context search and crawl as a test, loading nothing, and shows
   every step as a tree as it happens: scores, the questions asked, yes or no against the threshold, tokens, cost, and
   why a link was skipped, with optional written reasons (Explain). Agents' searches and crawls are kept for two weeks
