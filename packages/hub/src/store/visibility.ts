@@ -78,20 +78,19 @@ const col = (table: string, column: string): RawBuilder<unknown> => sql.ref(`${t
 const TREE = sql.table('contextGroupTree');
 const GRANTS = sql.table('contextGroupGrants');
 
-/** The groups whose `rule` lets one of the viewer's principals in (themselves, their groups, everyone). */
-function granted(viewer: Viewer, rule: 'view' | 'manage', group: RawBuilder<unknown>): Condition {
-  return sql<SqlBool>`exists (select 1 from ${GRANTS} as gr where gr.${sql.ref('group')} = ${group} and gr.${sql.ref('rule')} = ${rule}
-    and gr.${sql.ref('who')} in (${sql.join([GRANT_EVERYONE, ...people(viewer)])}))`;
+/** The groups whose `rule` lets one of the viewer's principals in (themselves, their groups, everyone), by the grants' index. */
+function granted(viewer: Viewer, rule: 'view' | 'manage'): RawBuilder<unknown> {
+  return sql`select gr.${sql.ref('group')} from ${GRANTS} as gr where gr.${sql.ref('who')} in (${sql.join([GRANT_EVERYONE, ...people(viewer)])}) and gr.${sql.ref('rule')} = ${rule}`;
 }
 
 /** The groups the viewer manages: those with a group from them up whose `manage` rule lets them in. */
 function managedGroups(viewer: Viewer): RawBuilder<unknown> {
-  return sql`select mt.${sql.ref('group')} from ${TREE} as mt where ${granted(viewer, 'manage', sql.ref('mt.ancestor'))}`;
+  return sql`select mt.${sql.ref('group')} from ${TREE} as mt where mt.${sql.ref('ancestor')} in (${granted(viewer, 'manage')})`;
 }
 
 /** The groups that keep the viewer out by a `view` rule somewhere from them up (before managing is counted). */
 function blockedGroups(viewer: Viewer): RawBuilder<unknown> {
-  return sql`select bt.${sql.ref('group')} from ${TREE} as bt where bt.${sql.ref('open')} = 0 and not ${granted(viewer, 'view', sql.ref('bt.ancestor'))}`;
+  return sql`select bt.${sql.ref('group')} from ${TREE} as bt where bt.${sql.ref('open')} = 0 and bt.${sql.ref('ancestor')} not in (${granted(viewer, 'view')})`;
 }
 
 /** Whether the tree has a group (its own step). */
