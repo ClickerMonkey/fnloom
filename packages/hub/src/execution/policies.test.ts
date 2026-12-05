@@ -1,5 +1,5 @@
 import { fn, g } from '@fnloom/sdk';
-import { ActorId, OWN_TAG, PolicyId, QualifiedName, RunId, SystemName, TurnId, type FnRecord, type Policy, type RunSettled } from '@fnloom/core';
+import { ActorId, OWN_TAG, PolicyId, QualifiedName, RunId, SUBAGENT_FN, SUBAGENT_KEY, SystemName, TurnId, type FnRecord, type Policy, type RunSettled } from '@fnloom/core';
 import { describe, expect, it } from 'vitest';
 import { ApprovalId, SessionId } from '@fnloom/core';
 import { ReadCountingStore, RecordingBus, testStore, memoryLog, settle } from '../testing.ts';
@@ -195,6 +195,25 @@ describe('the policy engine', () => {
     expect(await policies.decide({ ...ask, fn: write.name })).toMatchObject({ effect: 'ask' });
     expect(store.read('approvals')).toBe(0);
     expect(store.read('runs')).toBeLessThan(5);
+  });
+
+  it('counts a "for this session" answer given in a subagent\'s own chat for the chat it was started from', async () => {
+    const { policies, store } = await engine();
+    const SUB = SessionId.parse('ses_sub');
+    const call = RunId.parse('run_call');
+    const agent = RunId.parse('run_agent');
+    const inSub = RunId.parse('run_insub');
+    // the chat's hub/subagent call, its agent run (the call's child, in the subagent's chat), and a write there
+    await store.table('runs').putAll([
+      { ...runRow(write), id: call, root: call, fn: SUBAGENT_FN, status: 'running' as const },
+      { ...runRow(write), id: agent, root: call, parent: call, key: SUBAGENT_KEY, session: SUB, status: 'running' as const },
+      { ...runRow(write), id: inSub, root: call, parent: agent, session: SUB },
+    ]);
+    await store.table('approvals').insert({
+      id: ApprovalId.parse('apr_sub'), run: inSub, fn: write.name, approver: { by: 'turn-user' as const }, status: 'approved' as const,
+      decisions: [{ by: ALICE, approve: true, remember: 'session' as const, at: 1 }], createdAt: 1,
+    });
+    expect(await policies.decide({ ...ask, fn: write.name })).toEqual({ effect: 'allow' });
   });
 
   it('needs a quorum for a group approver and denies on the first refusal', async () => {
